@@ -205,18 +205,27 @@ impl<'w> Edit<'w> {
     }
 
     /// Where a change of `object` shows. For a relation, only the nodes and ways that `other`, its version before or
-    /// after, does not have: changing one member of a country does not touch the whole country.
+    /// after, does not have in the same role: changing one member of a country does not touch the whole country. Changing
+    /// its tags, or the relations in it, does.
     fn extent(&self, object: &Object, other: &Object) -> Result<Option<Area>> {
         match &object.data {
             Data::Node { lat, lon } => Ok(Some(Area::point(*lat, *lon))),
             Data::Way(nodes) => self.extent_of_nodes(nodes),
             Data::Relation(members) => {
-                let kept: BTreeSet<(Kind, i64)> = match &other.data {
-                    Data::Relation(others) if !std::ptr::eq(object, other) => others.iter().map(|member| (member.kind, member.id)).collect(),
+                fn keys(members: &[Member]) -> BTreeSet<(Kind, i64, &str)> {
+                    members.iter().map(|member| (member.kind, member.id, member.role.as_str())).collect()
+                }
+                let kept = match &other.data {
+                    Data::Relation(others) if !std::ptr::eq(object, other) => {
+                        let (old, new) = (keys(others), keys(members));
+                        let same_tags = object.tags.iter().collect::<BTreeSet<_>>() == other.tags.iter().collect();
+                        let same_relations = old.symmetric_difference(&new).all(|member| member.0 != Kind::Relation);
+                        if same_tags && same_relations { old } else { BTreeSet::new() }
+                    }
                     _ => BTreeSet::new(),
                 };
                 let mut area: Option<Area> = None;
-                for member in members.iter().filter(|member| !kept.contains(&(member.kind, member.id))) {
+                for member in members.iter().filter(|member| !kept.contains(&(member.kind, member.id, member.role.as_str()))) {
                     let found = match (member.kind, self.object(member.kind, member.id)?.map(|member| member.data)) {
                         (Kind::Node, Some(Data::Node { lat, lon })) => Some(Area::point(lat, lon)),
                         (Kind::Way, Some(Data::Way(nodes))) => self.extent_of_nodes(&nodes)?,

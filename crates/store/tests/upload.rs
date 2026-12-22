@@ -337,6 +337,22 @@ fn an_upload_is_one_revision() {
     assert_eq!(snapshot.version(Kind::Node, 4, 2).unwrap().unwrap().data, node(1, 1));
 }
 
+#[test]
+fn a_changed_relation_shows_on_the_map() {
+    let test = small_world();
+    let area = |members: &[(Kind, i64, &str)], version: u32, pairs: &[(&str, &str)]| {
+        let members = members.iter().map(|&(kind, id, role)| Member { kind, id, role: role.into() }).collect();
+        let (changeset, _) = test.send(&[tagged(modify(1, version, Data::Relation(members)), pairs)]).unwrap();
+        test.world.read().unwrap().changeset(changeset).unwrap().unwrap().area
+    };
+    let everything = Some(Area { min_lat: 10, min_lon: 10, max_lat: 30, max_lon: 30 });
+    let (way, node, child) = ((Kind::Way, 1, "part"), (Kind::Node, 3, "part"), (Kind::Relation, 2, "part"));
+    assert_eq!(area(&[way, node], 1, &[("type", "site")]), None, "nothing changed");
+    assert_eq!(area(&[way, node], 2, &[("type", "site"), ("name", "Fort")]), everything, "a tag is about all of it");
+    assert_eq!(area(&[way, node, child], 3, &[("type", "site"), ("name", "Fort")]), everything, "a relation has no place of its own");
+    assert_eq!(area(&[way, (Kind::Node, 3, "entrance"), child], 4, &[("type", "site"), ("name", "Fort")]), Some(Area::point(30, 30)), "only the member that changed");
+}
+
 // ---------------- against a model ----------------
 
 /// The rules again, written to be read rather than to be fast.
