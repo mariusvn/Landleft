@@ -290,6 +290,8 @@ fn cancelling_leaves_no_trace() {
     xml += &(1..=100_000).map(|id| format!("<way id='{}'><nd ref='1'/></way>", id + 2_000)).collect::<String>();
     xml += "</osm>";
     let file = test.file("a.osm", xml.as_bytes());
+    // opening writes the tables that came since in the journal
+    rusqlite::Connection::open(test.world.path()).unwrap().query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(())).unwrap();
     let bytes = std::fs::read(test.world.path()).unwrap();
     // at the start of each step, then while shapes are prepared, then while they are written
     for (stop, from) in [(Step::Reading, 0.0), (Step::Writing, 0.0), (Step::Preparing, 0.0), (Step::Preparing, 0.1), (Step::Preparing, 0.6), (Step::Finishing, 0.0)] {
