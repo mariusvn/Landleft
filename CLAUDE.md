@@ -36,8 +36,9 @@ Never turn on `osm`'s `josm-rules` feature here: it would put the program under 
 input first. Compare with the mock-up of the same size.
 
 ## Branches
-`main` only receives work the user has validated. One branch per block (`feature/s1-world-file`), pushed so that CI runs, merged as
-a fast-forward once the user has tried it and CI is green, then deleted.
+`main` only receives work the user has validated. One branch per block (`feature/s1-world-file`), merged as a fast-forward once the
+user has tried it and `cargo test --workspace` and `cargo build --release -p landleft` pass here, then deleted.
 
-CI runs on Windows and Linux. macOS, whose runners are often missing, is built for tags only, or on request:
+Merges do not wait for CI: it runs on every push to keep track, and a failure seen there is fixed next. Only a tag needs it green
+before its release. It runs on Windows and Linux; macOS, whose runners are often missing, is built for tags only, or on request:
 `gh workflow run ci.yml --ref <branch>`. Ask for it when a change touches what differs on macOS, not by habit.

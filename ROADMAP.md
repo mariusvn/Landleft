@@ -197,7 +197,7 @@ Never drop: D6's comparison with a full rebuild, A4, "a refused upload leaves no
 ---
 
 ## 5. Rules for every block
-- One branch per block, merged once tried and with a green CI, as in rosm.
+- One branch per block, merged once tried and once tests and release build pass here. CI keeps track; only tags wait for it.
 - Logic comes with its test. A window block comes with its picture, taken by `--screenshot` and compared with the mock-up at the same
   size (1600×960).
 - Colours, sizes and spacing come from Casing's theme. If a mock-up differs from the theme, the theme wins, and the difference is
