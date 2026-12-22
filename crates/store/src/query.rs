@@ -329,6 +329,11 @@ impl Db {
         )
     }
 
+    /// The versions one upload made. Empty for an import.
+    pub fn changes_in(&self, revision: Revision) -> Result<Vec<(Kind, i64, u32)>> {
+        self.rows("SELECT kind, id, version FROM change WHERE revision=? ORDER BY kind, id, version", [revision], |row| Ok((Kind::from_code(row.get(0)?), row.get(1)?, row.get(2)?)))
+    }
+
     // ---------------- tags ----------------
 
     /// How many visible objects have this key.

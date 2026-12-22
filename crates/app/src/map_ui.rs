@@ -88,7 +88,7 @@ fn move_with_mouse(view: &mut MapView, ui: &Ui, response: &Response, mode: Actio
                 view.fit([view.to_spot(area.min), view.to_spot(area.max)]);
             }
         }
-    } else if response.double_clicked_by(PointerButton::Primary) {
+    } else if mode != Action::ModeMeasure && response.double_clicked_by(PointerButton::Primary) {
         view.zoom_by_steps(2, at);
     }
 }
@@ -138,7 +138,7 @@ fn round_length(metres_per_point: f64) -> (f64, f32) {
 }
 
 /// A small box in a corner of the map.
-fn overlay_box(painter: &egui::Painter, rect: Rect) {
+pub fn overlay_box(painter: &egui::Painter, rect: Rect) {
     painter.rect(rect, 3.0, theme::BAR, Stroke::new(1.0_f32, theme::GROUP_SEP), StrokeKind::Inside);
 }
 

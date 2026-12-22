@@ -167,6 +167,21 @@ impl Db {
         coasts.into_iter().try_for_each(|coast| visit(coast.1))
     }
 
+    /// What is drawn of one object from the last band of zooms on, its exact geometry, at a revision or, with None, now.
+    pub fn shape(&self, kind: Kind, id: i64, at: Option<Revision>) -> Result<Option<Shape>> {
+        let (zoom, at) = (band(LAST_ZOOM).0, at.unwrap_or(Revision::MAX));
+        let read = |row: &rusqlite::Row| Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, Revision>(1)?));
+        let data = match self.first("SELECT data, 0 FROM shape WHERE kind=? AND object=? AND zoom>=? AND revision<=?", (kind as i64, id, zoom, at), read)? {
+            Some((data, _)) => data,
+            None => match self.first("SELECT data, until FROM old_shape WHERE kind=?1 AND object=?2 AND zoom>=?3 AND revision<=?4 AND until>?4", (kind as i64, id, zoom, at), read)? {
+                Some((data, until)) => self.old_shape_data(kind as i64, id, LAST_ZOOM, until, data)?,
+                None => return Ok(None),
+            },
+        };
+        let blob::Drawn { geometry, tags, parts, .. } = blob::to_shape(&data)?;
+        Ok(Some(Shape { kind, id, geometry, tags, parts }))
+    }
+
     /// The blob of an ended shape, which may only say how it differs from the one that replaced it in `until`, which may
     /// itself...
     fn old_shape_data(&self, kind: i64, id: i64, zoom: u8, mut until: Revision, mut data: Vec<u8>) -> Result<Vec<u8>> {

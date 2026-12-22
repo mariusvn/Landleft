@@ -28,7 +28,19 @@ fn at_moment(uploads: &[(Revision, Millis)], moment: Millis) -> Option<Revision>
 pub fn date_text(at: Millis) -> String {
     let Ok(at) = jiff::Timestamp::from_millisecond(at) else { return String::new() };
     let at = at.to_zoned_datetime(jiff::tz::TimeZone::system());
-    let month = match at.month() {
+    tr!("{day} {month} {year}, {time}", day = at.day(), month = month_name(at.month()), year = at.year(), time = format!("{:02}:{:02}", at.hour(), at.minute()))
+}
+
+/// Without the time, and without the year when it is this one.
+pub fn day_text(at: Millis) -> String {
+    let local = |at: Millis| jiff::Timestamp::from_millisecond(at).map(|at| at.to_zoned_datetime(jiff::tz::TimeZone::system()));
+    let (Ok(at), Ok(now)) = (local(at), local(store::now())) else { return String::new() };
+    let day = format!("{} {}", at.day(), month_name(at.month()));
+    if at.year() == now.year() { day } else { format!("{day} {}", at.year()) }
+}
+
+fn month_name(month: i8) -> &'static str {
+    match month {
         1 => tr!("January"),
         2 => tr!("February"),
         3 => tr!("March"),
@@ -41,11 +53,35 @@ pub fn date_text(at: Millis) -> String {
         10 => tr!("October"),
         11 => tr!("November"),
         _ => tr!("December"),
-    };
-    tr!("{day} {month} {year}, {time}", day = at.day(), month = month, year = at.year(), time = format!("{:02}:{:02}", at.hour(), at.minute()))
+    }
 }
 
-pub const TOOL: Tool = Tool { panels: &[Panel::Timeline], panel: |app, ui, _| app.timeline(ui), ..Tool::NONE };
+/// The part of the axis that shows, in milliseconds: first and last moments.
+type Span = (f64, f64);
+
+/// A minute from an end to the other.
+const SHORTEST_SPAN: f64 = 60_000.0;
+
+/// `factor` times as long, where what is at `anchor` (0 to 1 along the axis) stays there; never out of `whole`.
+fn zoomed(span: Span, whole: Span, factor: f64, anchor: f64) -> Span {
+    let length = ((span.1 - span.0) * factor).max(SHORTEST_SPAN).min(whole.1 - whole.0);
+    let first = span.0 + (span.1 - span.0 - length) * anchor;
+    moved((first, first + length), whole, 0.0)
+}
+
+fn moved(span: Span, whole: Span, by: f64) -> Span {
+    let length = span.1 - span.0;
+    let first = (span.0 + by).min(whole.1 - length).max(whole.0);
+    (first, first + length)
+}
+
+pub const TOOL: Tool = Tool { panels: &[Panel::Timeline], panel: |app, ui, _| app.timeline(ui), on_world: |app, _| app.tools.timeline = State::default(), ..Tool::NONE };
+
+#[derive(Default)]
+pub struct State {
+    /// None: the whole history.
+    span: Option<Span>,
+}
 
 impl App {
     /// Shows the map as it was after an upload; None: as it is.
@@ -83,31 +119,53 @@ impl App {
 
         let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 58.0), Sense::click_and_drag());
         let axis = Rect::from_min_max(pos2(rect.left() + 14.0, rect.top() + 16.0), pos2(rect.right() - 14.0, rect.bottom() - 18.0));
-        let length = (store::now().max(last.1) - first.1).max(1) as f64;
-        let x_of = |at: Millis| axis.left() + ((at - first.1) as f64 / length) as f32 * axis.width();
-        if let Some(at) = response.interact_pointer_pos().filter(|_| response.is_pointer_button_down_on()) {
-            wanted = at_moment(uploads, first.1 + (((at.x - axis.left()) / axis.width()).clamp(0.0, 1.0) as f64 * length) as Millis);
+        let whole = (first.1 as f64, store::now().max(last.1).max(first.1 + 1) as f64);
+        let mut span = self.tools.timeline.span.unwrap_or(whole);
+        let along = |at: egui::Pos2| ((at.x - axis.left()) / axis.width()).clamp(0.0, 1.0) as f64;
+        if let Some(at) = response.hover_pos() {
+            let turned: f32 = ui.input(|input| input.events.iter().map(|event| if let egui::Event::MouseWheel { unit, delta, .. } = event { if *unit == egui::MouseWheelUnit::Point { delta.y / 50.0 } else { delta.y } } else { 0.0 }).sum());
+            if turned != 0.0 {
+                span = zoomed(span, whole, (-turned as f64 / 2.0).exp2(), along(at));
+                // the panel does not scroll with it
+                ui.input_mut(|input| input.smooth_scroll_delta = egui::Vec2::ZERO);
+            }
+        }
+        if response.dragged_by(egui::PointerButton::Secondary) {
+            span = moved(span, whole, -(response.drag_delta().x / axis.width()) as f64 * (span.1 - span.0));
+        }
+        let is_whole = span.1 - span.0 >= whole.1 - whole.0;
+        self.tools.timeline.span = (!is_whole).then_some(span);
+        let x_of = |at: Millis| axis.left() + ((at as f64 - span.0) / (span.1 - span.0)) as f32 * axis.width();
+        let is_chosen = response.is_pointer_button_down_on() && ui.input(|input| input.pointer.primary_down());
+        if let Some(at) = response.interact_pointer_pos().filter(|_| is_chosen) {
+            wanted = at_moment(uploads, (span.0 + along(at) * (span.1 - span.0)) as Millis);
         }
         let painter = ui.painter_at(rect);
         painter.hline(axis.x_range(), axis.bottom(), Stroke::new(1.0_f32, theme::GROUP_SEP));
         // a long history has more uploads than the axis has pixels
         let mut drawn = f32::NEG_INFINITY;
-        for upload in uploads {
+        for upload in &uploads[uploads.partition_point(|upload| (upload.1 as f64) < span.0)..] {
             let x = x_of(upload.1);
+            if x > axis.right() + 0.5 {
+                break;
+            }
             if x - drawn >= 1.0 {
                 painter.vline(x, axis.bottom() - 14.0..=axis.bottom(), Stroke::new(1.0_f32, theme::STATUS_TEXT));
                 drawn = x;
             }
         }
         let small = FontId::proportional(10.5);
-        painter.text(pos2(axis.left(), axis.bottom() + 4.0), Align2::LEFT_TOP, date_text(first.1), small.clone(), theme::STATUS_TEXT);
-        painter.text(pos2(axis.right(), axis.bottom() + 4.0), Align2::RIGHT_TOP, tr!("Now"), small, theme::STATUS_TEXT);
-        let x = if shown.is_some() { x_of(shown_at) } else { axis.right() };
-        if shown.is_some() {
-            painter.rect_filled(Rect::from_x_y_ranges(x..=axis.right(), axis.y_range()), 0.0, theme::WARN.gamma_multiply(0.12));
+        painter.text(pos2(axis.left(), axis.bottom() + 4.0), Align2::LEFT_TOP, date_text(span.0 as Millis), small.clone(), theme::STATUS_TEXT);
+        let end = if span.1 < whole.1 { date_text(span.1 as Millis) } else { tr!("Now").into() };
+        painter.text(pos2(axis.right(), axis.bottom() + 4.0), Align2::RIGHT_TOP, end, small, theme::STATUS_TEXT);
+        let x = x_of(if shown.is_some() { shown_at } else { whole.1 as Millis });
+        if shown.is_some() && x < axis.right() {
+            painter.rect_filled(Rect::from_x_y_ranges(x.max(axis.left())..=axis.right(), axis.y_range()), 0.0, theme::WARN.gamma_multiply(0.12));
         }
-        painter.vline(x, axis.y_range(), Stroke::new(2.0_f32, theme::WARN));
-        painter.circle_filled(pos2(x, axis.top()), 4.0, theme::WARN);
+        if (axis.left() - 0.5..=axis.right() + 0.5).contains(&x) {
+            painter.vline(x, axis.y_range(), Stroke::new(2.0_f32, theme::WARN));
+            painter.circle_filled(pos2(x, axis.top()), 4.0, theme::WARN);
+        }
         response.on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
         if wanted != shown {
             self.show_past(wanted);
@@ -118,6 +176,17 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_history_is_looked_at_closely() {
+        let whole = (0.0, 1e9);
+        let half = zoomed(whole, whole, 0.5, 0.25);
+        assert_eq!(half, (1.25e8, 6.25e8), "a quarter of the way stays there");
+        assert_eq!((zoomed(half, whole, 8.0, 0.9), zoomed(half, whole, 1e-9, 0.0)), (whole, (1.25e8, 1.25e8 + SHORTEST_SPAN)));
+        assert_eq!((moved(half, whole, -1e9), moved(half, whole, 1e9)), ((0.0, 5e8), (5e8, 1e9)));
+        // shorter than the shortest
+        assert_eq!(zoomed((5.0, 6.0), (5.0, 6.0), 0.5, 0.5), (5.0, 6.0));
+    }
 
     #[test]
     fn goes_from_upload_to_upload() {

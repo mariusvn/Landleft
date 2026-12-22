@@ -468,7 +468,7 @@ impl App {
         let coordinate = |name: &str, degrees: Option<f64>| format!("{name} {}", degrees.map_or("—".into(), |degrees| i18n::format_decimal(degrees, 6)));
         let pointed = self.pointed.map(lat_lon);
         let view = self.world.as_ref().and_then(|world| world.view.as_ref());
-        for (width, text) in [(92.0, coordinate("lat", pointed.map(|at| at.0))), (92.0, coordinate("lon", pointed.map(|at| at.1))), (70.0, map_ui::zoom_text(view)), (197.0, String::new())] {
+        for (width, text) in [(92.0, coordinate("lat", pointed.map(|at| at.0))), (92.0, coordinate("lon", pointed.map(|at| at.1))), (70.0, map_ui::zoom_text(view)), (197.0, self.tools.object_panel.pointed_name.clone())] {
             cells.cell(ui, width, None, &text, theme::STATUS_TEXT, None);
         }
         cells.cell(ui, 149.0, Some(icons::icon!("cloud-sync")), tr!("Server stopped"), theme::STATUS_TEXT, None);

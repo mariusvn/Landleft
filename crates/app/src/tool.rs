@@ -16,6 +16,12 @@ pub struct Tool {
     pub panels: &'static [Panel],
     /// One of `panels`; only called while a world is open.
     pub panel: fn(&mut App, &mut Ui, Panel),
+    /// What follows the title of a panel: a count, a name.
+    pub note: fn(&App, Panel) -> String,
+    /// Those of `panels` with a bar of buttons under them.
+    pub footers: &'static [Panel],
+    /// Fills it; only called while a world is open.
+    pub footer: fn(&mut App, &mut Ui, Panel),
     /// At each frame, after the map: dialogs, and what threads have finished.
     pub frame: fn(&mut App, &Context),
     /// At each frame, over the map of the open world, with what the mouse does there. `App::mode` tells the mode.
@@ -37,6 +43,9 @@ impl Tool {
         unavailable: |app, _| app.world.is_none().then(|| tr!("Open a world first")),
         panels: &[],
         panel: |_, _, _| (),
+        note: |_, _| String::new(),
+        footers: &[],
+        footer: |_, _, _| (),
         frame: |_, _| (),
         on_map: |_, _, _, _| (),
         on_world: |_, _| (),
@@ -45,6 +54,10 @@ impl Tool {
         restore: |_, _| (),
         save: |_, _| (),
     };
+
+    pub fn of_panel(panel: Panel) -> Option<&'static Tool> {
+        ALL.iter().find(|tool| tool.panels.contains(&panel))
+    }
 
     pub fn of(action: Action) -> Option<&'static Tool> {
         ALL.iter().find(|tool| tool.actions.contains(&action))
@@ -77,6 +90,7 @@ pub static ALL: [Tool; 19] = [
 #[derive(Default)]
 #[allow(dead_code)] // until every tool is built
 pub struct States {
+    pub timeline: crate::timeline::State,
     pub styling: crate::styling::State,
     pub rule_panel: crate::rule_panel::State,
     pub compare: crate::compare::State,

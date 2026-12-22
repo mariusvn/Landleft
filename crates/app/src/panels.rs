@@ -1,7 +1,7 @@
 //! landleft's panels and the three layouts of the window.
 
 use crate::app::App;
-use crate::tool;
+use crate::tool::Tool;
 use egui::Ui;
 use i18n::tr;
 use ui::panels::{self, Dock, Fit, PanelHost, PanelId, PanelState, Panels};
@@ -92,11 +92,26 @@ impl PanelHost for App {
         ALL[panel].title()
     }
 
+    fn panel_note(&self, panel: PanelId) -> String {
+        Tool::of_panel(ALL[panel]).filter(|_| self.world.is_some()).map(|tool| (tool.note)(self, ALL[panel])).unwrap_or_default()
+    }
+
+    fn panel_footer(&mut self, ui: &mut Ui, panel: PanelId) {
+        if self.panel_footer_height(panel) > 0.0 && let Some(tool) = Tool::of_panel(ALL[panel]) {
+            panels::button_bar(ui, |ui| (tool.footer)(self, ui, ALL[panel]));
+        }
+    }
+
+    fn panel_footer_height(&self, panel: PanelId) -> f32 {
+        let has_footer = self.world.is_some() && Tool::of_panel(ALL[panel]).is_some_and(|tool| tool.footers.contains(&ALL[panel]));
+        if has_footer { panels::BAR_HEIGHT } else { 0.0 }
+    }
+
     fn panel_body(&mut self, ui: &mut Ui, panel: PanelId) {
         if self.world.is_none() {
             return panels::message(ui, tr!("No world open"));
         }
-        match tool::ALL.iter().find(|tool| tool.panels.contains(&ALL[panel])) {
+        match Tool::of_panel(ALL[panel]) {
             Some(tool) => (tool.panel)(self, ui, ALL[panel]),
             None => panels::message(ui, tr!("Not available yet")),
         }

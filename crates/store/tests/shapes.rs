@@ -39,6 +39,9 @@ fn shapes(db: &Db, zoom: u8, at: Option<Revision>) -> Vec<Shape> {
     })
     .unwrap();
     found.sort_by_key(|shape| (shape.kind, shape.id));
+    for shape in found.iter().filter(|shape| zoom >= 17 && !matches!(shape.tag("natural"), Some("land" | "sea"))) {
+        assert_eq!(db.shape(shape.kind, shape.id, at).unwrap().as_ref(), Some(shape));
+    }
     found
 }
 

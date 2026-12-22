@@ -65,16 +65,22 @@ impl MapView {
         [self.center[0] + from_center.x as f64 / self.world_side(), self.center[1] + from_center.y as f64 / self.world_side()]
     }
 
-    /// Where a rectangle of the world is in the window. The whole map moves by whole pixels, so that a picture at its own
+    /// Where a spot is in the window, however far it is. The whole map moves by whole pixels, so that a picture at its own
     /// size stays sharp.
-    pub fn place(&self, [min, max]: [Spot; 2], pixels_per_point: f32) -> Rect {
+    pub fn to_points(&self, spot: Spot, pixels_per_point: f32) -> [f64; 2] {
         let scale = pixels_per_point as f64;
+        let axis = |spot: f64, center: f64, screen_center: f32| {
+            let start = (screen_center as f64 * scale - center * self.world_side() * scale).round();
+            (spot * self.world_side() * scale + start) / scale
+        };
+        [axis(spot[0], self.center[0], self.rect.center().x), axis(spot[1], self.center[1], self.rect.center().y)]
+    }
+
+    /// Where a rectangle of the world is in the window.
+    pub fn place(&self, [min, max]: [Spot; 2], pixels_per_point: f32) -> Rect {
         let place = |spot: Spot| {
-            let axis = |spot: f64, center: f64, screen_center: f32| {
-                let start = (screen_center as f64 * scale - center * self.world_side() * scale).round();
-                ((spot * self.world_side() * scale + start) / scale) as f32
-            };
-            Pos2::new(axis(spot[0], self.center[0], self.rect.center().x), axis(spot[1], self.center[1], self.rect.center().y))
+            let [x, y] = self.to_points(spot, pixels_per_point);
+            Pos2::new(x as f32, y as f32)
         };
         Rect::from_min_max(place(min), place(max))
     }
