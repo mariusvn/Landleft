@@ -394,7 +394,7 @@ landleft/
 ```
 
 Conventions are rosm's: everything written in English and translated in French, explicit names, tests with each piece
-of logic, one branch per change, `VERSION` file, Windows / macOS / Linux CI.
+of logic, one branch per change, `VERSION` file, Windows / Linux CI, with macOS for tags or on request.
 
 ### The stack
 Chosen for ease, speed, looks and freedom to customise; every line marked "trial" was run here.
@@ -427,7 +427,7 @@ are in [ROADMAP.md](ROADMAP.md).
 Done: storage, drawing library, text, every zoom from 5 to 18, block edges, real API downloads, live edits, invented tags.
 
 Left, checked along the way:
-- **macOS**: same images as on Windows (block D2, on the CI).
+- **macOS**: same images as on Windows (block D2, on the CI, on request).
 - **A full large country** at zooms 5 to 9, and a world larger than memory (not measured in D3: Languedoc only).
 
 To run them again: `cargo run --release --bin world shapes <file.pbf>`, then `--bin map block atlas 14 43.6 3.9`, from `trials/`.

@@ -38,3 +38,6 @@ input first. Compare with the mock-up of the same size.
 ## Branches
 `main` only receives work the user has validated. One branch per block (`feature/s1-world-file`), pushed so that CI runs, merged as
 a fast-forward once the user has tried it and CI is green, then deleted.
+
+CI runs on Windows and Linux. macOS, whose runners are often missing, is built for tags only, or on request:
+`gh workflow run ci.yml --ref <branch>`. Ask for it when a change touches what differs on macOS, not by habit.
