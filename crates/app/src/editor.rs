@@ -2,19 +2,18 @@
 
 use crate::action::Action;
 use crate::app::App;
+use crate::connect;
 use crate::reading::Reading;
 use crate::tool::Tool;
 use crate::view::{lat_lon, Spot};
 use egui::{Context, Key, Ui};
 use i18n::tr;
-use std::io::{Read, Write};
-use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::time::Duration;
 use store::Kind;
 use ui::dialog::{self, ButtonKind, DialogHeader};
 
-/// Where editors listen.
-const REMOTE_CONTROL: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::LOCALHOST), 8111);
+/// JOSM may ask its user first.
+const PATIENCE: Duration = Duration::from_secs(60);
 /// Square degrees one download may hold: `server::Limits`.
 const LARGEST_AREA: f64 = 0.25;
 
@@ -82,7 +81,7 @@ impl App {
             return;
         };
         self.status = Some((tr!("Opening in {editor}…", editor = editor.name()), false));
-        self.tools.editor.asking = Reading::start(ctx, move || ask(REMOTE_CONTROL, editor, &target).map(|()| editor)).left_alone();
+        self.tools.editor.asking = Reading::start(ctx, move || ask(connect::REMOTE_CONTROL_PORT, editor, &target).map(|()| editor)).left_alone();
     }
 }
 
@@ -125,53 +124,42 @@ fn target(corners: [Spot; 2], object: Option<(Kind, i64)>) -> Option<String> {
     ((right - left) * (top - bottom) <= LARGEST_AREA).then(|| format!("/load_and_zoom?left={left:.7}&right={right:.7}&top={top:.7}&bottom={bottom:.7}{select}"))
 }
 
-fn ask(at: SocketAddr, editor: Editor, target: &str) -> Result<(), String> {
+fn ask(port: u16, editor: Editor, target: &str) -> Result<(), String> {
     let name = editor.name();
-    let (_, version) = get(at, "/version").map_err(|_| tr!("{editor} does not answer: start it, and turn on its remote control in its preferences", editor = name))?;
+    let (_, version) = connect::ask(port, "/version", PATIENCE).map_err(|_| tr!("{editor} does not answer: start it, and turn on its remote control in its preferences", editor = name))?;
     // both listen at the same place: the first one started has it
     if version.contains("rosm") != (editor == Editor::Rosm) {
         return Err(tr!("Another editor answers instead of {editor}: close it first", editor = name));
     }
-    match get(at, target) {
+    match connect::ask(port, target, PATIENCE) {
         Ok((200, _)) => Ok(()),
         Ok((_, message)) => Err(tr!("{editor} refused: {message}", editor = name, message = message.trim())),
         Err(e) => Err(tr!("{editor} refused: {message}", editor = name, message = e)),
     }
 }
 
-/// The status and the text of an answer.
-fn get(at: SocketAddr, target: &str) -> std::io::Result<(u16, String)> {
-    let mut stream = TcpStream::connect_timeout(&at, Duration::from_secs(2))?;
-    // JOSM may ask its user first
-    stream.set_read_timeout(Some(Duration::from_secs(60)))?;
-    write!(stream, "GET {target} HTTP/1.1\r\nHost: {at}\r\nConnection: close\r\n\r\n")?;
-    let mut answer = Vec::new();
-    stream.take(64 * 1024).read_to_end(&mut answer)?;
-    let answer = String::from_utf8_lossy(&answer);
-    let status = answer.split_whitespace().nth(1).and_then(|status| status.parse().ok()).ok_or(std::io::ErrorKind::InvalidData)?;
-    Ok((status, answer.split_once("\r\n\r\n").map_or(String::new(), |(_, body)| body.to_string())))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::{BufRead, BufReader};
-    use std::net::TcpListener;
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::{Ipv4Addr, TcpListener};
 
     /// Answers each request in turn, and gives what was asked.
-    fn editor_that_answers(answers: &'static [&'static str]) -> (SocketAddr, std::thread::JoinHandle<Vec<String>>) {
+    fn editor_that_answers(answers: &'static [&'static str]) -> (u16, std::thread::JoinHandle<Vec<String>>) {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        let at = listener.local_addr().unwrap();
+        let port = listener.local_addr().unwrap().port();
         let thread = std::thread::spawn(move || {
             let serve = |answer: &&str| {
                 let (mut stream, _) = listener.accept().unwrap();
-                let lines: Vec<String> = BufReader::new(&stream).lines().map_while(Result::ok).take_while(|line| !line.is_empty()).collect();
+                // as rosm does: the first line, then it closes
+                let mut line = String::new();
+                BufReader::new(&stream).read_line(&mut line).unwrap();
                 stream.write_all(answer.as_bytes()).unwrap();
-                lines[0].clone()
+                line.trim_end().to_string()
             };
             answers.iter().map(serve).collect()
         });
-        (at, thread)
+        (port, thread)
     }
 
     #[test]
@@ -180,17 +168,17 @@ mod tests {
         let corners = [crate::view::spot_of(43.41, 3.70), crate::view::spot_of(43.40, 3.72)];
         let target = target(corners, Some((Kind::Way, 12))).unwrap();
         assert!(target.starts_with("/load_and_zoom?left=3.698") && target.ends_with("&select=way12"), "{target}");
-        let (at, editor) = editor_that_answers(&[ROSM, "HTTP/1.1 200 OK\r\n\r\nOK\r\n"]);
-        assert_eq!(ask(at, Editor::Rosm, &target), Ok(()));
+        let (port, editor) = editor_that_answers(&[ROSM, "HTTP/1.1 200 OK\r\n\r\nOK\r\n"]);
+        assert_eq!(ask(port, Editor::Rosm, &target), Ok(()));
         assert_eq!(editor.join().unwrap(), ["GET /version HTTP/1.1".to_string(), format!("GET {target} HTTP/1.1")]);
-        let (at, editor) = editor_that_answers(&[ROSM]);
-        assert!(ask(at, Editor::Josm, &target).unwrap_err().contains("instead of JOSM"));
+        let (port, editor) = editor_that_answers(&[ROSM]);
+        assert!(ask(port, Editor::Josm, &target).unwrap_err().contains("instead of JOSM"));
         editor.join().unwrap();
-        let (at, editor) = editor_that_answers(&[ROSM, "HTTP/1.1 400 Bad Request\r\n\r\nbad bounding box\r\n"]);
-        assert_eq!(ask(at, Editor::Rosm, &target).unwrap_err(), "rosm refused: bad bounding box");
+        let (port, editor) = editor_that_answers(&[ROSM, "HTTP/1.1 400 Bad Request\r\n\r\nbad bounding box\r\n"]);
+        assert_eq!(ask(port, Editor::Rosm, &target).unwrap_err(), "rosm refused: bad bounding box");
         editor.join().unwrap();
         // nobody listens there any more
-        assert!(ask(at, Editor::Rosm, &target).unwrap_err().contains("does not answer"));
+        assert!(ask(port, Editor::Rosm, &target).unwrap_err().contains("does not answer"));
     }
 
     #[test]

@@ -12,9 +12,10 @@ use ui::dialog::{self, ButtonKind, DialogHeader};
 use ui::icons::{self, icon};
 
 /// Where rosm, and JOSM too, listen to the other programs of this computer.
-const REMOTE_CONTROL_PORT: u16 = 8111;
+pub const REMOTE_CONTROL_PORT: u16 = 8111;
 /// After this long without a sign from rosm, the user is told what may be in the way.
 const PATIENCE: Millis = 15_000;
+const ROSM_ANSWERS_WITHIN: Duration = Duration::from_secs(2);
 const VALUE_WIDTH: f32 = 340.0;
 
 /// What rosm made of the request to connect.
@@ -48,9 +49,9 @@ pub struct ConnectDialog {
 }
 
 /// The answer of a program of this computer: its status and its text.
-fn ask(port: u16, target: &str) -> std::io::Result<(u16, String)> {
+pub fn ask(port: u16, target: &str, patience: Duration) -> std::io::Result<(u16, String)> {
     let mut stream = TcpStream::connect_timeout(&SocketAddr::from((Ipv4Addr::LOCALHOST, port)), Duration::from_secs(1))?;
-    stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+    stream.set_read_timeout(Some(patience))?;
     // in one piece: rosm only reads the beginning, and what would come after could break the connection
     stream.write_all(format!("GET {target} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n").as_bytes())?;
     let mut answer = Vec::new();
@@ -66,13 +67,13 @@ fn ask(port: u16, target: &str) -> std::io::Result<(u16, String)> {
 
 /// Asks rosm to work on the world served at this address. JOSM listens at the same port: first, who is there.
 fn call_rosm(port: u16, address: &str, world_name: &str) -> RosmAnswer {
-    let Ok((_, version)) = ask(port, "/version") else { return RosmAnswer::Silent };
+    let Ok((_, version)) = ask(port, "/version", ROSM_ANSWERS_WITHIN) else { return RosmAnswer::Silent };
     let program = version.split("\"application\"").nth(1).and_then(|rest| rest.split('"').nth(1)).unwrap_or_default();
     if !program.starts_with("rosm") {
         return RosmAnswer::Other(if program.is_empty() { tr!("Another program").into() } else { program.into() });
     }
     let encoded = |text: &str| form_urlencoded::byte_serialize(text.as_bytes()).collect::<String>();
-    match ask(port, &format!("/landleft_connect?address={}&name={}", encoded(address), encoded(world_name))) {
+    match ask(port, &format!("/landleft_connect?address={}&name={}", encoded(address), encoded(world_name)), ROSM_ANSWERS_WITHIN) {
         Ok((200, _)) => RosmAnswer::Asked,
         Ok((_, words)) => RosmAnswer::Refused(words),
         Err(_) => RosmAnswer::Silent,
