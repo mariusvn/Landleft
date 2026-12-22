@@ -1,0 +1,62 @@
+//! Who uses the server: kept in memory, for the window to show.
+
+use crate::request::Call;
+use std::collections::HashMap;
+use std::net::IpAddr;
+use std::sync::{Mutex, PoisonError};
+use store::{Millis, User};
+
+/// Programs remembered; the one unseen for longest leaves first.
+const REMEMBERED: usize = 100;
+
+/// A program used by someone from somewhere.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Visitor {
+    /// None: did not log in.
+    pub user: Option<String>,
+    /// "JOSM", "rosm": as the program calls itself.
+    pub program: String,
+    pub address: IpAddr,
+    /// Its last request, such as "GET map", without parameters or secrets.
+    pub last_request: String,
+    pub at: Millis,
+}
+
+#[derive(Default)]
+pub struct Activity {
+    visitors: Mutex<Vec<Visitor>>,
+    /// When each user's visit was last written in the world file.
+    written: Mutex<HashMap<i64, Millis>>,
+}
+
+impl Activity {
+    pub fn record(&self, call: &Call, user: Option<&User>, path: &[&str]) {
+        let shorten = |text: &str| text.chars().filter(|c| !c.is_control()).take(60).collect::<String>();
+        let agent = call.header(axum::http::header::USER_AGENT).unwrap_or_default();
+        let visitor = Visitor {
+            user: user.map(|user| user.name.clone()),
+            program: shorten(agent.split(['/', ' ']).next().unwrap_or_default()),
+            address: call.peer,
+            last_request: shorten(&format!("{} {}", call.method, path.join("/"))),
+            at: store::now(),
+        };
+        let mut visitors = self.visitors.lock().unwrap_or_else(PoisonError::into_inner);
+        visitors.retain(|known| (&known.user, &known.program, known.address) != (&visitor.user, &visitor.program, visitor.address));
+        visitors.insert(0, visitor);
+        visitors.truncate(REMEMBERED);
+    }
+
+    pub fn visitors(&self) -> Vec<Visitor> {
+        self.visitors.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    /// Whether to write the visit of this user now; the next ones will not be, for `precision`.
+    pub fn is_visit_due(&self, user: i64, now: Millis, precision: Millis) -> bool {
+        let mut written = self.written.lock().unwrap_or_else(PoisonError::into_inner);
+        let is_due = written.get(&user).is_none_or(|last| now - last >= precision);
+        if is_due {
+            written.insert(user, now);
+        }
+        is_due
+    }
+}

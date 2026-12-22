@@ -1,0 +1,125 @@
+//! A small world behind a real server, and requests written by hand.
+
+use server::{Options, Server};
+use std::io::{Read, Write};
+use std::net::TcpStream;
+use std::sync::Arc;
+use store::*;
+
+pub struct Test {
+    pub server: Server,
+    pub world: Arc<World>,
+    _directory: tempfile::TempDir,
+}
+
+pub fn tags(pairs: &[(&str, &str)]) -> Tags {
+    pairs.iter().map(|(key, value)| (key.to_string(), value.to_string())).collect()
+}
+
+pub fn object(id: i64, version: u32, pairs: &[(&str, &str)], data: Data) -> Object {
+    Object { id, version, revision: 0, visible: true, tags: tags(pairs), data }
+}
+
+pub fn node(id: i64, lat: i32, lon: i32) -> Object {
+    object(id, 1, &[], Data::Node { lat, lon })
+}
+
+pub fn deleted(object: &Object, empty: Data) -> Object {
+    Object { version: object.version + 1, visible: false, tags: vec![], data: empty, ..object.clone() }
+}
+
+/// In a changeset of its own, closed at once.
+pub fn save(world: &World, user: i64, objects: &[Object]) -> i64 {
+    let mut edit = world.write().unwrap();
+    let changeset = edit.open_changeset(user, &tags(&[("comment", "a <b> & \"c\"")])).unwrap();
+    edit.begin_upload(changeset).unwrap();
+    for object in objects {
+        edit.save(object).unwrap();
+    }
+    edit.close_changeset(changeset, now()).unwrap();
+    edit.commit().unwrap();
+    changeset
+}
+
+pub const LAT: i32 = 436_000_000;
+pub const LON: i32 = 38_700_000;
+pub const MAP: &str = "map?bbox=3.86,43.59,3.88,43.61";
+
+/// Changeset 1: nodes 1 to 4, ways 10 (nodes 1, 2) and 11 (nodes 2, 3), relations 20 (way 10, node 4, relation 21) and 21 (way
+/// 10). Changeset 2: way 11 and node 4 deleted, node 1 moved. Node 3 is outside `MAP`.
+pub fn start_with(options: Options) -> Test {
+    let directory = tempfile::tempdir().unwrap();
+    let world = Arc::new(World::create(&directory.path().join("test.landleft"), &NewWorld { name: "Bréval & co", base: Base::Ocean, owner: "Zoé <z>" }).unwrap());
+    let member = |kind, id, role: &str| Member { kind, id, role: role.into() };
+    let old_way = object(11, 1, &[], Data::Way(vec![2, 3]));
+    let old_node = node(4, LAT + 5, LON);
+    save(
+        &world,
+        1,
+        &[
+            node(1, LAT, LON),
+            object(2, 1, &[("name", "Café \"l'Été\"\n& co"), ("highway", "stop")], Data::Node { lat: LAT + 1_000, lon: LON - 1 }),
+            node(3, -LAT, -5),
+            old_node.clone(),
+            object(10, 1, &[("highway", "canal_street")], Data::Way(vec![1, 2, 1])),
+            old_way.clone(),
+            object(21, 1, &[], Data::Relation(vec![member(Kind::Way, 10, "")])),
+            object(20, 1, &[("type", "site")], Data::Relation(vec![member(Kind::Way, 10, "l'entrée"), member(Kind::Node, 4, ""), member(Kind::Relation, 21, ""), member(Kind::Relation, 20, "self")])),
+        ],
+    );
+    save(&world, 1, &[deleted(&old_way, Data::Way(vec![])), deleted(&old_node, old_node.data.clone()), object(1, 2, &[], Data::Node { lat: LAT + 7, lon: LON })]);
+    let server = Server::start(world.clone(), Options { port: 0, ..options }).unwrap();
+    Test { server, world, _directory: directory }
+}
+
+pub fn start() -> Test {
+    start_with(Options::default())
+}
+
+#[derive(Debug)]
+pub struct Reply {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+impl Reply {
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers.iter().find(|header| header.0.eq_ignore_ascii_case(name)).map(|header| header.1.as_str())
+    }
+
+    pub fn text(&self) -> &str {
+        std::str::from_utf8(&self.body).unwrap()
+    }
+
+    pub fn json(&self) -> serde_json::Value {
+        serde_json::from_slice(&self.body).unwrap_or_else(|e| panic!("{e}: {}", self.text()))
+    }
+}
+
+impl Test {
+    /// `headers` replace the usual ones, so that a test can lie about its host.
+    pub fn send(&self, method: &str, path: &str, headers: &[(&str, &str)], body: &str) -> Reply {
+        let mut stream = TcpStream::connect(("127.0.0.1", self.server.port())).unwrap();
+        let mut request = format!("{method} {path} HTTP/1.1\r\nConnection: close\r\nContent-Length: {}\r\n", body.len());
+        if !headers.iter().any(|header| header.0 == "Host") {
+            request.push_str(&format!("Host: 127.0.0.1:{}\r\n", self.server.port()));
+        }
+        for (name, value) in headers {
+            request.push_str(&format!("{name}: {value}\r\n"));
+        }
+        stream.write_all(format!("{request}\r\n{body}").as_bytes()).unwrap();
+        let mut bytes = Vec::new();
+        stream.read_to_end(&mut bytes).unwrap();
+        let end = bytes.windows(4).position(|window| window == b"\r\n\r\n").expect("an answer with headers");
+        let head = String::from_utf8(bytes[..end].to_vec()).unwrap();
+        let mut lines = head.split("\r\n");
+        let status = lines.next().unwrap().split(' ').nth(1).unwrap().parse().unwrap();
+        let headers = lines.map(|line| line.split_once(": ").unwrap()).map(|(name, value)| (name.to_string(), value.to_string())).collect();
+        Reply { status, headers, body: bytes[end + 4..].to_vec() }
+    }
+
+    pub fn get(&self, path: &str) -> Reply {
+        self.send("GET", &format!("/api/0.6/{path}"), &[], "")
+    }
+}
