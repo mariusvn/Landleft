@@ -163,9 +163,7 @@ impl Pictures {
 
 /// The longest round length (1, 2 or 5 times a power of ten) that fits in 100 points: in metres, and in points.
 fn round_length(metres_per_point: f64) -> (f64, f32) {
-    let longest = metres_per_point * 100.0;
-    let power_of_ten = 10f64.powf(longest.log10().floor());
-    let metres = [5.0, 2.0].into_iter().map(|multiple| multiple * power_of_ten).find(|&length| length <= longest).unwrap_or(power_of_ten);
+    let metres = map::round_length(metres_per_point * 100.0);
     (metres, (metres / metres_per_point) as f32)
 }
 
@@ -176,7 +174,7 @@ pub fn overlay_box(painter: &Painter, rect: Rect) {
 
 fn scale_bar(painter: &Painter, view: &MapView) {
     let (metres, width) = round_length(view.metres_per_point());
-    let label = if metres >= 1000.0 { format!("{} km", i18n::group_digits((metres / 1000.0) as i64)) } else { format!("{} m", i18n::format_decimal(metres, usize::from(metres < 1.0))) };
+    let label = map::length_text(metres);
     let area = Rect::from_min_size(view.rect.left_bottom() + vec2(10.0, -41.0), vec2(width + 16.0, 31.0));
     overlay_box(painter, area);
     painter.text(area.left_top() + vec2(8.0, 4.0), egui::Align2::LEFT_TOP, label, FontId::proportional(11.0), theme::MENU_TEXT);

@@ -23,8 +23,8 @@ pub const KIND: Kind = Kind {
 };
 
 /// Measured on Languedoc-Roussillon, 34 million objects: bytes for each one, and how many are written in a second.
-const PBF: (f64, f64) = (9.0, 1.0e6);
-const XML: (f64, f64) = (200.0, 1.0e6);
+const PBF: (f64, f64) = (7.3, 1.7e6);
+const XML: (f64, f64) = (196.0, 1.2e6);
 
 fn rows(app: &mut App, ui: &mut Ui) {
     let choices = &mut app.tools.export.choices;

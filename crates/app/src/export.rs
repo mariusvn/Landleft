@@ -4,7 +4,7 @@
 //! dialog and the command line both give it an `Order`.
 
 mod data;
-mod task;
+pub mod task;
 mod tiles;
 
 use crate::action::Action;
@@ -146,7 +146,7 @@ pub fn frame_of(corners: [Spot; 2]) -> Frame {
     Frame { min, max }
 }
 
-fn in_words(e: store::Error) -> String {
+pub fn in_words(e: store::Error) -> String {
     match e {
         store::Error::Cancelled => tr!("Export cancelled").into(),
         e => e.to_string(),
@@ -185,21 +185,26 @@ impl Drop for Partial {
     }
 }
 
-/// Runs an order to its end. `path` only appears, or is replaced, once all of it is written.
-pub fn deliver(order: &Order, path: &Path, progress: &mut dyn FnMut(f32) -> bool) -> Result<String, String> {
-    if let Some(problem) = problem_with(path, order.choices.format()) {
-        return Err(problem);
-    }
+/// Has something written beside `path`, which only appears, or is replaced, once all of it is there.
+pub fn put_in_place<T>(path: &Path, write: impl FnOnce(&Path) -> Result<T, String>) -> Result<T, String> {
     let partial = Partial(path.with_file_name(format!(".{}.partial", path.file_name().unwrap_or_default().to_string_lossy())));
     // of a run that was killed
     partial.remove();
-    let message = (order.choices.kind().run)(order, &partial.0, progress)?;
+    let written = write(&partial.0)?;
     if path.is_dir() {
         // `problem_with` found it empty, and this only works if it still is
         std::fs::remove_dir(path).map_err(|e| format!("{}: {e}", path.display()))?;
     }
     std::fs::rename(&partial.0, path).map_err(|e| format!("{}: {e}", path.display()))?;
-    Ok(message)
+    Ok(written)
+}
+
+/// Runs an order to its end.
+pub fn deliver(order: &Order, path: &Path, progress: &mut dyn FnMut(f32) -> bool) -> Result<String, String> {
+    if let Some(problem) = problem_with(path, order.choices.format()) {
+        return Err(problem);
+    }
+    put_in_place(path, |partial| (order.choices.kind().run)(order, partial, progress))
 }
 
 pub fn size_text(bytes: f64) -> String {
@@ -288,7 +293,6 @@ impl State {
 
 impl App {
     /// The rectangle of the Area mode: north-west and south-east corners.
-    #[allow(dead_code)] // until E4, Save Map as Image
     pub fn drawn_area(&self) -> Option<[Spot; 2]> {
         self.tools.export.area
     }
@@ -455,7 +459,7 @@ impl App {
                 state.folder = path.parent().map(Path::to_path_buf);
                 // it would only slow the export down
                 state.estimating = None;
-                state.task = Some(Task::start(order, path, ui.ctx()));
+                state.task = Some(Task::start(path.clone(), ui.ctx(), move |progress| deliver(&order, &path, progress)));
                 close = true;
             }
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| dialog::hint(ui, tr!("The window stays usable while it runs.")));

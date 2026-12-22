@@ -1,6 +1,6 @@
 //! What an export does on a thread of its own: its estimate while the dialog is open, then the export itself.
 
-use super::{deliver, Estimate, Order};
+use super::{Estimate, Order};
 use egui::Context;
 use i18n::tr;
 use std::path::PathBuf;
@@ -81,18 +81,18 @@ pub struct Task {
 }
 
 impl Task {
-    pub fn start(order: Order, path: PathBuf, ctx: &Context) -> Task {
+    /// `work` makes `path`, with its progress as `Kind::run` tells it, and gives a line for the status bar.
+    pub fn start(path: PathBuf, ctx: &Context, work: impl FnOnce(&mut dyn FnMut(f32) -> bool) -> Result<String, String> + Send + 'static) -> Task {
         let shared = Arc::new(Shared::default());
         let file_name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let thread = std::thread::spawn({
             let (shared, ctx) = (shared.clone(), ctx.clone());
             move || {
-                let result = deliver(&order, &path, &mut |done| {
+                let result = work(&mut |done| {
                     *lock(&shared.done) = done;
                     !shared.is_cancelled.load(Ordering::Relaxed)
                 });
-                // the world may be closed since: its file must be free when this is told
-                drop(order);
+                // the world may be closed since: `work` is gone, and its file is free when this is told
                 ctx.request_repaint();
                 result.map(|message| format!("{message}: {}", path.display()))
             }

@@ -137,7 +137,9 @@ impl State {
             dialog::body(ui, |ui| {
                 match look.as_ref().and_then(|look| look.picture) {
                     Some(picture) => ui.add(egui::Image::new((picture, LOOK_SIZE))),
-                    None => dialog::hint(ui, if look.is_some() { "" } else { tr!("The style has no rule for it") }),
+                    // its place is kept while it is drawn: what is under it must not jump
+                    None if look.is_some() => ui.allocate_exact_size(LOOK_SIZE, Sense::hover()).1,
+                    None => dialog::hint(ui, tr!("The style has no rule for it")),
                 };
                 ui.horizontal(|ui| {
                     if dialog::button(ui, tr!("Open Its Rule"), ButtonKind::Plain, look.is_some()).clicked() {
