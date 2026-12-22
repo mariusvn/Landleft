@@ -36,15 +36,18 @@ pub fn page(shared: &Shared, call: &Call) -> Result<Answer, Refusal> {
     let frame = extent(&db)?.map_or(String::new(), |Frame { min, max }| format!("{} {} {} {}", min[0], min[1], max[0], max[1]));
     let html = format!(
         "<!doctype html><html lang=\"{language}\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>{world}</title><style>{STYLE}</style></head>\
-        <body data-frame=\"{frame}\">\
+        <body data-frame=\"{frame}\" data-revision=\"{revision}\">\
         <div id=\"map\" tabindex=\"0\" role=\"application\" aria-label=\"{map}\"></div>\
-        <header><h1>{world}</h1><select id=\"style\" aria-label=\"{style}\">{options}</select></header>\
+        <header><h1>{world}</h1><span id=\"live\" role=\"status\" data-on=\"{live}\" data-off=\"{lost}\"></span><select id=\"style\" aria-label=\"{style}\">{options}</select></header>\
         <div id=\"zoom\"><button id=\"in\" aria-label=\"{zoom_in}\" title=\"{zoom_in}\">+</button><button id=\"out\" aria-label=\"{zoom_out}\" title=\"{zoom_out}\">\u{2212}</button></div>\
         <div id=\"scale\"><span></span></div>\
         <script>{SCRIPT}</script></body></html>",
         language = i18n::language().code(),
         world = escaped(&settings.name),
+        revision = db.revision,
         map = escaped(tr!("Map")),
+        live = escaped(tr!("Live")),
+        lost = escaped(tr!("Connecting…")),
         style = escaped(tr!("Style")),
         zoom_in = escaped(tr!("Zoom In")),
         zoom_out = escaped(tr!("Zoom Out")),

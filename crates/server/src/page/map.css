@@ -8,6 +8,9 @@ html,body{margin:0;height:100%;overflow:hidden;background:#17191c;color:#d3d7dc;
 header,#zoom,#scale{position:absolute;background:#1b1d21;border:1px solid #2b2e34;border-radius:6px}
 header{left:12px;top:12px;max-width:calc(100% - 24px);box-sizing:border-box;padding:6px 6px 6px 12px;display:flex;align-items:center;gap:12px}
 h1{margin:0;font-size:14px;font-weight:600;color:#e6edf5;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#live{flex:none;color:#9aa0a8;font-size:12px}
+#live::before{content:'';display:inline-block;width:6px;height:6px;margin-right:6px;border-radius:50%;background:#6b727b;vertical-align:1px}
+#live.on::before{background:#6fbf73}
 select,button{background:#25282d;color:#dfe3e8;border:1px solid #363a41;border-radius:4px;font:inherit;cursor:pointer}
 select{padding:4px 6px}
 select:hover,button:hover{background:#2c3036}

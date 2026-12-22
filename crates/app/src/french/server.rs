@@ -11,6 +11,8 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("uploaded {count} object", "a envoyé {count} objet"),
     // the page of the map, shown by the browser
     ("Map", "Carte"),
+    ("Live", "En direct"),
+    ("Connecting…", "Connexion…"),
     ("Style", "Style"),
     ("Zoom In", "Zoom avant"),
     ("Zoom Out", "Zoom arrière"),

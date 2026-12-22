@@ -5,14 +5,27 @@ mod common;
 use common::*;
 use server::{Options, Reach};
 use std::io::{BufRead, BufReader, Write};
+use std::sync::mpsc::channel;
 use std::time::{Duration, Instant};
 use store::*;
 
 /// Over the small world, at zoom 14.
 const TILE: &str = "/tiles/atlas/14/8368/5982.png";
+const LONG: Duration = Duration::from_secs(60);
+
+fn open_changeset(test: &Test, login: &str) -> i64 {
+    let body = "<osm><changeset><tag k=\"comment\" v=\"x\"/></changeset></osm>";
+    test.send("PUT", "/api/0.6/changeset/create", &[("Authorization", login)], body).text().parse().unwrap()
+}
+
+fn upload(test: &Test, login: &str, changeset: i64, change: &str) {
+    let reply = test.send("POST", &format!("/api/0.6/changeset/{changeset}/upload"), &[("Authorization", login)], format!("<osmChange version=\"0.6\">{change}</osmChange>"));
+    assert_eq!(reply.status, 200, "{}", reply.text());
+}
+
 #[test]
 fn tiles_and_their_addresses() {
-    let (test, _tiles) = start_with_map(Options::default());
+    let (test, _tiles) = start_with_map(Options::default(), |_| ());
     let get = |path: &str, headers: &[(&str, &str)]| test.send("GET", path, headers, "");
     let tile = get(TILE, &[]);
     assert_eq!((tile.status, tile.header("content-type"), tile.header("cache-control")), (200, Some("image/png"), Some("private, no-cache")));
@@ -34,17 +47,18 @@ fn tiles_and_their_addresses() {
 
     // without pictures, there is no map
     let bare = start();
-    for path in [TILE, "/"] {
+    for path in [TILE, "/", "/live"] {
         assert_eq!(bare.send("GET", path, &[], "").status, 404, "{path}");
     }
 }
 
 #[test]
 fn who_may_look() {
-    let (test, _tiles) = start_with_map(Options { reach: Reach::Network, ..Default::default() });
-    let paths = [TILE, "/"];
+    let (test, _tiles) = start_with_map(Options { reach: Reach::Network, ..Default::default() }, |_| ());
+    let paths = [TILE, "/", "/live"];
     let status = |path: &str, headers: &[(&str, &str)]| {
         let mut line = String::new();
+        // `/live` has no end
         BufReader::new(test.start_sending("GET", path, headers, 0)).read_line(&mut line).unwrap();
         line.split(' ').nth(1).unwrap().parse::<u16>().unwrap()
     };
@@ -62,16 +76,16 @@ fn who_may_look() {
     let place = test.send("GET", &format!("/k/{key}"), &[], "");
     assert_eq!((place.status, place.header("location")), (308, Some(format!("{key}/").as_str())));
 
-    let (open, _tiles) = start_with_map(Options { reach: Reach::Network, open_reading: true, ..Default::default() });
+    let (open, _tiles) = start_with_map(Options { reach: Reach::Network, open_reading: true, ..Default::default() }, |_| ());
     assert_eq!((open.send("GET", TILE, &[], "").status, open.send("GET", "/", &[], "").status), (200, 200));
     // on this computer, a page of another site does not get in
-    let (local, _tiles) = start_with_map(Options::default());
+    let (local, _tiles) = start_with_map(Options::default(), |_| ());
     assert_eq!(local.send("GET", TILE, &[("Origin", "https://example.org")], "").status, 401);
 }
 
 #[test]
 fn the_page_needs_nothing_from_outside() {
-    let (test, _tiles) = start_with_map(Options::default());
+    let (test, _tiles) = start_with_map(Options::default(), |_| ());
     let page = test.send("GET", "/", &[], "");
     let text = page.text();
     assert!(text.contains("<title>Bréval &amp; co</title>") && text.contains("<option value=\"chart\"") && text.contains("data-ground=\"#a9cfe0\""), "{text}");
@@ -84,8 +98,53 @@ fn the_page_needs_nothing_from_outside() {
 }
 
 #[test]
+fn an_upload_is_told_and_shows() {
+    let (told, uploads) = channel();
+    let (test, _tiles) = start_with_map(Options::default(), move |uploaded| told.send(uploaded.clone()).unwrap());
+    let login = basic("zoe", PASSWORD);
+    test.add("zoe", Role::Editor, Some(PASSWORD));
+    let mut events = BufReader::new(test.start_sending("GET", "/live", &[], 0));
+    let mut next_event = || loop {
+        let mut line = String::new();
+        assert!(events.read_line(&mut line).unwrap() > 0, "the line was cut");
+        if let Some(data) = line.strip_prefix("data: ") {
+            return serde_json::from_str::<serde_json::Value>(data).unwrap();
+        }
+    };
+    assert_eq!(next_event(), serde_json::json!({ "now": 2 }));
+    let before = test.send("GET", TILE, &[], "");
+    let changeset = open_changeset(&test, &login);
+    let node = |id: i64, lat: f64, lon: f64| format!("<node id=\"{id}\" changeset=\"{changeset}\" lat=\"{lat}\" lon=\"{lon}\"/>");
+    let way = format!("<way id=\"-9\" changeset=\"{changeset}\"><nd ref=\"-1\"/><nd ref=\"-2\"/><tag k=\"highway\" v=\"motorway\"/></way>");
+    upload(&test, &login, changeset, &format!("<create>{}{}{way}</create>", node(-1, 43.598, 3.862), node(-2, 43.602, 3.878)));
+
+    let uploaded = uploads.recv_timeout(LONG).unwrap();
+    assert_eq!((uploaded.revision, uploaded.changeset, uploaded.user.as_str(), uploaded.objects), (3, changeset, "zoe", 3));
+    let event = next_event();
+    assert_eq!(event["revision"], 3);
+    let (area, frame) = (&event["areas"][0], uploaded.areas[0].frame);
+    assert_eq!([&area[0], &area[1], &area[2], &area[3]].map(|value| value.as_u64().unwrap() as u32), [frame.min[0], frame.min[1], frame.max[0], frame.max[1]]);
+    let after = test.send("GET", TILE, &[("If-None-Match", before.header("etag").unwrap())], "");
+    assert!(after.status == 200 && after.body != before.body);
+
+    // another program, on the same file: noticed by whoever asks for a tile, then by those who only wait
+    save(&World::open(test.world.path()).unwrap(), 1, &[node_at(900, LAT, LON), object(900, 1, &[("building", "yes")], Data::Way(vec![1, 2, 900, 1]))]);
+    let asked = Instant::now();
+    assert_eq!(next_event()["revision"], 4);
+    assert!(asked.elapsed() < Duration::from_secs(10));
+    // the server stops although the page stays open
+    let stopping = Instant::now();
+    test.server.stop();
+    assert!(stopping.elapsed() < Duration::from_secs(2), "{:?}", stopping.elapsed());
+}
+
+fn node_at(id: i64, lat: i32, lon: i32) -> Object {
+    node(id, lat + 9_000, lon + 9_000)
+}
+
+#[test]
 fn what_a_browser_left_is_not_drawn_and_editors_do_not_wait() {
-    let (test, tiles) = start_with_map(Options::default());
+    let (test, tiles) = start_with_map(Options::default(), |_| ());
     // far more than the threads of the server, each in a block of its own; the lines are then cut
     let asked: Vec<_> = (0..300).map(|x| test.start_sending("GET", &format!("/tiles/atlas/14/{}/16.png", x * 8), &[], 0)).collect();
     let started = Instant::now();

@@ -1,11 +1,13 @@
 
 'use strict';
 const TILE = 256, LAST = 20, WORLD = 2 ** 32;
-const map = document.getElementById('map'), choice = document.getElementById('style');
+// a change shows at most this far, in pixels, from where it is; and a block of 8 x 8 tiles is drawn as a whole
+const MARGIN = 1030, BLOCK = 8;
+const map = document.getElementById('map'), choice = document.getElementById('style'), live = document.getElementById('live');
 const scale = devicePixelRatio > 1.25 ? 2 : 1;
 // the middle of the view, as parts of the world, and its zoom, with decimals while it moves
 let x = 0.5, y = 0.5, zoom = 2;
-let layers = [], moving = 0;
+let layers = [], revision = +document.body.dataset.revision, moving = 0;
 
 const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
 const side = z => TILE * 2 ** z;
@@ -67,8 +69,9 @@ function load(layer, tile) {
     })
     .catch(() => {
       if (stop.signal.aborted) return;
-      // the server is away or cannot draw it: what is under stays
+      // the server is away or cannot draw it: what is under stays, and it is asked for again later
       tile.done = true;
+      tile.failed = true;
       tidy();
     });
 }
@@ -215,6 +218,45 @@ choice.onchange = () => { draw(); writeAddress(); map.focus(); };
 addEventListener('resize', drawSoon);
 addEventListener('hashchange', () => { if (readAddress()) draw(); });
 
+// ---- following the changes of the world
+
+/** Asks again for the tiles that these areas may touch, or for all of them. */
+function refresh(areas) {
+  for (const layer of layers) layer.tiles.forEach(tile => {
+    const block = at => at - at % BLOCK, unit = WORLD / side(layer.z);
+    const [left, top] = [(block(tile.x) * TILE - MARGIN) * unit, (block(tile.y) * TILE - MARGIN) * unit];
+    const size = (BLOCK * TILE + 2 * MARGIN) * unit;
+    const touches = area => area[4] <= layer.z && area[5] >= layer.z && area[0] <= left + size && area[2] >= left && area[1] <= top + size && area[3] >= top;
+    if (tile.failed || !areas || areas.some(touches)) { tile.failed = false; load(layer, tile); }
+  });
+}
+function follow() {
+  const events = new EventSource('live');
+  const show = on => { live.classList.toggle('on', on); live.textContent = on ? live.dataset.on : live.dataset.off; };
+  let late = [], timer = 0, isFirst = true;
+  show(false);
+  events.onmessage = message => {
+    const change = JSON.parse(message.data);
+    show(true);
+    if ('now' in change) {
+      // after a silence, anything may have changed, the style too
+      late = isFirst && change.now === revision ? late : null;
+      [isFirst, revision] = [false, change.now];
+    } else {
+      late = change.areas && late && late.concat(change.areas);
+      revision = change.revision;
+    }
+    // several uploads in a row are one refresh
+    timer ||= setTimeout(() => { refresh(late); [late, timer] = [[], 0]; }, 150);
+  };
+  events.onerror = () => {
+    show(false);
+    // refused, and not only cut: the browser gives up by itself
+    if (events.readyState === EventSource.CLOSED) setTimeout(follow, 10000);
+  };
+}
+
 if (!readAddress()) showAll();
 draw();
 map.focus({ preventScroll: true });
+follow();

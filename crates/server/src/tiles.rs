@@ -1,6 +1,9 @@
-//! The map as pictures: its tiles, for browsers and map programs.
+//! The map as pictures: its tiles, for browsers and map programs, and what tells a page that some of them changed.
 //!
 //! - `/tiles/{style}/{zoom}/{x}/{y}.png`, or `{y}@2x.png` for fine screens; `/{zoom}/{x}/{y}.png` for the usual style.
+//! - `/live`: server-sent events. The first one gives the revision of the world, `{"now": 5}`; the others each change,
+//!   `{"revision": 6, "areas": [[left, top, right, bottom, first zoom, last zoom]]}` in units of `store::Place`. `null` instead
+//!   of areas is everywhere.
 //! - Who may read the world may see its map, also through a personal address (`/k/<key>/tiles/…`): map programs cannot log in.
 
 use crate::access::{self, Action};
@@ -8,13 +11,27 @@ use crate::activity::Deed;
 use crate::api;
 use crate::request::{answer, Answer, Call, Refusal};
 use crate::{work, Shared};
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::http::{header, HeaderValue, Method, Response, StatusCode};
-use map::{Asked, Png, Tiles};
+use http_body::Frame;
+use http_body_util::channel::{Channel, Sender};
+use map::{Asked, Png, Tiles, WorldChange};
+use serde_json::{json, Value};
+use std::convert::Infallible;
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::sync::Arc;
-use store::{Revision, Snapshot, User, LAST_ZOOM};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+use store::{Redrawn, Revision, Snapshot, User, LAST_ZOOM};
 use tokio::sync::oneshot;
+
+/// Pages told of changes at once; the others only see them when they are loaded again.
+const MOST_PAGES: usize = 200;
+/// Changes a page may be late by; beyond, it is let go, and asks again.
+const LATE: usize = 32;
+/// A page is asked who it is again after this long: its reader may have lost the right to look.
+const LONGEST: Duration = Duration::from_secs(10 * 60);
+/// Between two signs of life, in seconds: a page that left is noticed, and relays do not cut the line.
+const BEAT: u64 = 15;
 
 /// What an address asks for.
 #[derive(PartialEq, Debug)]
@@ -122,6 +139,92 @@ fn tile_answer(png: &[u8], known: Option<&str>) -> Answer {
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-cache"));
     headers.insert(header::ETAG, HeaderValue::from_str(&tag).expect("plain text"));
     answer
+}
+
+// ---------------- pages that follow the changes ----------------
+
+struct Page {
+    events: Sender<Bytes, Infallible>,
+    since: Instant,
+}
+
+/// Pages that are open now.
+#[derive(Default)]
+pub struct Live(Mutex<Vec<Page>>);
+
+impl Live {
+    fn pages(&self) -> MutexGuard<'_, Vec<Page>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn send(&self, text: &Bytes) {
+        // one that left, or that does not read, is forgotten; a browser asks again by itself
+        self.pages().retain_mut(|page| page.since.elapsed() < LONGEST && page.events.try_send(Frame::data(text.clone())).is_ok());
+    }
+
+    pub fn tell(&self, change: &WorldChange) {
+        let place = |area: &Redrawn| [area.frame.min[0], area.frame.min[1], area.frame.max[0], area.frame.max[1], area.first_zoom.into(), area.last_zoom.into()];
+        let areas = change.areas.as_ref().map(|areas| areas.iter().map(place).collect::<Vec<[u32; 6]>>());
+        self.send(&event(json!({ "revision": change.revision, "areas": areas })));
+    }
+
+    /// Lets every page go, so that the server can stop.
+    pub fn close(&self) {
+        self.pages().clear();
+    }
+}
+
+fn event(data: Value) -> Bytes {
+    format!("data: {data}\n\n").into()
+}
+
+pub async fn live(shared: Arc<Shared>, call: Call) -> Response<Body> {
+    let enter = {
+        let shared = shared.clone();
+        move || -> Result<Channel<Bytes, Infallible>, Refusal> {
+            let tiles = shared.tiles.as_ref().ok_or_else(|| Refusal::not_found("There is nothing at this address"))?;
+            if !call.is_reading() {
+                return Err(Refusal::new(StatusCode::METHOD_NOT_ALLOWED, "Changes can only be read"));
+            }
+            let snapshot = shared.world.read()?;
+            reader(&shared, &call, &snapshot)?;
+            follow(tiles, snapshot.revision)?;
+            let (mut events, body) = Channel::new(LATE);
+            let mut pages = shared.live.pages();
+            if pages.len() >= MOST_PAGES {
+                return Err(Refusal { wait: Some(60), ..Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "Too many pages follow the changes of this world") });
+            }
+            // where the world is now: a page that was away compares it with the last one it saw
+            let _ = events.try_send(Frame::data(event(json!({ "now": tiles.revision() }))));
+            pages.push(Page { events, since: Instant::now() });
+            Ok(body)
+        }
+    };
+    match work(enter).await.and_then(|result| result) {
+        Ok(events) => {
+            api::open_to_sites(answer("text/event-stream", Vec::new())).map(|_| Body::new(events))
+        }
+        Err(refusal) => api::open_to_sites(refusal.into()).map(Body::from),
+    }
+}
+
+/// Runs as long as the server. While someone has the page open, changes made by another program are looked for.
+pub async fn keep_pages_alive(shared: Arc<Shared>) {
+    let mut seconds = 0u64;
+    loop {
+        // a little more than what `Tiles::look` waits between two looks
+        tokio::time::sleep(Duration::from_millis(1050)).await;
+        seconds += 1;
+        if shared.live.pages().is_empty() {
+            continue;
+        }
+        if let Some(tiles) = &shared.tiles {
+            tiles.look();
+        }
+        if seconds.is_multiple_of(BEAT) {
+            shared.live.send(&Bytes::from_static(b":\n\n"));
+        }
+    }
 }
 
 #[cfg(test)]

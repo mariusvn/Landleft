@@ -16,7 +16,7 @@ use axum::http::StatusCode;
 use sha2::{Digest, Sha256};
 use std::fmt::Write;
 use std::sync::{Mutex, PoisonError};
-use store::{Action, Change, Changeset, Edit, Kind, Outcome, Refusal as Reason, User, MAX_MEMBERS, MAX_TEXT, MAX_WAY_NODES};
+use store::{Action, Change, Changeset, Edit, Kind, Outcome, Redrawn, Refusal as Reason, Revision, User, MAX_MEMBERS, MAX_TEXT, MAX_WAY_NODES};
 
 /// Uploads whose answer is remembered.
 const REMEMBERED: usize = 20;
@@ -26,11 +26,40 @@ const REMEMBERED: usize = 20;
 #[derive(Default)]
 pub struct Uploads(Mutex<Vec<(Vec<u8>, String)>>);
 
+/// What an upload did to the world, for the window to follow edits.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Uploaded {
+    pub revision: Revision,
+    pub changeset: i64,
+    pub user: String,
+    /// Changes received.
+    pub objects: usize,
+    /// Where the drawing changed. Empty when nothing that is drawn did.
+    pub areas: Vec<Redrawn>,
+}
+
 /// Once the world has changed: nothing here may fail for the editor.
-fn announce(shared: &Shared, call: &Call, user: &User, objects: usize) {
+fn announce(shared: &Shared, call: &Call, user: &User, changeset: i64, objects: usize) {
     shared.activity.record(call, Some(user), Deed::Uploaded { objects });
     if let Some(Err(e)) = shared.tiles.as_ref().map(|tiles| tiles.world_changed()) {
         log::error!("tiles after an upload: {e}");
+    }
+    let Some(tell) = &shared.on_upload else { return };
+    let find = || -> store::Result<Option<Uploaded>> {
+        let db = shared.world.read()?;
+        // another one may have come since
+        for revision in (1..=db.revision).rev().take(REMEMBERED) {
+            if db.revision_info(revision)?.changeset == changeset {
+                // shortcut: with what came since, if anything did; `redrawn_since` has no end
+                return Ok(Some(Uploaded { revision, changeset, user: user.name.clone(), objects, areas: db.redrawn_since(revision - 1)? }));
+            }
+        }
+        Ok(None)
+    };
+    match find() {
+        Ok(Some(uploaded)) => tell(&uploaded),
+        Ok(None) => {}
+        Err(e) => log::error!("what an upload changed: {e}"),
     }
 }
 
@@ -60,7 +89,7 @@ pub fn upload(shared: &Shared, call: &Call, user: &User, id: i64) -> Result<Answ
     uploads.push((fingerprint, diff));
     drop(uploads);
     if !changes.is_empty() {
-        announce(shared, call, user, changes.len());
+        announce(shared, call, user, id, changes.len());
     }
     Ok(answer)
 }
@@ -83,7 +112,7 @@ pub fn one(shared: &Shared, call: &Call, user: &User, kind: Kind, action: Action
     };
     let answer = answer("text/plain; charset=utf-8", number.to_string().into_bytes());
     edit.commit()?;
-    announce(shared, call, user, 1);
+    announce(shared, call, user, changeset.id, 1);
     Ok(answer)
 }
 

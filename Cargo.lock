@@ -2181,6 +2181,7 @@ dependencies = [
  "http",
  "http-body",
  "pin-project-lite",
+ "tokio",
 ]
 
 [[package]]
@@ -4296,6 +4297,7 @@ dependencies = [
  "flate2",
  "form_urlencoded",
  "getrandom 0.4.4",
+ "http-body",
  "http-body-util",
  "i18n",
  "log",

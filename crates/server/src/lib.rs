@@ -24,6 +24,7 @@ mod upload;
 pub use access::Reach;
 pub use activity::{Deed, Visitor};
 pub use changesets::{closed_at, MAX_CHANGES};
+pub use upload::Uploaded;
 pub use login::{create_key, disconnect, needs_no_password, set_password, take_back_key, PasswordError, MIN_PASSWORD};
 
 use axum::body::{to_bytes, Body};
@@ -108,13 +109,20 @@ pub(crate) struct Shared {
     pub activity: activity::Activity,
     pub uploads: upload::Uploads,
     pub tiles: Option<Arc<map::Tiles>>,
+    pub live: tiles::Live,
+    pub on_upload: Option<Listener>,
 }
+
+/// See `Extras::on_upload`.
+type Listener = Box<dyn Fn(&Uploaded) + Send + Sync>;
 
 /// What the program shares with its server.
 #[derive(Default)]
 pub struct Extras {
     /// The pictures of the same world. Without them, the server shows no map.
     pub tiles: Option<Arc<map::Tiles>>,
+    /// Called after each upload, once `tiles` know of it, on the thread that answers the editor: it must not wait.
+    pub on_upload: Option<Listener>,
 }
 
 impl Shared {
@@ -127,6 +135,8 @@ impl Shared {
             activity: Default::default(),
             uploads: Default::default(),
             tiles: extras.tiles,
+            live: Default::default(),
+            on_upload: extras.on_upload,
         }
     }
 }
@@ -158,6 +168,12 @@ impl Server {
             .build()
             .map_err(StartError::Io)?;
         let shared = Arc::new(Shared::new(world, options, extras));
+        if let Some(tiles) = &shared.tiles {
+            let shared = Arc::downgrade(&shared);
+            // until this server is gone: the tiles may outlive it
+            tiles.on_change(move |change| shared.upgrade().inspect(|shared| shared.live.tell(change)).is_some());
+        }
+        runtime.spawn(tiles::keep_pages_alive(shared.clone()));
         let service = axum::Router::new().fallback(serve).with_state(shared.clone()).into_make_service_with_connect_info::<SocketAddr>();
         let (ask_to_stop, stopping) = oneshot::channel::<()>();
         let listener = {
@@ -221,6 +237,8 @@ impl Server {
         if let Some(ask) = self.ask_to_stop.take() {
             let _ = ask.send(());
         }
+        // they would last as long as their page is open
+        self.shared.live.close();
         if let Some(serving) = self.serving.take() {
             let _ = runtime.block_on(async { tokio::time::timeout(STOP_TIME, serving).await });
         }
@@ -284,6 +302,7 @@ async fn answer(shared: Arc<Shared>, call: Call, body: Body) -> Response<Body> {
     match receive(&shared, call, body).await {
         Ok(call) => match tiles::address(&call.path) {
             Some(address) => tiles::tile(shared, call, address).await,
+            None if call.path == ["live"] => tiles::live(shared, call).await,
             None => work(move || respond(&shared, &call)).await.unwrap_or_else(Answer::from).map(Body::from),
         },
         Err(refusal) => api::open_to_sites(refusal.into()).map(Body::from),

@@ -102,6 +102,15 @@ impl Reply {
 }
 
 impl Test {
+    pub fn around(server: Server, world: Arc<World>, directory: tempfile::TempDir) -> Test {
+        Test { server, world, _directory: directory }
+    }
+
+    /// Stops everything before the files are deleted.
+    pub fn close(self) {
+        self.server.stop();
+    }
+
     /// `headers` replace the usual ones, so that a test can lie about its host.
     pub fn send(&self, method: &str, path: &str, headers: &[(&str, &str)], body: impl AsRef<[u8]>) -> Reply {
         let mut stream = self.start_sending(method, path, headers, body.as_ref().len());
@@ -196,10 +205,10 @@ pub fn tiles_of(world: &Arc<World>) -> Arc<map::Tiles> {
 }
 
 /// The same small world, whose map is served too.
-pub fn start_with_map(options: Options) -> (Test, Arc<map::Tiles>) {
+pub fn start_with_map(options: Options, on_upload: impl Fn(&server::Uploaded) + Send + Sync + 'static) -> (Test, Arc<map::Tiles>) {
     let mut test = start_with(options);
     let tiles = tiles_of(&test.world);
-    let extras = server::Extras { tiles: Some(tiles.clone()) };
+    let extras = server::Extras { tiles: Some(tiles.clone()), on_upload: Some(Box::new(on_upload)) };
     test.server = Server::start_with(test.world.clone(), Options { port: 0, ..options }, extras).unwrap();
     (test, tiles)
 }
