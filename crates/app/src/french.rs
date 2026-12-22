@@ -4,12 +4,29 @@ use i18n::Entries;
 
 mod actions;
 mod command;
+mod dictionary;
+mod exports;
 mod map;
+mod objects;
 mod server;
 mod store;
+mod styling;
 mod window;
+mod worlds;
 
-pub const CATALOGS: &[Entries] = &[actions::ENTRIES, window::ENTRIES, store::ENTRIES, server::ENTRIES, command::ENTRIES, map::ENTRIES];
+pub const CATALOGS: &[Entries] = &[
+    actions::ENTRIES,
+    window::ENTRIES,
+    store::ENTRIES,
+    server::ENTRIES,
+    command::ENTRIES,
+    map::ENTRIES,
+    styling::ENTRIES,
+    worlds::ENTRIES,
+    objects::ENTRIES,
+    dictionary::ENTRIES,
+    exports::ENTRIES,
+];
 
 #[cfg(test)]
 mod tests {

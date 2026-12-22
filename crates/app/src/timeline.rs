@@ -1,6 +1,8 @@
 //! The Timeline panel: which moment of the world the map shows.
 
 use crate::app::App;
+use crate::panels::Panel;
+use crate::tool::Tool;
 use egui::{pos2, Align2, FontId, Rect, Sense, Stroke, Ui};
 use i18n::tr;
 use store::{Millis, Revision};
@@ -42,6 +44,8 @@ pub fn date_text(at: Millis) -> String {
     };
     tr!("{day} {month} {year}, {time}", day = at.day(), month = month, year = at.year(), time = format!("{:02}:{:02}", at.hour(), at.minute()))
 }
+
+pub const TOOL: Tool = Tool { panels: &[Panel::Timeline], panel: |app, ui, _| app.timeline(ui), ..Tool::NONE };
 
 impl App {
     /// Shows the map as it was after an upload; None: as it is.

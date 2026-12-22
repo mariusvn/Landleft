@@ -1,0 +1,114 @@
+//! What a part of the window plugs into the rest. Each lives in its own file, which holds its `TOOL` and its `State`.
+
+use crate::action::Action;
+use crate::app::App;
+use crate::panels::Panel;
+use crate::view::MapView;
+use egui::{Context, Response, Ui};
+use i18n::tr;
+
+pub struct Tool {
+    /// What it can do: an action no tool runs is shown greyed out.
+    pub actions: &'static [Action],
+    pub run: fn(&mut App, &Context, Action),
+    /// Why an action of `actions` cannot be run now.
+    pub unavailable: fn(&App, Action) -> Option<&'static str>,
+    pub panels: &'static [Panel],
+    /// One of `panels`; only called while a world is open.
+    pub panel: fn(&mut App, &mut Ui, Panel),
+    /// At each frame, after the map: dialogs, and what threads have finished.
+    pub frame: fn(&mut App, &Context),
+    /// At each frame, over the map of the open world, with what the mouse does there. `App::mode` tells the mode.
+    pub on_map: fn(&mut App, &mut Ui, &Response, &MapView),
+    /// A world was opened (`App::world` holds it) or is about to be closed (None).
+    pub on_world: fn(&mut App, &Context),
+    /// A screenshot waits for it.
+    pub is_busy: fn(&App) -> bool,
+    /// Its rows in the Preferences, a grid of two columns.
+    pub preferences: fn(&mut App, &mut Ui),
+    pub restore: fn(&mut App, &dyn eframe::Storage),
+    pub save: fn(&App, &mut dyn eframe::Storage),
+}
+
+impl Tool {
+    pub const NONE: Tool = Tool {
+        actions: &[],
+        run: |_, _, _| (),
+        unavailable: |app, _| app.world.is_none().then(|| tr!("Open a world first")),
+        panels: &[],
+        panel: |_, _, _| (),
+        frame: |_, _| (),
+        on_map: |_, _, _, _| (),
+        on_world: |_, _| (),
+        is_busy: |_| false,
+        preferences: |_, _| (),
+        restore: |_, _| (),
+        save: |_, _| (),
+    };
+
+    pub fn of(action: Action) -> Option<&'static Tool> {
+        ALL.iter().find(|tool| tool.actions.contains(&action))
+    }
+}
+
+/// In the order in which they draw over the map.
+pub static ALL: [Tool; 19] = [
+    crate::timeline::TOOL,
+    crate::styling::TOOL,
+    crate::rule_panel::TOOL,
+    crate::compare::TOOL,
+    crate::world_panels::TOOL,
+    crate::serving::TOOL,
+    crate::restore::TOOL,
+    crate::style_panel::TOOL,
+    crate::saved_views::TOOL,
+    crate::object_panel::TOOL,
+    crate::search::TOOL,
+    crate::follow::TOOL,
+    crate::measure::TOOL,
+    crate::palette_panel::TOOL,
+    crate::problems::TOOL,
+    crate::dictionary::TOOL,
+    crate::map_image::TOOL,
+    crate::export::TOOL,
+    crate::users::TOOL,
+];
+
+#[derive(Default)]
+#[allow(dead_code)] // until every tool is built
+pub struct States {
+    pub styling: crate::styling::State,
+    pub rule_panel: crate::rule_panel::State,
+    pub compare: crate::compare::State,
+    pub world_panels: crate::world_panels::State,
+    pub serving: crate::serving::State,
+    pub restore: crate::restore::State,
+    pub style_panel: crate::style_panel::State,
+    pub saved_views: crate::saved_views::State,
+    pub object_panel: crate::object_panel::State,
+    pub search: crate::search::State,
+    pub follow: crate::follow::State,
+    pub measure: crate::measure::State,
+    pub palette_panel: crate::palette_panel::State,
+    pub problems: crate::problems::State,
+    pub dictionary: crate::dictionary::State,
+    pub map_image: crate::map_image::State,
+    pub export: crate::export::State,
+    pub users: crate::users::State,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ui::keymap::Action as _;
+
+    #[test]
+    fn each_action_and_panel_has_one_tool() {
+        for &action in Action::ALL {
+            assert!(ALL.iter().filter(|tool| tool.actions.contains(&action)).count() <= 1, "{action:?}");
+        }
+        for panel in crate::panels::ALL {
+            assert!(ALL.iter().filter(|tool| tool.panels.contains(&panel)).count() <= 1, "{panel:?}");
+        }
+    }
+}

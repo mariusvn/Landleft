@@ -1,6 +1,7 @@
 //! landleft's panels and the three layouts of the window.
 
 use crate::app::App;
+use crate::tool;
 use egui::Ui;
 use i18n::tr;
 use ui::panels::{self, Dock, Fit, PanelHost, PanelId, PanelState, Panels};
@@ -92,10 +93,13 @@ impl PanelHost for App {
     }
 
     fn panel_body(&mut self, ui: &mut Ui, panel: PanelId) {
-        if self.world.is_some() && ALL[panel] == Panel::Timeline {
-            return self.timeline(ui);
+        if self.world.is_none() {
+            return panels::message(ui, tr!("No world open"));
         }
-        panels::message(ui, if self.world.is_some() { tr!("Not available yet") } else { tr!("No world open") });
+        match tool::ALL.iter().find(|tool| tool.panels.contains(&ALL[panel])) {
+            Some(tool) => (tool.panel)(self, ui, ALL[panel]),
+            None => panels::message(ui, tr!("Not available yet")),
+        }
     }
 
     fn panel_fit(&self, panel: PanelId) -> Fit {

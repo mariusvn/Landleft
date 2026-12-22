@@ -66,7 +66,7 @@ fn without_far_places(whole: [Spot; 2], places: [Vec<u32>; 2]) -> [Spot; 2] {
 
 pub struct OpenWorld {
     // first to go: it holds the file too
-    pub tiles: Tiles,
+    pub tiles: Arc<Tiles>,
     pub world: Arc<World>,
     pub name: String,
     pub base: Base,
@@ -106,7 +106,7 @@ impl OpenWorld {
             let background = background(&style, settings.base);
             // tests leave the user's own alone
             let limits = TileLimits { file: if cfg!(test) { None } else { crate::command::tile_file() }, ..Default::default() };
-            let tiles = Tiles::with(world.clone(), style, Fonts::usual(), Icons::default(), limits)?;
+            let tiles = Arc::new(Tiles::with(world.clone(), style, Fonts::usual(), Icons::default(), limits)?);
             let new_content: Arc<Mutex<Option<Content>>> = Arc::default();
             tiles.on_change({
                 let (world, new_content, ctx) = (world.clone(), new_content.clone(), ctx.clone());

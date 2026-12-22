@@ -5,6 +5,7 @@ use crate::job::{Done, Job, Task};
 use crate::map_style::MapStyle;
 use crate::open_world::{first_view, LeftViews, OpenWorld};
 use crate::panels::{self, Layout};
+use crate::tool::{self, Tool};
 use crate::view::{lat_lon, spot_of, Spot};
 use crate::{map_ui, welcome, Args};
 use egui::{Align2, Key, Pos2, Rect, RichText, Ui};
@@ -26,6 +27,8 @@ const MODES: [Action; 6] = [Action::ModeInspect, Action::ModeStylePicker, Action
 const OSM_EXTENSIONS: [&str; 5] = ["osm", "pbf", "xml", "gz", "bz2"];
 
 pub struct App {
+    #[allow(dead_code)] // until a tool keeps something
+    pub tools: tool::States,
     pub world: Option<OpenWorld>,
     /// A world being opened or filled.
     job: Option<Job>,
@@ -35,9 +38,9 @@ pub struct App {
     left_views: LeftViews,
     map_style: MapStyle,
     /// Where the map is, or will be, in the window.
-    map_rect: Rect,
+    pub map_rect: Rect,
     /// What the pointer is on.
-    pointed: Option<Spot>,
+    pub pointed: Option<Spot>,
     /// Where a rectangle to zoom into was started.
     zoom_box: Option<Pos2>,
     /// Asked for on the command line, for the first world.
@@ -51,7 +54,7 @@ pub struct App {
     /// Only the map and the status bar.
     panels_hidden: bool,
     /// One of `MODES`.
-    mode: Action,
+    pub mode: Action,
     command_palette: Option<Palette>,
     shortcuts_open: bool,
     about_open: bool,
@@ -78,6 +81,7 @@ impl App {
             })
         });
         let mut app = App {
+            tools: Default::default(),
             world: None,
             job: None,
             closing: Vec::new(),
@@ -140,6 +144,7 @@ impl App {
         self.left_views = LeftViews::from_setting(&storage.get_string("views").unwrap_or_default());
         let saved_style = storage.get_string("style").unwrap_or_default();
         self.map_style = MapStyle::ALL.into_iter().find(|style| format!("{style:?}") == saved_style).unwrap_or_default();
+        tool::ALL.iter().for_each(|tool| (tool.restore)(self, storage));
     }
 
     /// Why an action cannot be run now.
@@ -152,7 +157,7 @@ impl App {
         } else if self.world.is_none() && matches!(action, CloseWorld | ZoomIn | ZoomOut | ZoomWorld) {
             Some(tr!("Open a world first"))
         } else {
-            None
+            Tool::of(action).and_then(|tool| (tool.unavailable)(self, action))
         }
     }
 
@@ -203,7 +208,10 @@ impl App {
             Action::Shortcuts => self.shortcuts_open = !self.shortcuts_open,
             Action::About => self.about_open = true,
             mode if MODES.contains(&mode) => self.mode = mode,
-            _ => unreachable!("{action:?} is said to be built"),
+            _ => match Tool::of(action) {
+                Some(tool) => (tool.run)(self, ctx, action),
+                None => unreachable!("{action:?} is said to be built"),
+            },
         }
     }
 
@@ -244,6 +252,7 @@ impl App {
     fn take_world(&mut self, ctx: &egui::Context) -> Option<OpenWorld> {
         let world = self.world.take()?;
         self.left_views.remember(&world);
+        tool::ALL.iter().for_each(|tool| (tool.on_world)(self, ctx));
         ctx.send_viewport_cmd(egui::ViewportCommand::Title("landleft".into()));
         Some(world)
     }
@@ -270,6 +279,7 @@ impl App {
                 splash::remember(&mut self.recent_worlds, &job.path, splash::unix_now());
                 ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!("landleft — {}", world.name)));
                 self.world = Some(world);
+                tool::ALL.iter().for_each(|tool| (tool.on_world)(self, ctx));
                 self.welcome = None;
                 if let Some(message) = message {
                     self.status = Some((message, false));
@@ -292,7 +302,7 @@ impl App {
         }
     }
 
-    fn show_layout(&mut self, layout: Layout) {
+    pub fn show_layout(&mut self, layout: Layout) {
         self.layout = layout;
         self.panels_hidden = false;
     }
@@ -497,7 +507,15 @@ impl App {
         let told_before = told(self);
         self.pointed = None;
         match &mut self.world {
-            Some(world) => self.pointed = map_ui::show(world, ui, self.mode == Action::ModeZoom, &mut self.zoom_box),
+            Some(world) => {
+                let (response, pointed) = map_ui::show(world, ui, self.mode, &mut self.zoom_box);
+                self.pointed = pointed;
+                for tool in &tool::ALL {
+                    if let Some(view) = self.world.as_ref().and_then(|world| world.view) {
+                        (tool.on_map)(self, ui, &response, &view);
+                    }
+                }
+            }
             None => {
                 ui.painter().rect_filled(self.map_rect, 0.0, theme::MAP_BG);
             }
@@ -596,6 +614,7 @@ impl App {
                     dialog::label(ui, tr!("Start-up"));
                     ui.checkbox(&mut self.welcome_at_start, tr!("Show the welcome card"));
                     ui.end_row();
+                    tool::ALL.iter().for_each(|tool| (tool.preferences)(self, ui));
                 });
             });
             dialog::footer(ui, |ui| dialog::button(ui, tr!("Close"), ButtonKind::Plain, true).clicked())
@@ -609,7 +628,7 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         ui::startup::begin_frame(&ctx);
         log::debug!("frame at {:.4} s, the one before took {:.1} ms", ctx.input(|input| input.time), frame.info().cpu_usage.unwrap_or_default() * 1e3);
-        let typing = ctx.egui_wants_keyboard_input() || self.command_palette.is_some() || self.about_open || self.preferences_open;
+        let typing = ctx.egui_wants_keyboard_input() || self.command_palette.is_some() || ctx.memory(|memory| memory.top_modal_layer().is_some());
         if !typing && let Some(action) = self.keymap.pressed(&ctx) {
             self.pending.push(action);
         }
@@ -636,6 +655,7 @@ impl eframe::App for App {
         self.keymap.window(&ctx, &mut self.shortcuts_open);
         self.about(&ctx);
         self.preferences(&ctx);
+        tool::ALL.iter().for_each(|tool| (tool.frame)(self, &ctx));
         welcome::show(self, &ctx);
         if !self.pending.is_empty() {
             for action in std::mem::take(&mut self.pending) {
@@ -643,7 +663,7 @@ impl eframe::App for App {
             }
             ctx.request_repaint();
         }
-        let is_settled = self.job.is_none() && self.world.as_ref().is_none_or(OpenWorld::is_settled);
+        let is_settled = self.job.is_none() && self.world.as_ref().is_none_or(OpenWorld::is_settled) && !tool::ALL.iter().any(|tool| (tool.is_busy)(self));
         let script_done = self.script.as_ref().is_none_or(Script::done) && is_settled;
         if let Some(screenshot) = &mut self.screenshot {
             // a few frames first: icons load and panels settle
@@ -671,6 +691,7 @@ impl eframe::App for App {
         }
         storage.set_string("views", self.left_views.to_setting());
         storage.set_string("style", format!("{:?}", self.map_style));
+        tool::ALL.iter().for_each(|tool| (tool.save)(self, storage));
         storage.set_string("language", self.language_at_next_start.code().into());
     }
     /// Worlds are closed before the program ends: each is then a single file.

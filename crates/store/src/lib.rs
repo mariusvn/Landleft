@@ -8,15 +8,19 @@
 //! - What is drawn (`Shape`) is prepared by the upload itself, in the same transaction: the map is never out of step.
 
 mod blob;
+mod dictionary;
 mod edit;
 mod error;
 mod import;
 mod people;
 mod query;
+mod restore;
+mod saved_view;
 mod schema;
 mod shape;
 mod sort;
 mod square;
+mod styles;
 mod types;
 mod upload;
 mod world;

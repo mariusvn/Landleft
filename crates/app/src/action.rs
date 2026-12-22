@@ -1,5 +1,6 @@
 //! What menus, buttons, shortcuts and the command palette can do.
 
+use crate::tool::Tool;
 use egui::{ImageSource, KeyboardShortcut};
 use ui::icons::icon;
 use ui::keymap::parse_shortcut;
@@ -86,7 +87,7 @@ impl Action {
                 | ModeArea
                 | Shortcuts
                 | About
-        )
+        ) || Tool::of(self).is_some()
     }
 
     pub fn icon(self) -> Option<ImageSource<'static>> {

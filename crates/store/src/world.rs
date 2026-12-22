@@ -2,7 +2,7 @@ use crate::edit::Edit;
 use crate::people::Role;
 use crate::query::Db;
 use crate::types::{now, Revision};
-use crate::{schema, Error, Result};
+use crate::{dictionary, restore, saved_view, schema, styles, Error, Result};
 use rusqlite::{Connection, OpenFlags};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -124,6 +124,9 @@ impl World {
         let world = World { path: path.into(), id: db.setting("id")?, writer: Mutex::new(db), readers: Mutex::new(Vec::new()) };
         // an import that was cut short leaves the other journal
         world.set_journal(Journal::Wal)?;
+        for tables in [styles::TABLES, dictionary::TABLES, saved_view::TABLES, restore::TABLES] {
+            lock(&world.writer).0.execute_batch(tables)?;
+        }
         Ok(world)
     }
 

@@ -125,7 +125,7 @@ with the data. `map` only draws them.
 |---|---|---|---|---|---|
 | W1 | World, Changesets, New World, Server, Connect an Editor | 2 | F3 A2 | 5 | Watch, Dialogs |
 | W2 | Inspect, Object panel, outlines over the map | 2 | D4 | 1 | History |
-| W3 | Problems | 1 | D4 D5 | 4 | Watch |
+| W3 | Problems | 1 | D4 D5 Y6 | 4 | Watch |
 | W4 | Search, Follow edits, Measure, Edit in rosm | 2 | W2 D6 | 1 | Watch |
 
 ### Style and tags
@@ -147,7 +147,7 @@ with the data. `map` only draws them.
 | **H2** | Timeline, versions, "Back to Now" | 2 | H1 W2 | **0** | History |
 | H3 | Undo a changeset, restore points | 2 | A2 W1 | 5 | Dialogs |
 | E1 | Export of tiles: folder, MBTiles, PMTiles, estimate, task | 2 | D3 F3 | 3 | Dialogs |
-| E2 | Export PBF: translate tags, orient coastlines, history | 2 | S2 | 10 | Dialogs |
+| E2 | Export PBF: translate tags, orient coastlines, history | 2 | S2 Y6 | 10 | Dialogs |
 | E3 | Vector tiles | 2 | D3 Y6 | 7 | – |
 | E4 | Save Map as Image | 1 | D4 | 7 | Dialogs |
 | G1 | Users and roles | 2 | A3 F3 | 6 | Dialogs |
@@ -179,16 +179,24 @@ M1 before M2, although storing uploads would be useful sooner: M1 carries five o
 **M2 is the turning point**: from there landleft replaces the Docker stack and can be used every day, bugs included. It should be
 used for real mapping from that day, on a copy of the world.
 
-### If several agents work at once
-Three tracks at most, one per part of the code. Two never write in the same crate.
+### What remains, on five tracks
+Settled on 2026-12-22 for everything but L1. The critical path is Y1 → Y2 → Y7 → Y8: Y7 and Y8 both change how the map is drawn.
 
-| Track | Crates | M1 | M2 | M3 |
-|---|---|---|---|---|
-| **Map** (critical, starts first) | `store`, `map` | S1 S2 D1 D3 | S3 D6 D5 | Y1, then Y6 (data) |
-| **Window** | `app`, Casing `ui` | F2 F3 D4 | W1 W2 | Y2 Y3 Y4 |
-| **Server** | `server`, then rosm | D2 (in `map`, its own files) | A1 A2 A3 A4 R1 | – |
+| Track | Blocks, in order | Waits for |
+|---|---|---|
+| **Style** | Y1 Y2 Y7 Y8 | – |
+| **Window** | W1 H3 Y3 Y5 | Y3: Y1 W2 · Y5: Y1 |
+| **Objects** | W2 H2 W4 Y4 W3 | Y4: Y1 · W3: Y6 |
+| **Data** | Y6 E2 E3 E4 | E2 E3: E1 (its dialog) |
+| **Exports and group** | E1 G1 G2 G3 | G2: W1 |
 
-Before splitting, S1 fixes the public functions of `store` and `map`: that is what lets the others start without waiting.
+How they stay out of each other's way:
+- Each tool of the window is one file in `crates/app/src`, plugged in by its `TOOL` (`tool.rs`): actions, panels, dialogs, what it
+  draws over the map, preferences. What it keeps goes in its `State`. The big files are only changed when there is no other way.
+- New tables go in the block's own file of `store` (`styles`, `dictionary`, `saved_view`, `restore`), with `IF NOT EXISTS`: they are
+  made when a world is opened, also in older ones.
+- One file of French per track: `styling`, `worlds`, `objects`, `dictionary`, `exports`.
+- Finished blocks are gathered on `next`, always as a fast-forward: rebase on `next`, check, `git push . HEAD:next`.
 
 ### If time runs short
 Drop in this order: Y8, Y7, Y5, E4, E3, W4's Measure. None is on the path, and none breaks the others.
@@ -207,7 +215,5 @@ Never drop: D6's comparison with a full rebuild, A4, "a refused upload leaves no
 
 ---
 
-## 6. Next three actions
-1. Try the Timeline, then merge it.
-2. **W1**: World, Changesets, Server and Connect an Editor, so that nothing needs the command line any more.
-3. **W2**, then the rest of **H2**: the versions of an object.
+## 6. Next
+The five tracks above, then L1.

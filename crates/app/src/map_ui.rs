@@ -1,5 +1,6 @@
 //! The map in the window: what the mouse does to it, its pictures, and what is drawn over them.
 
+use crate::action::Action;
 use crate::open_world::OpenWorld;
 use crate::textures::{visible_blocks, wanted_blocks, SENT_PER_FRAME};
 use crate::view::{MapView, Spot, LAST_ZOOM};
@@ -14,16 +15,17 @@ const POINTS_PER_LEVEL: f64 = 100.0;
 /// From this density, pictures are drawn twice as fine.
 const FINE_SCREEN: f32 = 1.2;
 
-/// Shows the world and gives the spot under the pointer. `zoom_box`: where a rectangle to zoom into was started;
-/// `is_zoom_mode`: the main button draws it instead of moving the map.
-pub fn show(world: &mut OpenWorld, ui: &mut Ui, is_zoom_mode: bool, zoom_box: &mut Option<Pos2>) -> Option<Spot> {
+/// Shows the world and gives what the mouse does there, and the spot under it. `zoom_box`: where a rectangle to zoom into
+/// was started.
+pub fn show(world: &mut OpenWorld, ui: &mut Ui, mode: Action, zoom_box: &mut Option<Pos2>) -> (Response, Option<Spot>) {
+    let is_zoom_mode = mode == Action::ModeZoom;
     let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
     world.follow_changes();
     // another program may write in this world: `Tiles` looks when the window is drawn
     ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
     let view = world.view.get_or_insert_with(|| crate::open_world::first_view(rect, None, world.content.area));
     view.rect = rect;
-    move_with_mouse(view, ui, &response, is_zoom_mode, zoom_box);
+    move_with_mouse(view, ui, &response, mode, zoom_box);
     let view = *view;
     draw_pictures(world, ui, &view);
     let painter = ui.painter_at(rect);
@@ -42,11 +44,15 @@ pub fn show(world: &mut OpenWorld, ui: &mut Ui, is_zoom_mode: bool, zoom_box: &m
         ui.ctx().set_cursor_icon(if is_panning { egui::CursorIcon::Grabbing } else if is_zoom_mode { egui::CursorIcon::ZoomIn } else { egui::CursorIcon::Default });
     }
     let is_in_world = |spot: &Spot| spot.iter().all(|axis| (0.0..=1.0).contains(axis));
-    response.hover_pos().map(|at| view.to_spot(at)).filter(is_in_world)
+    let pointed = response.hover_pos().map(|at| view.to_spot(at)).filter(is_in_world);
+    (response, pointed)
 }
 
-fn move_with_mouse(view: &mut MapView, ui: &Ui, response: &Response, is_zoom_mode: bool, zoom_box: &mut Option<Pos2>) {
-    let pans = |button| response.dragged_by(button) && !(is_zoom_mode && button == PointerButton::Primary);
+fn move_with_mouse(view: &mut MapView, ui: &Ui, response: &Response, mode: Action, zoom_box: &mut Option<Pos2>) {
+    let is_zoom_mode = mode == Action::ModeZoom;
+    // there the main button draws a rectangle
+    let draws = matches!(mode, Action::ModeZoom | Action::ModeArea);
+    let pans = |button| response.dragged_by(button) && !(draws && button == PointerButton::Primary);
     if [PointerButton::Primary, PointerButton::Secondary, PointerButton::Middle].into_iter().any(pans) {
         // egui waits a few points to tell a drag from a click: they count too
         view.pan(if response.drag_started() { response.total_drag_delta().unwrap_or_default() } else { response.drag_delta() });
