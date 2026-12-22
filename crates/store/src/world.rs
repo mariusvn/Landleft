@@ -52,8 +52,9 @@ pub struct Settings {
 /// An open world file. Shared between threads: any number of `Snapshot`s at once, one `Edit` at a time.
 pub struct World {
     path: PathBuf,
-    writer: Mutex<Db>,
+    // closed first: only a connection that writes, if it is the last one, puts the journal back into the file
     readers: Mutex<Vec<Db>>,
+    writer: Mutex<Db>,
 }
 
 /// A poisoned lock only means that a thread panicked: its transaction is rolled back before the next one starts.

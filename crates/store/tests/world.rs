@@ -75,6 +75,22 @@ fn creates_opens_and_refuses() {
     assert!(matches!(World::open(&other), Err(Error::NotAWorld(_))));
 }
 
+/// A world is one file that people copy and send: nothing may stay in SQLite's journal beside it.
+#[test]
+fn a_closed_world_is_a_single_file() {
+    let test = new_world();
+    upload(&test.world, &[node(1, 1, 0, 0)]);
+    // leaves a connection that only reads, ready for the next time
+    drop(test.world.read().unwrap());
+    let directory = test.path.parent().unwrap().to_path_buf();
+    drop(test.world);
+    let files: Vec<_> = std::fs::read_dir(&directory).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+    assert_eq!(files, ["test.landleft"]);
+    let copy = directory.join("copy.landleft");
+    std::fs::copy(&test.path, &copy).unwrap();
+    assert_eq!(World::open(&copy).unwrap().read().unwrap().counts().unwrap().nodes, 1);
+}
+
 #[test]
 fn a_later_version_is_not_opened() {
     let test = new_world();
