@@ -328,4 +328,13 @@ fn an_editor_that_expects_another_world_is_refused() {
     let refused = create("another");
     assert_eq!((refused.status, refused.header("landleft-world")), (421, Some(&*id)));
     assert_eq!(create(&id).status, 200);
+    // a token of the other world: that is what is wrong, not the token
+    let login = |world: &str| test.send("PUT", "/api/0.6/changeset/create", &[("Authorization", "Bearer of-another-world"), ("Landleft-World", world)], "<osm><changeset/></osm>");
+    let (elsewhere, here) = (login("another"), login(&id));
+    assert_eq!((elsewhere.status, elsewhere.header("landleft-world")), (421, Some(&*id)));
+    assert_eq!((here.status, here.header("landleft-world")), (401, Some(&*id)));
+    // a body that is not even read
+    let form = "x".repeat(70_000);
+    let too_large = test.send("POST", "/oauth2/token", &[], &form);
+    assert_eq!((too_large.status, too_large.header("landleft-world")), (413, Some(&*id)));
 }

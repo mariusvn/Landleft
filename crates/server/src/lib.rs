@@ -238,11 +238,29 @@ async fn work<T: Send + 'static>(task: impl FnOnce() -> T + Send + 'static) -> R
 
 async fn serve(State(shared): State<Arc<Shared>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, request: Request) -> Response<Body> {
     let (head, body) = request.into_parts();
-    let answer = match receive(&shared, Call::new(&head, peer.ip()), body).await {
-        Ok(call) => work(move || respond(&shared, &call)).await.unwrap_or_else(Answer::from),
-        Err(refusal) => api::open_to_sites(refusal.into()),
-    };
-    answer.map(Body::from)
+    let call = Call::new(&head, peer.ip());
+    let mut answer = answer(shared.clone(), call, body).await;
+    let headers = answer.headers_mut();
+    // a page of another site must not get the world by loading it as something else
+    headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    if let Ok(id) = HeaderValue::from_str(shared.world.id()) {
+        headers.insert(WORLD, id);
+    }
+    answer
+}
+
+/// The answer, but for what all of them say.
+async fn answer(shared: Arc<Shared>, call: Call, body: Body) -> Response<Body> {
+    // before who asks: they may be unknown here for this very reason
+    if call.header(WORLD).is_some_and(|expected| expected != shared.world.id()) {
+        discard(body).await;
+        let refusal = Refusal::new(StatusCode::MISDIRECTED_REQUEST, "Another world is served at this address now");
+        return api::open_to_sites(refusal.into()).map(Body::from);
+    }
+    match receive(&shared, call, body).await {
+        Ok(call) => work(move || respond(&shared, &call)).await.unwrap_or_else(Answer::from).map(Body::from),
+        Err(refusal) => api::open_to_sites(refusal.into()).map(Body::from),
+    }
 }
 
 /// Adds its body to a request. A long one is only kept for someone who may upload.
@@ -280,8 +298,7 @@ const WORLD: HeaderName = HeaderName::from_static("landleft-world");
 
 pub(crate) fn respond(shared: &Shared, call: &Call) -> Answer {
     let path: Vec<&str> = call.path.iter().map(String::as_str).collect();
-    let answer = match path[..] {
-        _ if call.header(WORLD).is_some_and(|expected| expected != shared.world.id()) => Err(Refusal::new(StatusCode::MISDIRECTED_REQUEST, "Another world is served at this address now")),
+    let answered = match path[..] {
         ["api", "authorize"] | ["oauth2", "authorize"] => oauth::authorize(shared, call),
         ["api", "token"] | ["oauth2", "token"] => oauth::token(shared, call),
         ["oauth2", "revoke"] => oauth::revoke(shared, call),
@@ -289,11 +306,5 @@ pub(crate) fn respond(shared: &Shared, call: &Call) -> Answer {
         ["api", ref path @ ..] => Ok(api::respond(shared, call, path)),
         _ => Err(Refusal::not_found("There is nothing at this address")),
     };
-    let mut answer = answer.unwrap_or_else(Answer::from);
-    // a page of another site must not get the world by loading it as something else
-    answer.headers_mut().insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
-    if let Ok(id) = HeaderValue::from_str(shared.world.id()) {
-        answer.headers_mut().insert(WORLD, id);
-    }
-    answer
+    answered.unwrap_or_else(Answer::from)
 }
