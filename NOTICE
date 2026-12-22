@@ -9,3 +9,6 @@ ODbL 1.0, © OpenStreetMap contributors (https://www.openstreetmap.org/copyright
 CC0, from openstreetmap-carto (https://github.com/openstreetmap-carto/openstreetmap-carto):
   - crates/map/assets/icons/       map symbols, some of them renamed after their tag; those of shape/ are landleft's own
   - the map symbols seen in the pictures above
+
+SIL Open Font License 1.1, © The Noto Project Authors (https://github.com/notofonts/latin-greek-cyrillic):
+  - crates/map/assets/fonts/*.ttf  Noto Sans and Noto Serif 2.015, unchanged; the licence is beside them (OFL.txt)

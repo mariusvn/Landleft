@@ -1,6 +1,6 @@
 // Dark, for a screen at night. The rules are those of Atlas: nearly all the difference is in the palette.
 style Night
-font Noto Sans | Segoe UI
+font Noto Sans
 background land $land
 background ocean $sea
 

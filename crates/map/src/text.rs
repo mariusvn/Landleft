@@ -9,6 +9,13 @@ use skrifa::{FontRef, GlyphId, MetadataProvider};
 use std::collections::HashMap;
 use std::sync::Arc;
 
+macro_rules! font_files {
+    ($($name:literal),*) => { [$(include_bytes!(concat!("../assets/fonts/", $name, ".ttf")).as_slice()),*] };
+}
+
+const NOTO: [&[u8]; 8] =
+    font_files!["NotoSans-Regular", "NotoSans-Bold", "NotoSans-Italic", "NotoSans-BoldItalic", "NotoSerif-Regular", "NotoSerif-Bold", "NotoSerif-Italic", "NotoSerif-BoldItalic"];
+
 /// The fonts names are drawn with. A font a style asks for and that is not here is replaced by the first one that was added.
 #[derive(Clone, Default)]
 pub struct Fonts {
@@ -19,6 +26,17 @@ pub struct Fonts {
 impl Fonts {
     pub fn new() -> Fonts {
         Fonts::default()
+    }
+
+    /// Those landleft comes with, so that a world looks the same on every computer: Noto Sans and Noto Serif, for the
+    /// Latin, Greek and Cyrillic alphabets. The system's are only used for what these lack.
+    pub fn usual() -> Fonts {
+        let mut fonts = Fonts::new();
+        for file in NOTO {
+            fonts.add(file.to_vec());
+        }
+        fonts.add_system();
+        fonts
     }
 
     /// Adds a font file (TrueType, OpenType or a collection). False: it holds no font that can be read.
@@ -252,6 +270,28 @@ mod tests {
         let hand = Hand { family: writer.family(&["Noto Sans".into()]), bold: false, italic: false };
         assert!(writer.write("Sète", &hand, 12.0, 0.0, None).glyphs.is_empty());
         assert!(!Fonts::new().add(b"not a font".to_vec()));
+    }
+
+    #[test]
+    fn names_look_the_same_whatever_the_computer_has() {
+        let mut only_ours = Fonts::new();
+        assert!(NOTO.iter().all(|file| only_ours.add(file.to_vec())));
+        assert_eq!(only_ours.families(), ["Noto Sans", "Noto Serif"]);
+        let (mut here, mut elsewhere) = (Writer::new(&Fonts::usual()), Writer::new(&only_ours));
+        let mut seen = Vec::new();
+        for family in ["Noto Sans", "Noto Serif", "A font of someone else"] {
+            for (bold, italic) in [(false, false), (true, false), (false, true), (true, true)] {
+                let hand = Hand { family: here.family(&[family.into()]), bold, italic };
+                let [ours, theirs] = [&mut here, &mut elsewhere].map(|writer| writer.write("Sète, Αθήνα, Київ", &hand, 20.0, 0.0, None).path(Affine::IDENTITY).to_svg());
+                assert_eq!(ours, theirs, "{family} {bold} {italic}");
+                seen.push(ours);
+            }
+        }
+        // eight different faces, and Noto Sans for what is missing
+        assert_eq!(seen[..4], seen[8..]);
+        seen.sort();
+        seen.dedup();
+        assert_eq!(seen.len(), 8);
     }
 
     #[test]

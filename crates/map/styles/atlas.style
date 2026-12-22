@@ -1,6 +1,6 @@
 // A clear map for every day, close to openstreetmap.org.
 style Atlas
-font Noto Sans | Segoe UI
+font Noto Sans
 background land $land
 background ocean $sea
 

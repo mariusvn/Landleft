@@ -1,6 +1,6 @@
 // An old engraved chart, for imaginary countries.
 style Old chart
-font Palatino Linotype | Book Antiqua | Palatino | Georgia | Noto Serif
+font Noto Serif
 background land $paper
 background ocean $sea
 
