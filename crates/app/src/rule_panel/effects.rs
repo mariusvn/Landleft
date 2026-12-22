@@ -196,7 +196,9 @@ impl Editor<'_> {
         self.colour_row(ui, "label", &mut label.colour);
         row(ui, tr!("Halo"), |ui| self.optional_colour(ui, "halo", &mut label.halo, Colour::exact([0xff; 3])));
         if label.halo.is_some() {
-            row(ui, tr!("Halo width"), |ui| number(ui, &mut label.halo_width, 0.0..=20.0, 0.05));
+            row(ui, tr!("Halo width"), |ui| {
+                number(ui, &mut label.halo_width, 0.0..=20.0, 0.05);
+            });
         }
         let under = self.style.rules().iter().find(|rule| rule.id == self.rule_id);
         let line = under.and_then(|rule| rule.line.as_ref()).map(|line| &line.colour);
