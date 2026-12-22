@@ -1,4 +1,4 @@
-//! Pictures of a world: shapes and a style go in, tiles come out. No database here: the caller reads the shapes.
+//! Pictures of a world: shapes and a style go in, tiles come out. Only `tiles` reads the world; the rest is given its shapes.
 //!
 //! ```no_run
 //! # fn shapes_of(frame: store::Frame) -> Vec<store::Shape> { vec![] }
@@ -30,6 +30,7 @@ mod label;
 mod list;
 pub mod style;
 mod text;
+mod tiles;
 mod view;
 
 pub use draw::Painter;
@@ -39,4 +40,5 @@ pub use image::{Compression, Image};
 pub use list::{DrawingList, Op, Rgba, Stroke};
 pub use style::{Group, Rule, Style};
 pub use text::Fonts;
+pub use tiles::{Picture, Tiles};
 pub use view::{Block, View, BLOCK_TILES, TILE};

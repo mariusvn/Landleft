@@ -2728,10 +2728,12 @@ dependencies = [
  "cosmic-text",
  "i18n",
  "kurbo 0.13.2",
+ "log",
  "png 0.18.1",
  "rusqlite",
  "skrifa 0.50.0",
  "store",
+ "tempfile",
  "usvg 0.51.0",
  "vello_cpu 0.5.0",
 ]
