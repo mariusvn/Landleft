@@ -93,11 +93,15 @@ fn row(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
 }
 
 fn number(ui: &mut Ui, value: &mut f64, range: std::ops::RangeInclusive<f64>, speed: f64) -> Response {
+    ui.add(number_field(value, range, speed))
+}
+
+fn number_field(value: &mut f64, range: std::ops::RangeInclusive<f64>, speed: f64) -> egui::DragValue<'_> {
     let read = |text: &str| text.trim().replace(',', ".").parse().ok();
     let write = |value: f64, _| i18n::format_decimal(value, (0..3).find(|&decimals| (value * 10f64.powi(decimals as i32)).fract().abs() < 1e-6).unwrap_or(3));
     // finer for small sizes
     let speed = speed * value.abs().clamp(0.5, 20.0);
-    ui.add(egui::DragValue::new(value).range(range).speed(speed).max_decimals(2).custom_formatter(write).custom_parser(read).update_while_editing(false))
+    egui::DragValue::new(value).range(range).speed(speed).max_decimals(2).custom_formatter(write).custom_parser(read).update_while_editing(false)
 }
 
 /// A field that gives what was typed once it is left, if it can be read. What cannot stays there, outlined in red.
@@ -149,7 +153,7 @@ fn section(ui: &mut Ui, title: &str, can_leave: bool, add: impl FnOnce(&mut Ui))
         let frame = egui::Frame::new().inner_margin(egui::Margin { left: 8, right: 8, top: 2, bottom: 8 });
         frame.show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 6.0;
-            add(ui);
+            ui.push_id(title, add);
         });
     }
     is_leaving

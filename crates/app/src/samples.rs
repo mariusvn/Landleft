@@ -2,6 +2,7 @@
 
 use crate::app::App;
 use egui::{ColorImage, Context, TextureHandle, TextureId, TextureOptions, Vec2};
+use map::style::Size;
 use map::{Fonts, Icons, Image, Painter, Rule, Style, View};
 use std::collections::HashMap;
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -14,11 +15,19 @@ const KEPT: usize = 400;
 /// pixels of the map, for each of which the picture has `scale` pixels. Its name is only written if it draws nothing else.
 pub fn draw_sample(painter: &mut Painter, style: &Style, rule: &Rule, zoom: u8, center: Place, size: [u32; 2], scale: u32) -> Image {
     let mut rule = Rule { hidden: false, ..rule.clone() };
-    if rule.effects().iter().any(|(effect, _)| !["label", "shield"].contains(effect)) {
+    let has_icon = rule.icon.as_ref().is_some_and(|icon| icon.zooms.contains(zoom));
+    if has_icon || rule.effects().iter().any(|(effect, _)| !["label", "shield", "icon"].contains(effect)) {
         (rule.label, rule.shield) = (None, None);
+    } else {
+        // a name has room there, whatever the size of the sample
+        rule.geometry = Geometry::Point;
+        if let Some(label) = &mut rule.label {
+            let metre = map::pixels_per_metre(zoom, center[1]);
+            label.size = Size::pixels(label.size.at(zoom, metre).min(size[1] as f64 * 0.6));
+        }
     }
     let mut tags: Vec<(String, String)> = rule.any_of.first().into_iter().flatten().map(|condition| (condition.key.clone(), condition.values.first().filter(|value| *value != "*").cloned().unwrap_or("yes".into()))).collect();
-    tags.extend([("name", "Abc"), ("ref", "7"), ("oneway", "yes"), ("sample", "yes")].map(|(key, value)| (key.to_string(), value.to_string())));
+    tags.extend([("name", "Aa"), ("ref", "7"), ("oneway", "yes"), ("sample", "yes")].map(|(key, value)| (key.to_string(), value.to_string())));
 
     let units = store::units_per_pixel(zoom);
     let [width, height] = size;
@@ -175,8 +184,9 @@ mod tests {
                 let zoom = 18.min(rule.zooms.last).min(zooms.last);
                 let image = draw_sample(&mut painter, &style, rule, zoom, center, [44, 18], 2);
                 assert_eq!((image.width, image.height), (88, 36));
-                let first = &image.rgba[..4];
-                assert!(image.rgba.chunks_exact(4).any(|pixel| pixel != first), "{}: {} at {zoom}", style.name, rule.id);
+                let nothing = Rule::new(&rule.id, &rule.name, rule.group, rule.geometry, rule.any_of.clone());
+                let ground = draw_sample(&mut painter, &style, &nothing, zoom, center, [44, 18], 2);
+                assert!(image != ground, "{}: {} at {zoom}", style.name, rule.id);
             }
         }
         // wider at the closer zoom, absent where the rule does not draw

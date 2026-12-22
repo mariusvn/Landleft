@@ -1,6 +1,6 @@
 //! A size that changes with the zoom: a curve whose points are dragged, and its table to type in.
 
-use super::{number, row, Around};
+use super::{number, number_field, row, Around};
 use egui::{pos2, vec2, Align2, FontId, Pos2, Rect, Sense, Shape, Stroke, Ui};
 use i18n::tr;
 use map::style::{Size, Stop, Unit, LAST_ZOOM};
@@ -63,6 +63,10 @@ fn unit_word(unit: Unit) -> &'static str {
 
 /// `published`: the same size as others receive it, drawn dashed if it is another one.
 pub fn editor(ui: &mut Ui, label: &str, size: &mut Size, published: Option<&Size>, around: &Around) {
+    ui.push_id(label, |ui| editor_inside(ui, label, size, published, around));
+}
+
+fn editor_inside(ui: &mut Ui, label: &str, size: &mut Size, published: Option<&Size>, around: &Around) {
     if let [only] = &mut size.0[..] {
         let mut is_by_zoom = false;
         row(ui, label, |ui| {
@@ -174,41 +178,34 @@ fn stop_menu(response: &egui::Response, size: &mut Size, at: usize, around: &Aro
 
 fn table(ui: &mut Ui, size: &mut Size, around: &Around) {
     let mut removed = None;
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
-        for at in 0..size.0.len() {
-            let limits = (at.checked_sub(1).map_or(0, |before| size.0[before].zoom + 1), size.0.get(at + 1).map_or(LAST_ZOOM, |after| after.zoom - 1));
-            let cell = ui.allocate_ui(vec2(52.0, 42.0), |ui| {
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 2.0;
-                    let stop = &mut size.0[at];
-                    let before = *stop;
-                    let mut zoom = stop.zoom as f64;
-                    ui.scope(|ui| {
-                        ui.visuals_mut().widgets.inactive.weak_bg_fill = egui::Color32::TRANSPARENT;
-                        let field = egui::DragValue::new(&mut zoom).range(limits.0..=limits.1).speed(0.05).prefix(tr!("zoom ")).update_while_editing(false);
-                        ui.add_sized(vec2(52.0, 16.0), field);
-                    });
-                    // the same size, further or closer
-                    stop.zoom = zoom as u8;
-                    if stop.zoom == before.zoom {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().interact_size.x = if stop.unit == Unit::Metres { 36.0 } else { 52.0 };
-                            number(ui, &mut stop.value, 0.0..=100_000.0, 0.05);
-                            if stop.unit == Unit::Metres {
-                                ui.weak("m");
-                            }
-                        });
-                    }
-                });
-            });
-            let menu = cell.response.interact(Sense::click());
-            removed = stop_menu(&menu, size, at, around).then_some(at).or(removed);
+    let cell = vec2(54.0, 40.0);
+    // the button is one more cell
+    let count = size.0.len() + 1;
+    let per_line = ((ui.available_width() + 4.0) / (cell.x + 4.0)).floor().max(1.0) as usize;
+    let (place, _) = ui.allocate_exact_size(vec2(ui.available_width(), count.div_ceil(per_line) as f32 * (cell.y + 4.0) - 4.0), Sense::hover());
+    let cell_at = |at: usize| Rect::from_min_size(place.min + vec2((at % per_line) as f32 * (cell.x + 4.0), (at / per_line) as f32 * (cell.y + 4.0)), cell);
+    for at in 0..size.0.len() {
+        let limits = (at.checked_sub(1).map_or(0, |before| size.0[before].zoom + 1), size.0.get(at + 1).map_or(LAST_ZOOM, |after| after.zoom - 1));
+        let [top, bottom] = [cell_at(at).with_max_y(cell_at(at).top() + 16.0), cell_at(at).with_min_y(cell_at(at).top() + 18.0)];
+        let stop = &mut size.0[at];
+        let zoom = ui
+            .scope(|ui| {
+                ui.visuals_mut().widgets.inactive.weak_bg_fill = egui::Color32::TRANSPARENT;
+                ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::NONE;
+                ui.spacing_mut().button_padding.x = 0.0;
+                ui.put(top, egui::DragValue::new(&mut stop.zoom).range(limits.0..=limits.1).speed(0.05).prefix(tr!("zoom ")).update_while_editing(false))
+            })
+            .inner;
+        let suffix = if stop.unit == Unit::Metres { " m" } else { "" };
+        let value = ui.put(bottom, number_field(&mut stop.value, 0.0..=100_000.0, 0.05).suffix(suffix));
+        for field in [zoom, value] {
+            removed = stop_menu(&field, size, at, around).then_some(at).or(removed);
         }
-        if icons::button(ui, 24.0, icon!("add"), tr!("Add this zoom"), true, false).clicked() {
-            add_stop(size, around.zoom, around);
-        }
-    });
+    }
+    let button = Rect::from_min_size(cell_at(count - 1).min + vec2(0.0, 17.0), vec2(24.0, 24.0));
+    if icons::button_at(ui, button, ui.id().with("add"), icon!("add"), tr!("Add this zoom"), true, false).clicked() {
+        add_stop(size, around.zoom, around);
+    }
     if let Some(at) = removed {
         size.0.remove(at);
     }
