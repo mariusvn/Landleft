@@ -1,7 +1,9 @@
 # <img src="assets/landleft-128.png" alt="" width="40" align="top"> landleft
 
-Your own OpenStreetMap server for geofiction, in one desktop program: it holds the world, draws the map, and keeps the
-whole history of its edits. No Docker, no database to install, no scheduled jobs.
+**Your own OpenStreetMap, in one program. You launch it, and everything is there:** the server your editor talks to, the database,
+the map that redraws itself, the styles, the history. Made for geofiction.
+
+No Docker, no PostgreSQL, no web server, no scheduled jobs, nothing to configure. One file to run, one file per world.
 
 You map with [rosm](https://github.com/mariusvn/ROSM) or JOSM; landleft stores the world and shows it. What you upload appears on
 the map by itself.
@@ -12,8 +14,22 @@ the map by itself.
 > **Early days.** There is no installer yet. It has only been used on Windows, by its author, and the real JOSM has not been tried.
 > The format of the worlds may still change without a way to convert them: keep your data elsewhere too.
 
+## Not a stack, a program
+Running your own OpenStreetMap usually means putting together, and keeping alive, PostgreSQL with PostGIS, the OpenStreetMap
+website, an import tool, a tile renderer, a web server, and the scripts between them. Here it is one program:
+
+| | |
+|---|---|
+| **To install** | one 42 MB file, fonts and map symbols included |
+| **To start** | the window is there with its map in about a second; the server alone answers in half a second |
+| **Memory** | about 30 MB for the server alone at rest; about 360 MB with the window, the map and the server together |
+| **To back up** | one file holds the world, its history, styles, tags and users: World → Duplicate World, or copy it once closed |
+| **On the disk** | the worlds, and up to 2 GB of map pictures kept to go faster, which can be deleted at any time |
+
+*Measured on Windows with a small town, on a recent computer. A server that draws a whole region can go up to about 1.4 GB.*
+
 ## What it does
-- **One world, one file.** Start from an ocean, from land, or from an `.osm` or `.osm.pbf` extract. All of Languedoc-Roussillon
+- **Any world.** Start from an ocean, from land, or from an `.osm` or `.osm.pbf` extract. All of Languedoc-Roussillon
   (4 million nodes) is imported in about 80 seconds.
 - **A real OpenStreetMap server.** The editing API 0.6, with changesets, conflicts and history. rosm connects in one button; other
   editors get an address to paste.
