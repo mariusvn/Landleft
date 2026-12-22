@@ -125,11 +125,11 @@ fn placeholders_become_numbers() {
     assert_eq!((test.get(Kind::Way, 1).data, test.get(Kind::Way, 2).data), (way(&[2, 5, 1]), way(&[5, 4])));
 
     // only what an earlier change created, and of the same kind
-    assert_eq!(test.refused(&[create(-1, way(&[-1])), create(-1, node(0, 0))]), "UnknownPlaceholder { kind: Node, id: -1 }");
-    assert_eq!(test.refused(&[create(-1, node(0, 0)), create(-1, relation(&[(Kind::Way, -1)]))]), "UnknownPlaceholder { kind: Way, id: -1 }");
-    assert_eq!(test.refused(&[create(-1, relation(&[(Kind::Relation, -1)]))]), "UnknownPlaceholder { kind: Relation, id: -1 }", "itself");
-    assert_eq!(test.refused(&[modify(-5, 1, node(0, 0))]), "UnknownPlaceholder { kind: Node, id: -5 }");
-    assert_eq!(test.refused(&[delete(DELETE_IF_UNUSED, -5, 1, way(&[]))]), "UnknownPlaceholder { kind: Way, id: -5 }");
+    assert_eq!(test.refused(&[create(-1, way(&[-1])), create(-1, node(0, 0))]), "UnknownPlaceholder { kind: Node, id: -1, by: (Way, -1) }");
+    assert_eq!(test.refused(&[create(-1, node(0, 0)), create(-1, relation(&[(Kind::Way, -1)]))]), "UnknownPlaceholder { kind: Way, id: -1, by: (Relation, -1) }");
+    assert_eq!(test.refused(&[create(-1, relation(&[(Kind::Relation, -1)]))]), "UnknownPlaceholder { kind: Relation, id: -1, by: (Relation, -1) }", "itself");
+    assert_eq!(test.refused(&[modify(-5, 1, node(0, 0))]), "UnknownPlaceholder { kind: Node, id: -5, by: (Node, -5) }");
+    assert_eq!(test.refused(&[delete(DELETE_IF_UNUSED, -5, 1, way(&[]))]), "UnknownPlaceholder { kind: Way, id: -5, by: (Way, -5) }");
     assert_eq!(test.refused(&[create(-1, node(0, 0)), create(-1, node(1, 1))]), "RepeatedPlaceholder { kind: Node, id: -1 }");
     assert_eq!(test.refused(&[create(-1, node(0, 0)), delete(DELETE, -1, 1, node(0, 0)), create(-1, node(1, 1))]), "RepeatedPlaceholder { kind: Node, id: -1 }");
     assert_eq!(test.refused(&[create(8, node(0, 0))]), "NotAPlaceholder { kind: Node, id: 8 }");
@@ -184,7 +184,7 @@ fn refusals_come_in_the_order_of_the_reference() {
     test.accepted(&[delete(DELETE, 4, 1, node(0, 0))]);
     // content, placeholders, existence, version, then what it uses
     assert_eq!(test.refused(&[modify(9, 5, way(&[]))]), "WayWithoutNodes { way: 9 }");
-    assert_eq!(test.refused(&[modify(9, 5, way(&[-1]))]), "UnknownPlaceholder { kind: Node, id: -1 }");
+    assert_eq!(test.refused(&[modify(9, 5, way(&[-1]))]), "UnknownPlaceholder { kind: Node, id: -1, by: (Way, 9) }");
     assert_eq!(test.refused(&[modify(9, 5, way(&[99]))]), "NotFound { kind: Way, id: 9 }");
     assert_eq!(test.refused(&[modify(1, 5, way(&[99]))]), "VersionMismatch { kind: Way, id: 1, sent: 5, current: 1 }");
     assert_eq!(test.refused(&[modify(1, 1, way(&[99]))]), "MissingNodes { way: 1, nodes: [99] }");
@@ -392,7 +392,7 @@ impl Model {
         let mut outcomes = Vec::new();
         for (index, change) in changes.iter().enumerate() {
             let (kind, old_id) = (change.data.kind(), change.id);
-            let real = |kind: Kind, id: i64| if id >= 0 { Ok(id) } else { given.get(&(kind, id)).copied().ok_or(Refusal::UnknownPlaceholder { kind, id }) };
+            let real = |kind: Kind, id: i64| if id >= 0 { Ok(id) } else { given.get(&(kind, id)).copied().ok_or(Refusal::UnknownPlaceholder { kind, id, by: (change.data.kind(), old_id) }) };
             let real_data = || -> Result<Data, Refusal> {
                 let mut data = change.data.clone();
                 match &mut data {

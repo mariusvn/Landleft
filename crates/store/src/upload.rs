@@ -51,8 +51,8 @@ pub enum Refusal {
     /// Nodes of a way that do not exist or are deleted.
     MissingNodes { way: i64, nodes: Vec<i64> },
     MissingMembers { relation: i64, kind: Kind, ids: Vec<i64> },
-    /// A placeholder no earlier change created.
-    UnknownPlaceholder { kind: Kind, id: i64 },
+    /// A placeholder no earlier change created; `by`: the object that refers to it, or itself.
+    UnknownPlaceholder { kind: Kind, id: i64, by: (Kind, i64) },
     /// An object created with a number that is not negative.
     NotAPlaceholder { kind: Kind, id: i64 },
     /// Two objects created with the same placeholder.
@@ -93,20 +93,20 @@ impl Numbers {
         id
     }
 
-    /// The number in the world of what the editor wrote.
-    fn real(&self, kind: Kind, id: i64) -> Result<i64, Refusal> {
+    /// The number in the world of what the editor wrote in this change.
+    fn real(&self, kind: Kind, id: i64, change: &Change) -> Result<i64, Refusal> {
         if id >= 0 {
             return Ok(id);
         }
-        self.given.get(&(kind, id)).copied().ok_or(Refusal::UnknownPlaceholder { kind, id })
+        self.given.get(&(kind, id)).copied().ok_or(Refusal::UnknownPlaceholder { kind, id, by: (change.data.kind(), change.id) })
     }
 
-    fn real_data(&self, data: &Data) -> Result<Data, Refusal> {
-        Ok(match data {
-            Data::Node { .. } => data.clone(),
-            Data::Way(nodes) => Data::Way(nodes.iter().map(|&node| self.real(Kind::Node, node)).collect::<Result<_, _>>()?),
+    fn real_data(&self, change: &Change) -> Result<Data, Refusal> {
+        Ok(match &change.data {
+            Data::Node { .. } => change.data.clone(),
+            Data::Way(nodes) => Data::Way(nodes.iter().map(|&node| self.real(Kind::Node, node, change)).collect::<Result<_, _>>()?),
             Data::Relation(members) => {
-                Data::Relation(members.iter().map(|member| Ok(Member { id: self.real(member.kind, member.id)?, ..member.clone() })).collect::<Result<_, Refusal>>()?)
+                Data::Relation(members.iter().map(|member| Ok(Member { id: self.real(member.kind, member.id, change)?, ..member.clone() })).collect::<Result<_, Refusal>>()?)
             }
         })
     }
@@ -195,7 +195,7 @@ impl Edit<'_> {
             return Err(Refusal::RepeatedPlaceholder { kind, id: placeholder });
         }
         // before it has a number: an object cannot use itself while it is created
-        let data = numbers.real_data(&change.data)?;
+        let data = numbers.real_data(change)?;
         self.check_used(placeholder, &data, &HashSet::new())?;
         let id = numbers.give(kind, placeholder);
         self.save(&Object { id, version: 1, revision: 0, visible: true, tags: change.tags.clone(), data })?;
@@ -205,8 +205,8 @@ impl Edit<'_> {
     /// Also brings back a deleted object.
     fn modify(&mut self, change: &Change, numbers: &Numbers, settled: &HashSet<(Kind, i64)>) -> Result<Option<(i64, u32)>, Refusal> {
         check_content(change)?;
-        let id = numbers.real(change.data.kind(), change.id)?;
-        let data = numbers.real_data(&change.data)?;
+        let id = numbers.real(change.data.kind(), change.id, change)?;
+        let data = numbers.real_data(change)?;
         let current = self.current(change, id)?;
         check_version(change, &current)?;
         self.check_used(change.id, &data, settled)?;
@@ -217,7 +217,7 @@ impl Edit<'_> {
 
     fn delete(&mut self, change: &Change, if_unused: bool, numbers: &Numbers, settled: &HashSet<(Kind, i64)>) -> Result<Option<(i64, u32)>, Refusal> {
         let kind = change.data.kind();
-        let id = numbers.real(kind, change.id)?;
+        let id = numbers.real(kind, change.id, change)?;
         let current = self.current(change, id)?;
         let left_alone = Ok(Some((id, current.version)));
         if !current.visible {
@@ -288,7 +288,7 @@ impl Edit<'_> {
         if run[0].action == Action::Create || run.len() == 1 && run[0].data.kind() != Kind::Relation {
             return Ok(HashSet::new());
         }
-        let real = |change: &Change| Some((change.data.kind(), numbers.real(change.data.kind(), change.id).ok()?));
+        let real = |change: &Change| Some((change.data.kind(), numbers.real(change.data.kind(), change.id, change).ok()?));
         let mut settled: HashSet<(Kind, i64)> = run.iter().filter_map(real).collect();
         if run[0].action == Action::Modify {
             return Ok(settled);
