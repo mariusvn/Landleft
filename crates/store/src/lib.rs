@@ -34,6 +34,7 @@ pub use import::{ImportReport, Step};
 pub use osm_tags::{is_known, known_fields, known_tag, KnownTag, KNOWN_TAGS};
 pub use people::{NewUser, Role, Token, User};
 pub use restore::{Left, LeftBecause, RestorePoint, Undo};
+pub use saved_view::{SavedView, Sights};
 pub use query::{counted_value, Changeset, ChangesetFilter, Counts, Db, MapData, RevisionInfo};
 pub use styles::{Published, StoredStyle};
 pub use shape::rules::{first_zoom, is_area};

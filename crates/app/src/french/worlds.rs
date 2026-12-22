@@ -211,6 +211,18 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Editors", "Éditeurs"),
     ("Browser", "Navigateur"),
     ("For programs that cannot log in, a personal address:", "Pour les programmes qui ne peuvent pas se connecter, une adresse personnelle :"),
+    // Saved views
+    ("drawn with the draft", "dessinées avec le brouillon"),
+    ("Whole world", "Monde entier"),
+    ("Densest place", "Lieu le plus dense"),
+    ("Coast", "Côte"),
+    ("Large crossing", "Grand carrefour"),
+    ("Looking for places to suggest…", "Recherche de lieux à proposer…"),
+    ("Rename", "Renommer"),
+    ("Keep this view", "Garder cette vue"),
+    ("View {number}", "Vue {number}"),
+    ("Go there", "Y aller"),
+    ("The saved views were not written: {error}", "Les vues enregistrées n'ont pas été écrites : {error}"),
     // Style panel
     ("{shown} of {all}", "{shown} sur {all}"),
     ("Filter rules", "Filtrer les règles"),
