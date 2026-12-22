@@ -7,7 +7,7 @@ use crate::outline::Outline;
 use crate::reading::Reading;
 use crate::timeline::{date_text, short_date_text};
 use crate::tool::Tool;
-use crate::world_panels::{comment, count_text, CREATED, DELETED, MODIFIED};
+use crate::world_panels::{comment, count_text};
 use egui::{Color32, Context, Key, Rect, Stroke, Ui};
 use i18n::tr;
 use std::collections::{BTreeMap, HashSet};
@@ -18,6 +18,10 @@ use ui::theme;
 
 /// Outlined at once. shortcut: those beyond are not shown; to be drawn as a picture when someone misses them.
 const MOST_OUTLINES: usize = 3000;
+/// What happened to an object, on a map that is mostly light.
+const CREATED: Color32 = Color32::from_rgb(0x2a, 0x8a, 0x3c);
+const MODIFIED: Color32 = Color32::from_rgb(0x1f, 0x66, 0xc1);
+const DELETED: Color32 = Color32::from_rgb(0xc8, 0x36, 0x2e);
 /// Objects named in the dialog; the others are counted.
 const NAMED: usize = 6;
 

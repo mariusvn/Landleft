@@ -18,9 +18,6 @@ use ui::theme;
 const ROW_HEIGHT: f32 = 38.0;
 /// Of each of the three columns of numbers.
 const NUMBER_WIDTH: f32 = 26.0;
-pub const CREATED: Color32 = dialog::OK;
-pub const MODIFIED: Color32 = theme::SEL_ICON;
-pub const DELETED: Color32 = dialog::DANGER;
 
 pub const TOOL: Tool = Tool {
     actions: &[Action::WorldProperties],
@@ -140,7 +137,7 @@ impl App {
         let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover());
         panels::fit_text(ui, pos2(head.left() + 8.0, head.center().y), tr!("Comment"), panels::body_font(), theme::WEAK, 200.0);
         let column = |rect: Rect, index: usize| rect.right() - 8.0 - NUMBER_WIDTH * (2 - index) as f32;
-        for (i, (icon, color, tooltip)) in [(icon!("add"), CREATED, tr!("Created")), (icon!("edit"), MODIFIED, tr!("Modified")), (icon!("delete"), DELETED, tr!("Deleted"))].into_iter().enumerate() {
+        for (i, (icon, color, tooltip)) in [(icon!("add"), dialog::OK, tr!("Created")), (icon!("edit"), theme::SEL_ICON, tr!("Modified")), (icon!("delete"), dialog::DANGER, tr!("Deleted"))].into_iter().enumerate() {
             let at = pos2(column(head, i) - 6.0, head.center().y);
             icons::paint(ui, icon, at, 12.0, color);
             ui.interact(Rect::from_center_size(at, vec2(NUMBER_WIDTH, 22.0)), ui.id().with(("changes", i)), Sense::hover()).on_hover_text(tooltip);
@@ -194,7 +191,7 @@ impl App {
         let Some(area) = changeset.area else { return };
         let painter = ui.painter_at(view.rect);
         let rect = view.place(view::corners(area), ui.ctx().pixels_per_point()).expand(4.0);
-        painter.rect(rect, 2.0, theme::ACCENT.gamma_multiply(0.08), Stroke::new(2.0_f32, theme::ACCENT), StrokeKind::Outside);
+        painter.rect_stroke(rect, 2.0, Stroke::new(2.0_f32, theme::ACCENT), StrokeKind::Outside);
         let changes = tr!("{created} created, {modified} modified, {deleted} deleted", created = count_text(changeset.created.into()), modified = count_text(changeset.modified.into()), deleted = count_text(changeset.deleted.into()));
         let lines = [(comment(changeset).unwrap_or(tr!("No comment")).to_string(), theme::TEXT), (format!("{}, {}", changeset.user_name, ago_text(changeset.last_change)), theme::WEAK), (changes, theme::WEAK)];
         let texts = lines.map(|(text, color)| {
