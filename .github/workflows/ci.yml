@@ -1,0 +1,25 @@
+name: ci
+on: [push, pull_request]
+jobs:
+  build:
+    strategy:
+      # a missing macOS runner must not hide the result of the other two
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - run: cargo test --workspace
+      - run: cargo build --release -p landleft
+      - uses: actions/upload-artifact@v7
+        with:
+          name: landleft-${{ matrix.os }}
+          path: |
+            target/release/landleft
+            target/release/landleft.exe
+          if-no-files-found: ignore

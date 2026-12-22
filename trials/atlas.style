@@ -1,0 +1,63 @@
+// Clean contemporary map
+$land = #f6f3ee
+$sea = #a9cfe0
+$ink = #37424d
+$soft = #6b7680
+$road = #ffffff
+$edge = #cfc8bd
+background $land
+font Segoe UI
+
+area landuse=residential z9- fill:#ebe6de
+area landuse=commercial|retail z10- fill:#f1e4dc
+area landuse=industrial|railway|port z10- fill:#e6e3ea
+area landuse=farmland|farmyard|greenhouse_horticulture z10- fill:#f3eed9
+area landuse=vineyard|orchard z9- fill:#e6e8c8
+area landuse=grass|meadow|recreation_ground|village_green z9- fill:#dcebc6
+area landuse=cemetery z12- fill:#cfdcc4
+area landuse=forest z5- fill:#c0dab0
+area natural=wood z5- fill:#c0dab0
+area natural=scrub|heath|grassland z8- fill:#d6e2bd
+area natural=sand|beach z10- fill:#f4e7c0
+area natural=bare_rock|scree z10- fill:#e4e0da
+area leisure=park|garden|golf_course z10- fill:#cbe6b6 label:#3f7a3a look:italic label_size:11 halo:#ffffffcc
+area leisure=pitch|track|stadium z14- fill:#b5dcb9
+area amenity=school|university|college|hospital z13- fill:#f3ead6 label:$soft label_size:11 halo:#ffffffcc
+area amenity=parking z15- fill:#eceae6
+area coastal_sea=yes z0- fill:$sea outline:#7fb2c9 outline_width:0.8
+area natural=water z5- fill:$sea label:#2f6f90 look:italic label_size:12 halo:#ffffff99
+area waterway=riverbank z8- fill:$sea
+area natural=wetland z10- fill:#cfe3dc
+area leisure=swimming_pool z16- fill:#9fd4ea
+area building=* z14- fill:#ddd5ca outline:#c3b9ab outline_width:0.6 shadow:#00000018 shadow_offset:14>0.5,18>2.5
+
+line waterway=stream|ditch|drain z13- line:$sea width:13>0.8,18>4
+line waterway=canal z9- line:$sea width:9>0.8,14>3,18>12
+line waterway=river z7- line:$sea width:7>0.8,11>2.2,14>4,18>14 label:#2f6f90 look:italic label_size:12 halo:#ffffff99
+line admin_level=8 z12- line:#b9a3c0 width:0.8 dash:3,3
+line admin_level=6 z7- line:#a98bb3 width:1 dash:5,3
+line admin_level=2|4 z4- line:#8f6d9c width:4>1,10>2 dash:8,3,2,3
+line highway=footway|path|steps|cycleway|bridleway z14- line:#c9a58c width:14>0.7,18>1.8 dash:3,2
+line highway=track z13- line:#c8b792 width:13>0.6,18>2.5 dash:6,2
+line highway=service z13- line:$road width:13>0.8,16>3,18>7 casing:$edge
+line highway=pedestrian z13- line:#f4efe6 width:13>1,16>5,18>12 casing:$edge label:$ink label_size:11 halo:#ffffffdd
+line highway=residential|unclassified|living_street z12- line:$road width:12>0.9,14>3,16>8,18>18 casing:$edge label:$ink label_size:14>10,18>13 halo:#ffffffdd
+line highway=tertiary|tertiary_link z10- line:#fffdf5 width:10>0.8,12>2,14>5,16>10,18>22 casing:#c5b9a4 label:$ink label_size:14>11,18>14 halo:#ffffffdd
+line highway=secondary|secondary_link z9- line:#fdf0c4 width:9>0.8,12>2.8,14>6,16>12,18>25 casing:#d3b76d label:$ink label_size:14>11,18>14 halo:#ffffffdd
+line highway=primary|primary_link z7- line:#fbdf98 width:7>0.7,10>1.8,12>3.4,14>7,16>13,18>27 casing:#d09c3c label:$ink label_size:13>11,18>14 halo:#ffffffdd
+line highway=trunk|trunk_link z6- line:#f7c178 width:6>0.8,10>2.2,12>4,14>8,16>14,18>28 casing:#c57f2f
+line highway=motorway|motorway_link z5- line:#ee9a7c width:5>0.9,8>1.6,10>2.8,12>4.6,14>9,16>15,18>30 casing:#b85a3b
+line railway=tram|light_rail z13- line:#8b93a0 width:13>0.7,18>2
+line railway=rail z8- line:#8b93a0 width:8>0.6,12>1.1,18>3 ticks:#8b93a0
+
+point natural=tree z17- 
+point amenity=restaurant|cafe|bar|pub|fast_food z17- icon:#c06a1c label:#a4560f label_size:10.5 halo:#ffffffdd
+point shop=* z17- icon:#9a4b9a label:#85397f label_size:10.5 halo:#ffffffdd
+point tourism=* z16- icon:#2f6fae label:#275f96 label_size:10.5 halo:#ffffffdd
+point amenity=pharmacy|hospital|school|library|townhall|police|post_office|theatre|cinema|place_of_worship z16- icon:#5b6470 label:#4c5560 label_size:10.5 halo:#ffffffdd
+point natural=peak z12- label:#7a5a3c label_size:10.5 halo:#ffffffdd dot:1.8
+point place=hamlet|locality z14- label:$soft label_size:11 look:italic halo:#ffffffdd
+point place=suburb|quarter|neighbourhood z13- label:$soft label_size:11 caps spacing:1.2 halo:#ffffffcc
+point place=village z11-16 label:$ink label_size:11>10.5,15>15 halo:#ffffffdd
+point place=town z8-15 label:$ink label_size:8>10.5,14>18 look:bold halo:#ffffffdd dot:8>2,11>0.01
+point place=city z5-14 label:#1f2830 label_size:5>12,12>24 look:bold halo:#ffffffee dot:5>2.6,10>3,11>0.01

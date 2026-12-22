@@ -1,0 +1,40 @@
+# landleft
+
+Private OSM server and map renderer for geofiction, in Rust (egui/wgpu). Sibling of [rosm](https://github.com/mariusvn/ROSM).
+
+- `PLAN.md`: reasons, engine, measurements. `UI.md`: behaviour of every tool. `ROADMAP.md`: blocks, dependencies, order.
+- `docs/mockups/`: the look. When a mock-up and `UI.md` disagree, ask.
+
+## Language: everything is in English
+Code, comments, identifiers, commit messages, docs and the interface are written in English; French is a translation.
+
+- Every visible string is a literal inside `i18n::tr!("…")`; dynamic values go through named placeholders, never `format!`
+  around `tr!`. Labels stored in tables are translated where displayed, with `i18n::translate(label)`.
+- Its French goes in `crates/app/src/french/<area>.rs`; `cargo test` fails if one is missing.
+- Use rosm's wording when rosm has the same thing. Not translated: logs, command line errors, OSM keys and values.
+
+## Naming and comments
+Names say what a value is or does (`visible_bbox`, not `vb`). Comments explain why, never what the code already says.
+
+## Shared crates: Casing
+Theme, icons, dialogs, docked panels, shortcuts and translations' engine are in
+[Casing](https://github.com/mariusvn/Casing), pinned to one commit in the root `Cargo.toml`. To change them: work in the clone
+beside this repository (`../Casing`) with this in `.cargo/config.toml` (not committed), push Casing, wait for its CI, then set the
+new commit here.
+
+```toml
+[patch."https://github.com/mariusvn/Casing"]
+i18n = { path = "../Casing/crates/i18n" }
+osm = { path = "../Casing/crates/osm" }
+ui = { path = "../Casing/crates/ui" }
+```
+
+Never turn on `osm`'s `josm-rules` feature here: it would put the program under the GPL.
+
+## Checking the window
+`landleft --screenshot out.png --size 1600x960` draws the window, saves a picture and quits; `--script "click 10 10; key F11"` plays
+input first. Compare with the mock-up of the same size.
+
+## Branches
+`main` only receives work the user has validated. One branch per block (`feature/s1-world-file`), pushed so that CI runs, merged as
+a fast-forward once the user has tried it and CI is green, then deleted.

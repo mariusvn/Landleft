@@ -1,0 +1,28 @@
+background #f2efe9
+area landuse=residential fill:#e6e2dc
+area landuse=grass fill:#cdebb0
+area leisure=garden|park fill:#c8facc
+area landuse=forest fill:#add19e
+area natural=scrub fill:#c8d7ab
+area landuse=construction fill:#c7c7b4
+area amenity=school fill:#ffffe5
+area amenity=parking fill:#eeeeee outline:#d5b8c0
+area natural=water fill:#aad3df
+area waterway=riverbank fill:#aad3df
+area leisure=swimming_pool fill:#aad3df outline:#79b7cc
+area building=* fill:#d9d0c9 outline:#b9a99c label:#555 label_size:10
+// invented
+area landuse=spice_market fill:#f7d9a8 hatch:#e08a3c outline:#c7651f outline_width:2 label:#8a3f0c label_size:14
+line waterway=* line:#aad3df width:4
+line highway=footway|path|steps line:#fa8072 width:1 dash:4,3
+line highway=cycleway line:#4a4aff width:1 dash:4,3
+line highway=pedestrian line:#dddde8 width:5m casing:#999999 label:#333 label_size:11
+line highway=service line:#ffffff width:3.5m casing:#bbbbbb
+line highway=residential line:#ffffff width:7m casing:#bbbbbb label:#333 label_size:12
+line highway=tertiary line:#ffffff width:9m casing:#8f8f8f label:#333 label_size:12
+line highway=secondary line:#f7fabf width:9m casing:#707d05 label:#333 label_size:12
+line highway=primary line:#fcd6a4 width:10m casing:#a06b00 label:#333 label_size:13
+line railway=tram line:#6e6e6e width:1.5
+// invented
+line natural=crystal_row diamonds:#b57bff casing:#5b2aa0 every:9m size:4
+line highway=canal_street line:#6cc3e0 width:11m casing:#8a7a63 casing_width:3m centre:#ffffff label:#0d4a63 label_size:13

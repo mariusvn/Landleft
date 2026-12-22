@@ -1,0 +1,39 @@
+// Old engraved chart, for imaginary countries
+$paper = #f0e3c4
+$ink = #3b2a1a
+$sepia = #7d5f3c
+$sea = #c3d0c0
+background $paper
+font Palatino Linotype
+
+area landuse=residential z9- fill:#e3cfa3
+area landuse=vineyard|orchard z9- fill:#e4d8a8
+area landuse=grass|meadow z10- fill:#dfd9a6
+area landuse=forest z5- fill:#c9c893 outline:#8f8f5a outline_width:0.4
+area natural=wood z5- fill:#c9c893 outline:#8f8f5a outline_width:0.4
+area natural=scrub|heath|grassland z8- fill:#d9d2a0
+area natural=sand|beach z10- fill:#f5e6b8
+area leisure=park|garden z11- fill:#cfd098 label:#55602f look:italic label_size:12 halo:#f0e3c4cc
+area coastal_sea=yes z0- fill:$sea outline:$ink outline_width:1.1 ripples:3.2 ripple_color:#5d7a78c0
+area natural=water z5- fill:$sea outline:#5d7a78 outline_width:0.7 label:#2f5552 look:italic label_size:13 halo:#c3d0c0cc
+area waterway=riverbank z8- fill:$sea outline:#5d7a78 outline_width:0.6
+area natural=wetland z10- fill:#d5d9b8 hatch:#7f9a8c50
+area building=* z14- fill:#b98f68 outline:#5b3a22 outline_width:0.6 shadow:#3b2a1a40 shadow_offset:14>0.5,18>2
+
+line waterway=stream|ditch|drain z13- line:#7f9c98 width:13>0.7,18>3
+line waterway=canal|river z7- line:#7f9c98 width:7>0.8,11>2,14>4,18>12 label:#2f5552 look:italic label_size:13 halo:#f0e3c4cc
+line admin_level=6 z7- line:#a2543a width:1 dash:2,3
+line admin_level=2|4 z4- line:#a2543a width:4>1.2,10>2.2 dash:9,3,2,3
+line highway=footway|path|steps|cycleway|track z14- line:$sepia width:14>0.6,18>1.4 dash:3,3
+line highway=service|pedestrian z13- line:#f8eed4 width:13>0.8,16>3.5,18>8 casing:$sepia casing_width:0.6
+line highway=residential|unclassified|living_street z12- line:#f8eed4 width:12>0.8,14>2.6,16>7,18>16 casing:$sepia casing_width:0.6 label:$ink label_size:14>11,18>14 halo:#f8eed4dd
+line highway=tertiary|tertiary_link|secondary|secondary_link z9- line:#f8eed4 width:9>0.8,12>2.4,14>5,16>11,18>23 casing:#5b3a22 casing_width:0.8 label:$ink label_size:14>12,18>15 halo:#f8eed4dd
+line highway=primary|trunk|primary_link|trunk_link z6- line:#e2b070 width:6>0.8,10>2,12>3.6,14>7,16>13,18>26 casing:#5b3a22 casing_width:0.8 label:$ink label_size:13>12,18>15 halo:#f8eed4dd
+line highway=motorway|motorway_link z5- line:#b5523a width:5>1,8>1.6,10>2.6,12>4.4,14>8,16>14,18>28 casing:#4c1f14 casing_width:0.8
+line railway=rail z8- line:$ink width:8>0.6,18>2 ticks:$ink
+
+point natural=peak z12- label:$sepia label_size:11 look:italic halo:#f0e3c4dd dot:1.8
+point place=hamlet|locality z14- label:$sepia label_size:12 look:italic halo:#f0e3c4dd
+point place=village z11-16 label:$ink label_size:11>11.5,15>16 look:italic halo:#f0e3c4dd
+point place=town z8-15 label:$ink label_size:8>12,14>20 halo:#f0e3c4dd dot:8>2,11>0.01
+point place=city z5-14 label:#5b1d10 label_size:5>13,12>26 caps spacing:5>1,12>4 look:bold halo:#f0e3c4ee dot:5>2.6,10>3,11>0.01

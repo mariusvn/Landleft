@@ -1,0 +1,20 @@
+[workspace]
+resolver = "3"
+members = ["crates/app"]
+# throwaway programs with their own dependencies
+exclude = ["trials"]
+
+# Shared with rosm, all pinned to the same commit (CLAUDE.md, "Shared crates")
+[workspace.dependencies]
+i18n = { git = "https://github.com/mariusvn/Casing", rev = "cda4b81acddd274fb787cf49bdf84740b734653b" }
+osm = { git = "https://github.com/mariusvn/Casing", rev = "cda4b81acddd274fb787cf49bdf84740b734653b" }
+ui = { git = "https://github.com/mariusvn/Casing", rev = "cda4b81acddd274fb787cf49bdf84740b734653b" }
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+debug = "line-tables-only"

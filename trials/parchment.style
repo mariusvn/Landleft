@@ -1,0 +1,17 @@
+background #efe0bd
+area landuse=residential fill:#e8d5aa
+area landuse=grass fill:#d6cd94
+area leisure=garden|park fill:#c9c587
+area landuse=forest fill:#aeb274 outline:#7c7f48
+area natural=scrub fill:#c4c086
+area natural=water fill:#a9b8a6 outline:#5d6f66
+area leisure=swimming_pool fill:#a9b8a6
+area building=* fill:#b98d62 outline:#5e3b1f label:#3c2412 label_size:10 halo:#efe0bd
+area landuse=spice_market fill:#e2b36b hatch:#a8551f outline:#7a3410 outline_width:2 label:#5e210a label_size:15 halo:#f3dfae
+line waterway=* line:#7f958c width:4
+line highway=footway|path|steps|cycleway line:#8a6a45 width:1 dash:3,3
+line highway=pedestrian|service line:#f5e9c9 width:4m casing:#8a6a45
+line highway=residential|tertiary line:#f5e9c9 width:7m casing:#6b4a2a label:#3c2412 label_size:12 halo:#f5e9c9
+line highway=secondary|primary line:#d9a45f width:10m casing:#5e3b1f casing_width:1.5 label:#3c2412 label_size:13 halo:#f3dfae
+line natural=crystal_row diamonds:#8c5a9e casing:#3f2050 every:9m size:4
+line highway=canal_street line:#8fa79d width:11m casing:#5e3b1f casing_width:3m centre:#efe0bd label:#24423a label_size:13 halo:#dfe3cf

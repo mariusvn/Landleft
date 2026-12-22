@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+<title>landleft, 16 px</title>
+<g fill="none" stroke-width="2">
+<path d="M7 1v3a1 1 0 0 0 1 1a7 7 0 0 1 7 7v4" stroke="#ff4d5e"/>
+<path d="M4 1v3a4 4 0 0 0 4 4a4 4 0 0 1 4 4v4" stroke="#ff8a4c"/>
+<path d="M1 1v3a7 7 0 0 0 7 7a1 1 0 0 1 1 1v4" stroke="#ffc04d"/>
+</g>
+<rect x="2" y="13" width="3" height="3" fill="#fff1d6"/>
+</svg>

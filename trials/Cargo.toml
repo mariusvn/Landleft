@@ -1,0 +1,24 @@
+# Throwaway trials quoted in PLAN.md: `cargo run --release --bin draw modern parchment` (from this folder), `--bin store sqlite 20`
+[package]
+name = "trial"
+version = "0.1.0"
+edition = "2024"
+[dependencies]
+osm = { git = "https://github.com/mariusvn/Casing", rev = "408e46b4ac762bb7938f6cc7e0bb26cddd350741" }
+rusqlite = { version = "0.44", features = ["bundled"] }
+redb = "5"
+vello_cpu = { version = "0.5", features = ["multithreading"] }
+vello_gpu = "0.5"
+vello = "0.12"
+wgpu = "30"
+pollster = "0.4"
+rayon = "1"
+skrifa = "0.50"
+tiny-skia = "0.12"
+cosmic-text = "0.19"
+usvg = { version = "0.51", default-features = false }
+png = "0.18"
+image-webp = "0.2"
+osmpbf = "0.3"
+[profile.release]
+debug = false

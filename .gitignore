@@ -1,0 +1,25 @@
+# Rust build output
+target/
+
+# Worlds and tile caches made while testing
+*.landleft
+*.landleft-*
+
+# Local secrets and environment
+.env
+.env.*
+
+# Claude Code session worktrees
+.claude/worktrees/
+
+# Editors and OS
+.vscode/
+.idea/
+*.swp
+*~
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Local copy of Casing (CLAUDE.md, "Shared crates")
+/.cargo/config.toml
