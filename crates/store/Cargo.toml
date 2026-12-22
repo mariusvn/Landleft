@@ -6,8 +6,11 @@ license = "MIT"
 publish = false
 
 [dependencies]
+bzip2 = "0.6"
+flate2 = "1"
 i18n = { workspace = true }
+osmpbf = "0.3"
+quick-xml = "0.42"
+rayon = "1"
 rusqlite = { version = "0.44", features = ["bundled"] }
-
-[dev-dependencies]
 tempfile = "3"

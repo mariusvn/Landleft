@@ -1,3 +1,4 @@
+use crate::types::Kind;
 use i18n::tr;
 use std::path::PathBuf;
 
@@ -13,6 +14,14 @@ pub enum Error {
     /// More nodes than the reader accepted.
     TooManyNodes(usize),
     UserExists(String),
+    /// An import only fills an empty world.
+    NotEmpty,
+    /// The one who asked for the import stopped it.
+    Cancelled,
+    /// The file to import is cut short, malformed or not OpenStreetMap data.
+    Unreadable(String),
+    /// The file to import holds the history of its objects.
+    ManyVersions(Kind, i64),
     /// Something that must hold in a world file does not.
     Damaged(String),
     Io(std::io::Error),
@@ -27,6 +36,10 @@ impl std::fmt::Display for Error {
             Error::AlreadyExists(path) => f.write_str(&tr!("{path} already exists", path = path.display())),
             Error::TooManyNodes(limit) => f.write_str(&tr!("more than {limit} nodes in this area", limit = limit)),
             Error::UserExists(name) => f.write_str(&tr!("there is already a user named {name}", name = name)),
+            Error::NotEmpty => f.write_str(tr!("only an empty world can receive an import")),
+            Error::Cancelled => f.write_str(tr!("import cancelled")),
+            Error::Unreadable(what) => f.write_str(&tr!("unreadable file: {what}", what = what)),
+            Error::ManyVersions(kind, id) => f.write_str(&tr!("the file has several versions of {kind} {id}: only a file without history can be imported", kind = kind.name(), id = id)),
             Error::Damaged(what) => f.write_str(&tr!("the world file is damaged: {what}", what = what)),
             Error::Io(e) => e.fmt(f),
             Error::Sqlite(e) => e.fmt(f),

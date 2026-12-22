@@ -5,4 +5,18 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("more than {limit} nodes in this area", "plus de {limit} nœuds dans cette zone"),
     ("there is already a user named {name}", "il y a déjà un utilisateur nommé {name}"),
     ("the world file is damaged: {what}", "le fichier du monde est endommagé : {what}"),
+    ("only an empty world can receive an import", "seul un monde vide peut recevoir un import"),
+    ("import cancelled", "import annulé"),
+    ("unreadable file: {what}", "fichier illisible : {what}"),
+    (
+        "the file has several versions of {kind} {id}: only a file without history can be imported",
+        "le fichier contient plusieurs versions de {kind} {id} : seul un fichier sans historique peut être importé",
+    ),
+    ("it ends too early", "il se termine trop tôt"),
+    ("it is damaged", "il est endommagé"),
+    ("it is not OpenStreetMap data", "ce ne sont pas des données OpenStreetMap"),
+    ("it needs {feature}, which landleft does not know", "il demande {feature}, que landleft ne connaît pas"),
+    ("wrong or missing {attribute} in a {element}", "{attribute} incorrect ou absent dans un élément {element}"),
+    ("{kind} {id} has a number that cannot be used", "{kind} {id} a un numéro inutilisable"),
+    ("node {id} is outside the world", "le nœud {id} est hors du monde"),
 ];
