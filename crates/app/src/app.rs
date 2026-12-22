@@ -32,7 +32,7 @@ pub struct App {
     /// A world being opened or filled.
     job: Option<Job>,
     /// Closed worlds that still finish a picture.
-    closing: Vec<JoinHandle<()>>,
+    pub closing: Vec<JoinHandle<()>>,
     pub recent_worlds: Vec<RecentFile>,
     left_views: LeftViews,
     /// Where the map is, or will be, in the window.
@@ -460,9 +460,9 @@ impl App {
         }
         let tiles = match &self.world {
             None => String::new(),
-            Some(world) if world.drawing == 0 => tr!("Up to date").into(),
+            Some(world) if world.pictures.drawing == 0 => tr!("Up to date").into(),
             Some(world) if world.tiles.failure().is_some() => tr!("Not drawn").into(),
-            Some(world) => tr!("Drawing {count}…", count = world.drawing),
+            Some(world) => tr!("Drawing {count}…", count = world.pictures.drawing),
         };
         cells.cell(ui, 88.0, None, &tiles, theme::STATUS_TEXT, None);
         let past = self.world.as_ref().and_then(|world| world.content.uploads.iter().find(|upload| Some(upload.0) == world.past));
@@ -481,7 +481,7 @@ impl App {
             cells.rest(ui, &job.describe(), theme::MENU_TEXT);
             return;
         }
-        if let Some(e) = self.world.as_ref().filter(|world| world.drawing > 0).and_then(|world| world.tiles.failure()) {
+        if let Some(e) = self.world.as_ref().filter(|world| world.pictures.drawing > 0).and_then(|world| world.tiles.failure()) {
             cells.rest(ui, &tr!("The map cannot be drawn: {error}", error = e), theme::ERROR);
             return;
         }
@@ -494,7 +494,7 @@ impl App {
     /// The map, or its place while there is none; over it, what to do first.
     fn centre(&mut self, ui: &mut Ui) {
         self.map_rect = ui.max_rect();
-        let told = |app: &App| (app.pointed, app.world.as_ref().map(|world| (world.view, world.drawing)));
+        let told = |app: &App| (app.pointed, app.world.as_ref().map(|world| (world.view, world.pictures.drawing)));
         let told_before = told(self);
         self.pointed = None;
         match &mut self.world {

@@ -2734,6 +2734,7 @@ dependencies = [
  "form_urlencoded",
  "i18n",
  "icu_normalizer",
+ "image",
  "jiff",
  "log",
  "map",
@@ -2744,6 +2745,7 @@ dependencies = [
  "store",
  "tempfile",
  "ui",
+ "ureq",
  "windows-sys 0.52.0",
  "winresource",
 ]

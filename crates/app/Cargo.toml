@@ -19,11 +19,13 @@ env_logger = "0.11"
 form_urlencoded = "1"
 # letters without their accents; idna already brings it
 icu_normalizer = "2"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 jiff = "1"
 log = "0.4"
 rfd = "0.16"
 # only to recognise the errors of `store`
 rusqlite = "0.44"
+ureq = "3"
 
 # build.rs runs it only when building for Windows, but must compile on every host
 [build-dependencies]

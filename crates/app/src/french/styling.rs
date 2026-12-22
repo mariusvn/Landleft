@@ -113,4 +113,16 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("solid", "pleine"),
     ("to", "à"),
     ("zoom ", "zoom "),
+    // compare
+    ("Drag the line to compare. Esc to leave.", "Déplacez la ligne pour comparer. Échap pour quitter."),
+    ("Left", "Gauche"),
+    ("Right", "Droite"),
+    ("My changes", "Mes changements"),
+    ("As published", "Version publiée"),
+    ("Style: {name}", "Style : {name}"),
+    ("Another map", "Une autre carte"),
+    ("Show", "Afficher"),
+    ("The address starts with https://", "L'adresse commence par https://"),
+    ("The address holds {z}, {x} and {y}", "L'adresse contient {z}, {x} et {y}"),
+    ("an unexpected error", "une erreur inattendue"),
 ];

@@ -1,11 +1,11 @@
 //! The world shown in the window, and where each world was left.
 
 use crate::claim::{self, Claim};
-use crate::textures::Textures;
+use crate::map_ui::Pictures;
 use crate::view::{self, MapView, Spot, LAST_ZOOM};
 use crate::world_styles::WorldStyles;
 use egui::Color32;
-use map::{Block, Fonts, Icons, TileLimits, Tiles};
+use map::{Fonts, Icons, Style, TileLimits, Tiles};
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 use store::{Area, Base, Changeset, ChangesetFilter, Counts, Millis, Revision, Settings, World};
@@ -89,13 +89,7 @@ pub struct OpenWorld {
     new_content: Arc<Mutex<Option<Content>>>,
     /// The upload after which the map is shown; None: as it is now.
     pub past: Option<Revision>,
-    pub textures: Textures,
-    /// The last blocks asked for, and their scale.
-    pub wanted: (Vec<Block>, u32),
-    /// Blocks of the window whose picture is missing or old.
-    pub drawing: usize,
-    /// Pictures are ready that the graphics card does not have.
-    pub is_sending: bool,
+    pub pictures: Pictures,
     /// None until the size of the map is known.
     pub view: Option<MapView>,
 }
@@ -134,7 +128,7 @@ impl OpenWorld {
             tiles.on_picture(move || ctx.request_repaint());
             let first_view = chosen_view(&settings);
             let (name, base) = (settings.name, settings.base);
-            Ok(OpenWorld { server: None, styles, tiles, claim: claim::claim(path), world, name, base, first_view, content, new_content, past: None, textures: Textures::default(), wanted: (vec![], 0), drawing: 0, is_sending: true, view: None })
+            Ok(OpenWorld { server: None, styles, tiles, claim: claim::claim(path), world, name, base, first_view, content, new_content, past: None, pictures: Pictures::default(), view: None })
         };
         open().map_err(|e| in_words(e, path))
     }
@@ -154,7 +148,10 @@ impl OpenWorld {
 
     /// Under the pictures, where nothing is drawn yet.
     pub fn background(&self) -> Color32 {
-        let style = self.styles.style();
+        self.background_of(self.styles.style())
+    }
+
+    pub fn background_of(&self, style: &Style) -> Color32 {
         let [r, g, b, _] = style.rgba(style.background(self.base));
         Color32::from_rgb(r, g, b)
     }
@@ -168,7 +165,7 @@ impl OpenWorld {
 
     /// Everything the window shows is there and up to date.
     pub fn is_settled(&self) -> bool {
-        self.view.is_some() && self.drawing == 0 && !self.is_sending
+        self.view.is_some() && !self.pictures.is_busy()
     }
 }
 
