@@ -193,7 +193,8 @@ impl Db {
         let first = self.first("SELECT changeset FROM revision WHERE id=1", [], |row| Ok(row.get::<_, i64>(0)?))?;
         let first = first.map(|id| self.changeset(id)).transpose()?.flatten();
         let is_imported = first.is_some_and(|changeset| changeset.tags.iter().any(|(key, value)| key == "comment" && value.starts_with("Import of ")));
-        Ok(if is_imported { i18n::tr!("Data © OpenStreetMap contributors").into() } else { String::new() })
+        // its licence asks for these words, in English
+        Ok(if is_imported { "© OpenStreetMap contributors".into() } else { String::new() })
     }
 
     /// Kept up to date by each upload: costs nothing to read.

@@ -54,7 +54,6 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("{file}: an unexpected error", "{file} : erreur inattendue"),
     ("{path} is being used by another program", "{path} est utilisé par un autre programme"),
     ("Nothing here yet", "Rien ici pour l'instant"),
-    ("Data © OpenStreetMap contributors", "Données © contributeurs OpenStreetMap"),
     // styles
     ("Atlas", "Atlas"),
     ("Old chart", "Carte ancienne"),
