@@ -19,9 +19,11 @@
 //! - Under everything is the world's base, `Base::Land` or `Ocean`; then the areas `natural=land` and `natural=sea`, one per
 //!   closed coast, the largest first.
 
+mod archive;
 mod cpu;
 mod disk;
 mod draw;
+mod export;
 pub mod format;
 mod geometry;
 mod icon;
@@ -33,7 +35,9 @@ mod text;
 mod tiles;
 mod view;
 
+pub use archive::Container;
 pub use draw::Painter;
+pub use export::{TileEstimate, TileExport};
 pub use format::StyleError;
 pub use icon::Icons;
 pub use image::{Compression, Image};

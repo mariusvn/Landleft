@@ -14,10 +14,14 @@ pub enum Error {
     /// More nodes than the reader accepted.
     TooManyNodes(usize),
     UserExists(String),
+    /// Someone must be able to give accounts.
+    LastOwner,
     /// An import only fills an empty world.
     NotEmpty,
     /// The one who asked for the import stopped it.
     Cancelled,
+    /// The base of the world changed during a long reading.
+    Changed,
     /// The file to import is cut short, malformed or not OpenStreetMap data.
     Unreadable(String),
     /// The file to import holds the history of its objects.
@@ -36,8 +40,10 @@ impl std::fmt::Display for Error {
             Error::AlreadyExists(path) => f.write_str(&tr!("{path} already exists", path = path.display())),
             Error::TooManyNodes(limit) => f.write_str(&tr!("more than {limit} nodes in this area", limit = limit)),
             Error::UserExists(name) => f.write_str(&tr!("there is already a user named {name}", name = name)),
+            Error::LastOwner => f.write_str(tr!("the last owner must stay one: give this role to someone else first")),
             Error::NotEmpty => f.write_str(tr!("only an empty world can receive an import")),
             Error::Cancelled => f.write_str(tr!("import cancelled")),
+            Error::Changed => f.write_str(tr!("the world changed meanwhile: try again")),
             Error::Unreadable(what) => f.write_str(&tr!("unreadable file: {what}", what = what)),
             Error::ManyVersions(kind, id) => f.write_str(&tr!("the file has several versions of {kind} {id}: only a file without history can be imported", kind = kind.name(), id = id)),
             Error::Damaged(what) => f.write_str(&tr!("the world file is damaged: {what}", what = what)),

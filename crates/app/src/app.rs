@@ -130,6 +130,11 @@ impl App {
         app
     }
 
+    /// Played by the command line: no question, nothing of the user's is read or written.
+    pub fn is_automated(&self) -> bool {
+        self.script.is_some() || self.screenshot.is_some()
+    }
+
     fn restore(&mut self, storage: &dyn eframe::Storage) {
         for (layout, panels) in Layout::ALL.into_iter().zip(&mut self.layouts) {
             panels.restore(&storage.get_string(&format!("panels_{layout:?}")).unwrap_or_default());
@@ -447,6 +452,11 @@ impl App {
                 self.show_past(None);
             }
         }
+        if let Some(export) = self.export_status()
+            && cells.cell(ui, 260.0, Some(icons::icon!("export")), &export, theme::MENU_TEXT, Some(tr!("Shows its progress and how to stop it"))).clicked()
+        {
+            self.show_export();
+        }
         if let Some(job) = &self.job {
             cells.rest(ui, &job.describe(), theme::MENU_TEXT);
             return;
@@ -618,7 +628,8 @@ impl eframe::App for App {
         self.preferences(&ctx);
         tool::ALL.iter().for_each(|tool| (tool.frame)(self, &ctx));
         welcome::show(self, &ctx);
-        if !self.pending.is_empty() {
+        // those of the command line are for the world that is being opened
+        if !self.pending.is_empty() && !(self.is_automated() && self.job.is_some()) {
             for action in std::mem::take(&mut self.pending) {
                 self.run(&ctx, action);
             }
