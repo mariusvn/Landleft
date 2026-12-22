@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::net::IpAddr;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
-use store::{Db, Role, User, World};
+use store::{Db, NewUser, Role, User, World};
 
 /// Purposes of tokens in the world file.
 pub const ADDRESS_PURPOSE: &str = "address";
@@ -33,6 +33,8 @@ const MOST_SOURCES: usize = 10_000;
 #[derive(Debug)]
 pub enum PasswordError {
     TooShort,
+    /// Empty, or with a character that cannot be sent with a password.
+    BadName,
     Store(store::Error),
 }
 
@@ -40,6 +42,7 @@ impl std::fmt::Display for PasswordError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             PasswordError::TooShort => f.write_str(&tr!("a password needs at least {count} characters", count = MIN_PASSWORD)),
+            PasswordError::BadName => f.write_str(tr!("a name needs a few characters, and no colon")),
             PasswordError::Store(e) => e.fmt(f),
         }
     }
@@ -70,6 +73,21 @@ pub fn set_password(world: &World, user: i64, password: &str) -> Result<(), Pass
     let hash = hash_password(password);
     let mut edit = world.write()?;
     edit.set_password(user, Some(&hash))?;
+    Ok(edit.commit()?)
+}
+
+pub fn add_user(world: &World, name: &str, role: Role, password: &str) -> Result<(), PasswordError> {
+    let name = name.trim();
+    // editors send "name:password"
+    if name.is_empty() || name.contains(|c: char| c == ':' || c.is_control()) {
+        return Err(PasswordError::BadName);
+    }
+    if password.chars().count() < MIN_PASSWORD {
+        return Err(PasswordError::TooShort);
+    }
+    let hash = hash_password(password);
+    let mut edit = world.write()?;
+    edit.add_user(&NewUser { name, role, password: Some(&hash) })?;
     Ok(edit.commit()?)
 }
 
@@ -251,7 +269,7 @@ fn network_of(address: IpAddr) -> IpAddr {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use store::{Base, NewUser, NewWorld};
+    use store::{Base, NewWorld};
 
     fn new_world() -> (tempfile::TempDir, World, i64) {
         let directory = tempfile::tempdir().unwrap();
@@ -321,5 +339,29 @@ mod tests {
         assert!(matches!(set_password(&world, alice, ""), Err(PasswordError::TooShort)));
         set_password(&world, 1, "correct horse").unwrap();
         assert!(!check("mvan", "", true), "a password was set: it is needed everywhere");
+    }
+
+    #[test]
+    fn accounts_are_added_and_an_owner_stays() {
+        let (_directory, world, alice) = new_world();
+        add_user(&world, " tomas ", Role::Viewer, "correct horse").unwrap();
+        for (name, password) in [("", "correct horse"), ("a:b", "correct horse"), ("iris", "short"), ("Tomas", "correct horse")] {
+            assert!(add_user(&world, name, Role::Editor, password).is_err(), "{name}");
+        }
+        let passwords = Passwords::new();
+        let tomas = passwords.check_at(&world.read().unwrap(), "tomas", "correct horse", IpAddr::from([10, 0, 0, 1]), false, Instant::now()).unwrap();
+        assert_eq!(tomas.role, Role::Viewer);
+        let change = |change: &dyn Fn(&mut store::Edit) -> store::Result<()>| {
+            let mut edit = world.write()?;
+            change(&mut edit)?;
+            edit.commit()
+        };
+        assert!(matches!(change(&|edit| edit.set_role(1, Role::Editor)), Err(store::Error::LastOwner)));
+        assert!(matches!(change(&|edit| edit.set_disabled(1, true)), Err(store::Error::LastOwner)));
+        change(&|edit| edit.set_role(alice, Role::Owner)).unwrap();
+        change(&|edit| edit.set_disabled(1, true)).unwrap();
+        assert!(change(&|edit| edit.set_disabled(alice, true)).is_err(), "a disabled owner does not count");
+        let users = world.read().unwrap().users().unwrap();
+        assert_eq!(users.iter().map(|user| (user.role, user.disabled)).collect::<Vec<_>>(), [(Role::Owner, true), (Role::Owner, false), (Role::Viewer, false)]);
     }
 }

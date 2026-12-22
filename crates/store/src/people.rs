@@ -17,7 +17,9 @@ pub enum Role {
 }
 
 impl Role {
-    pub(crate) fn code(self) -> &'static str {
+    pub const ALL: [Role; 3] = [Role::Owner, Role::Editor, Role::Viewer];
+
+    pub fn code(self) -> &'static str {
         match self {
             Role::Owner => "owner",
             Role::Editor => "editor",
@@ -59,12 +61,8 @@ pub struct Token {
 const USERS: &str = "SELECT u.id, u.name, u.role, u.password, u.disabled, u.created, u.last_visit";
 
 fn user(row: &Row) -> Result<User> {
-    let role = match row.get_ref(2)?.as_str().map_err(rusqlite::Error::from)? {
-        "owner" => Role::Owner,
-        "editor" => Role::Editor,
-        "viewer" => Role::Viewer,
-        other => return Err(Error::Damaged(format!("role {other}"))),
-    };
+    let role = row.get_ref(2)?.as_str().map_err(rusqlite::Error::from)?;
+    let role = Role::ALL.into_iter().find(|known| known.code() == role).ok_or_else(|| Error::Damaged(format!("role {role}")))?;
     Ok(User { id: row.get(0)?, name: row.get(1)?, role, password: row.get(3)?, disabled: row.get(4)?, created: row.get(5)?, last_visit: row.get(6)? })
 }
 
@@ -104,7 +102,7 @@ impl Edit<'_> {
 
     pub fn set_role(&mut self, user: i64, role: Role) -> Result<()> {
         self.0.execute("UPDATE user SET role=? WHERE id=?", (role.code(), user))?;
-        Ok(())
+        self.check_owner()
     }
 
     /// Also takes back every token: whoever knew the old password is out.
@@ -116,7 +114,16 @@ impl Edit<'_> {
     /// A user is never deleted, so that history keeps its author.
     pub fn set_disabled(&mut self, user: i64, disabled: bool) -> Result<()> {
         self.0.execute("UPDATE user SET disabled=? WHERE id=?", (disabled, user))?;
-        if disabled { self.remove_tokens_of(user) } else { Ok(()) }
+        if disabled {
+            self.check_owner()?;
+            self.remove_tokens_of(user)?;
+        }
+        Ok(())
+    }
+
+    /// After the change: its error must keep it from being committed.
+    fn check_owner(&self) -> Result<()> {
+        if self.users()?.iter().any(|user| user.role == Role::Owner && !user.disabled) { Ok(()) } else { Err(Error::LastOwner) }
     }
 
     pub fn visited(&mut self, user: i64) -> Result<()> {
