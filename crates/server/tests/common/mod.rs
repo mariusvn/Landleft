@@ -208,7 +208,7 @@ pub fn tiles_of(world: &Arc<World>) -> Arc<map::Tiles> {
 pub fn start_with_map(options: Options, on_upload: impl Fn(&server::Uploaded) + Send + Sync + 'static) -> (Test, Arc<map::Tiles>) {
     let mut test = start_with(options);
     let tiles = tiles_of(&test.world);
-    let extras = server::Extras { tiles: Some(tiles.clone()), on_upload: Some(Box::new(on_upload)) };
+    let extras = server::Extras { tiles: Some(tiles.clone()), on_upload: Some(Box::new(on_upload)), ..Default::default() };
     test.server = Server::start_with(test.world.clone(), Options { port: 0, ..options }, extras).unwrap();
     (test, tiles)
 }

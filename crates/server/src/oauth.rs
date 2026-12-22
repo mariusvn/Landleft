@@ -312,10 +312,9 @@ pub fn revoke(shared: &Shared, call: &Call) -> Result<Answer, Refusal> {
 }
 
 /// Where the rest is (RFC 8414): JOSM asks before anything else.
-pub fn metadata(call: &Call) -> Result<Answer, Refusal> {
+pub fn metadata(shared: &Shared, call: &Call) -> Result<Answer, Refusal> {
     let host = call.host().ok_or_else(|| Refusal::bad_request("The Host header is required"))?;
-    // shortcut: http only; block G3 brings https
-    let issuer = format!("http://{host}");
+    let issuer = format!("{}://{host}", shared.scheme());
     let json = json!({
         "issuer": issuer,
         "authorization_endpoint": format!("{issuer}/oauth2/authorize"),

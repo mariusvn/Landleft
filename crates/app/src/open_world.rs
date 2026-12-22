@@ -1,5 +1,6 @@
 //! The world shown in the window, and where each world was left.
 
+use crate::claim::{self, Claim};
 use crate::textures::Textures;
 use crate::view::{self, MapView, Spot, LAST_ZOOM};
 use crate::world_styles::WorldStyles;
@@ -7,7 +8,7 @@ use egui::Color32;
 use map::{Block, Fonts, Icons, TileLimits, Tiles};
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
-use store::{Area, Base, ChangesetFilter, Millis, Revision, World};
+use store::{Area, Base, Changeset, ChangesetFilter, Millis, Revision, World};
 
 /// What its changesets say of a world.
 #[derive(Clone, PartialEq, Debug)]
@@ -38,9 +39,14 @@ impl Content {
             uploads: snapshot.revisions()?,
             is_empty: snapshot.counts()?.nodes == 0,
             area: whole.map(|whole| without_far_places(whole, places)),
-            is_imported: changesets.iter().any(|changeset| changeset.tags.iter().any(|(key, value)| key == "comment" && value.starts_with("Import of "))),
+            is_imported: is_imported(&changesets),
         })
     }
+}
+
+/// See `Content::is_imported`.
+pub fn is_imported(changesets: &[Changeset]) -> bool {
+    changesets.iter().any(|changeset| changeset.tags.iter().any(|(key, value)| key == "comment" && value.starts_with("Import of ")))
 }
 
 /// A world with this much to show from so far is large, and may have a ferry line that leaves it by a thousand kilometres.
@@ -69,6 +75,7 @@ pub struct OpenWorld {
     pub styles: WorldStyles,
     pub tiles: Arc<Tiles>,
     pub world: Arc<World>,
+    pub claim: Claim,
     pub name: String,
     pub base: Base,
     pub content: Content,
@@ -115,7 +122,7 @@ impl OpenWorld {
             let ctx = ctx.clone();
             tiles.on_picture(move || ctx.request_repaint());
             let (name, base) = (settings.name, settings.base);
-            Ok(OpenWorld { styles, tiles, world, name, base, content, new_content, past: None, textures: Textures::default(), wanted: (vec![], 0), drawing: 0, is_sending: true, view: None })
+            Ok(OpenWorld { styles, tiles, claim: claim::claim(path), world, name, base, content, new_content, past: None, textures: Textures::default(), wanted: (vec![], 0), drawing: 0, is_sending: true, view: None })
         };
         open().map_err(|e| in_words(e, path))
     }

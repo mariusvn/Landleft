@@ -17,6 +17,7 @@ mod oauth;
 mod page;
 mod parse;
 mod request;
+mod secure;
 mod tiles;
 mod time;
 mod upload;
@@ -24,6 +25,7 @@ mod upload;
 pub use access::Reach;
 pub use activity::{Deed, Visitor};
 pub use changesets::{closed_at, MAX_CHANGES};
+pub use secure::Certificate;
 pub use upload::Uploaded;
 pub use login::{add_user, create_key, disconnect, needs_no_password, set_password, take_back_key, PasswordError, MIN_PASSWORD};
 
@@ -34,6 +36,7 @@ use axum::serve::ListenerExt;
 use http_body_util::BodyExt;
 use i18n::tr;
 use request::{Answer, Call, Refusal, MAX_UPLOAD};
+use secure::SecureListener;
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::sync::Arc;
 use std::time::Duration;
@@ -111,6 +114,7 @@ pub(crate) struct Shared {
     pub tiles: Option<Arc<map::Tiles>>,
     pub live: tiles::Live,
     pub on_upload: Option<Listener>,
+    pub is_secure: bool,
 }
 
 /// See `Extras::on_upload`.
@@ -123,6 +127,8 @@ pub struct Extras {
     pub tiles: Option<Arc<map::Tiles>>,
     /// Called after each upload, once `tiles` know of it, on the thread that answers the editor: it must not wait.
     pub on_upload: Option<Listener>,
+    /// With it, only HTTPS is spoken.
+    pub certificate: Option<Certificate>,
 }
 
 impl Shared {
@@ -136,8 +142,13 @@ impl Shared {
             uploads: Default::default(),
             tiles: extras.tiles,
             live: Default::default(),
+            is_secure: extras.certificate.is_some(),
             on_upload: extras.on_upload,
         }
+    }
+
+    pub fn scheme(&self) -> &'static str {
+        if self.is_secure { "https" } else { "http" }
     }
 }
 
@@ -167,6 +178,7 @@ impl Server {
             .enable_all()
             .build()
             .map_err(StartError::Io)?;
+        let certificate = extras.certificate.clone();
         let shared = Arc::new(Shared::new(world, options, extras));
         if let Some(tiles) = &shared.tiles {
             let shared = Arc::downgrade(&shared);
@@ -180,17 +192,24 @@ impl Server {
             let _in_runtime = runtime.enter();
             tokio::net::TcpListener::from_std(listener).map_err(StartError::Io)?
         };
-        // answers are written whole: waiting to fill a packet would only delay them
-        let listener = listener.tap_io(|stream| {
-            let _ = stream.set_nodelay(true);
-        });
-        let serving = runtime.spawn(async move {
-            axum::serve(listener, service)
-                .with_graceful_shutdown(async {
-                    let _ = stopping.await;
-                })
-                .await
-        });
+        let stop = async {
+            let _ = stopping.await;
+        };
+        let serving = match certificate {
+            // answers are written whole: waiting to fill a packet would only delay them
+            None => {
+                let listener = listener.tap_io(|stream| {
+                    let _ = stream.set_nodelay(true);
+                });
+                runtime.spawn(async move { axum::serve(listener, service).with_graceful_shutdown(stop).await })
+            }
+            Some(certificate) => {
+                let _in_runtime = runtime.enter();
+                // `tap_io` is what tells `service` who calls, for any listener but axum's own
+                let listener = SecureListener::new(listener, certificate)?.tap_io(|_| ());
+                runtime.spawn(async move { axum::serve(listener, service).with_graceful_shutdown(stop).await })
+            }
+        };
         Ok(Server { port, shared, ask_to_stop: Some(ask_to_stop), serving: Some(serving), runtime: Some(runtime) })
     }
 
@@ -200,7 +219,7 @@ impl Server {
 
     /// For programs on this computer, without `/api`: "http://127.0.0.1:8080".
     pub fn address(&self) -> String {
-        format!("http://127.0.0.1:{}", self.port)
+        format!("{}://127.0.0.1:{}", self.shared.scheme(), self.port)
     }
 
     /// For the other computers; None when they cannot reach it, or when this one has no network.
@@ -211,7 +230,7 @@ impl Server {
         // chooses the network card that leads outside; "connecting" UDP sends nothing
         let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
         socket.connect((Ipv4Addr::new(192, 0, 2, 1), 9)).ok()?;
-        Some(format!("http://{}:{}", socket.local_addr().ok()?.ip(), self.port))
+        Some(format!("{}://{}:{}", self.shared.scheme(), socket.local_addr().ok()?.ip(), self.port))
     }
 
     /// Who used the server since it started, the latest first.
@@ -348,7 +367,7 @@ pub(crate) fn respond(shared: &Shared, call: &Call) -> Answer {
         ["api", "authorize"] | ["oauth2", "authorize"] => oauth::authorize(shared, call),
         ["api", "token"] | ["oauth2", "token"] => oauth::token(shared, call),
         ["oauth2", "revoke"] => oauth::revoke(shared, call),
-        [".well-known", "oauth-authorization-server"] => oauth::metadata(call),
+        [".well-known", "oauth-authorization-server"] => oauth::metadata(shared, call),
         [""] => page::page(shared, call),
         // without its last "/", the page would look for its tiles beside the key
         ["k", _] if call.is_reading() => Ok(page::add_slash(call)),

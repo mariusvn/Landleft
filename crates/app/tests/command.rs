@@ -3,8 +3,15 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Command, Output, Stdio};
 
+/// Not in the cache of whoever runs the tests.
+fn program() -> Command {
+    let mut program = Command::new(env!("CARGO_BIN_EXE_landleft"));
+    program.envs(["LOCALAPPDATA", "XDG_CACHE_HOME", "HOME"].map(|variable| (variable, std::env::temp_dir().join("landleft-tests"))));
+    program
+}
+
 fn landleft(words: &[&str], typed: &str) -> Output {
-    let mut program = Command::new(env!("CARGO_BIN_EXE_landleft")).args(words).args(["--lang", "en"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut program = program().args(words).args(["--lang", "en"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
     // refused before it reads: nobody listens any more
     let _ = program.stdin.take().unwrap().write_all(typed.as_bytes());
     program.wait_with_output().unwrap()
@@ -53,9 +60,7 @@ fn a_world_from_its_making_to_its_server() {
     std::fs::write(&style, "style Mine\nrule all All\n  for area *\n  fill #ff0000\n  glow #fff\n").unwrap();
     std::fs::write(path("not.style"), "hello").unwrap();
     assert_eq!((run(&["serve", &other, "--style", &path("not.style")], "").0, run(&["serve", &other, "--style", "absent"], "").0), (1, 1));
-    // not in the cache of whoever runs the tests
-    let caches = ["LOCALAPPDATA", "XDG_CACHE_HOME", "HOME"].map(|variable| (variable, path("caches")));
-    let mut server = Command::new(env!("CARGO_BIN_EXE_landleft")).args(["serve", &other, "--port", "0", "--lang", "en", "--style", &style]).envs(caches).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut server = program().args(["serve", &other, "--port", "0", "--lang", "en", "--style", &style]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
     let mut line = String::new();
     BufReader::new(server.stdout.take().unwrap()).read_line(&mut line).unwrap();
     let address = line.trim().strip_prefix("Bréval is served at http://").unwrap_or_else(|| panic!("{line}")).to_string();
@@ -67,6 +72,9 @@ fn a_world_from_its_making_to_its_server() {
         String::from_utf8_lossy(&answer).into_owned()
     };
     let (answer, page, tile) = (get("/api/0.6/user/1"), get("/"), get("/tiles/mine/3/1/2.png"));
+    // someone gets an account meanwhile
+    let (code, _, error) = run(&["users", &other, "add", "alice", "--role", "viewer"], "correct horse\n");
+    assert!(code == 0 && error.contains("also open in another landleft"), "{error}");
     let mut said = String::new();
     BufReader::new(server.stderr.take().unwrap()).read_line(&mut said).unwrap();
     assert!(said.contains("mine.style: line 5: \"glow\" is not known"), "{said}");
@@ -75,4 +83,16 @@ fn a_world_from_its_making_to_its_server() {
     assert!(answer.starts_with("HTTP/1.1 200 OK") && answer.contains("display_name=\"mvan\""), "{answer}");
     assert!(page.starts_with("HTTP/1.1 200 OK") && page.contains("<title>Bréval</title>") && page.contains(">Mine</option>"), "{page}");
     assert!(tile.starts_with("HTTP/1.1 200 OK") && tile.contains("content-type: image/png"), "{tile}");
+
+    let (code, text, error) = run(&["users", &other, "disable", "mvan"], "");
+    assert!(code == 1 && text.is_empty() && error.contains("the last owner"), "{error}");
+    let (_, text, error) = run(&["users", &other], "");
+    assert!(text.lines().count() == 2 && text.contains("alice") && text.contains("Viewer") && error.is_empty(), "{text} {error}");
+    assert!(run(&["info", &world], "").1.contains("2 nodes, 1 ways, 0 relations"));
+    let tiles = path("town.pmtiles");
+    let (code, text, error) = run(&["export", &world, &tiles, "--zoom", "0-2"], "");
+    assert!(code == 0 && text.starts_with("3 tiles exported") && std::fs::read(&tiles).unwrap().starts_with(b"PMTiles"), "{text} {error}");
+    assert!(run(&["export", &world, &tiles, "--zoom", "0-2", "--estimate"], "").1.starts_with("3 tiles\nabout "));
+    let (code, text, _) = run(&["help"], "");
+    assert!(code == 0 && ["new", "import", "info", "serve", "export", "users", "password"].iter().all(|command| text.contains(&format!("landleft {command} <world.landleft>"))), "{text}");
 }

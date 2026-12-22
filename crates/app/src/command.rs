@@ -1,59 +1,66 @@
-//! landleft without its window: `landleft serve world.landleft`. Usage errors stay in English, as everywhere.
+//! landleft without its window: `landleft serve world.landleft`. One file per command, but for the shortest ones. Usage errors stay in
+//! English, as everywhere.
+
+mod export;
+mod info;
+mod serve;
+mod users;
+mod words;
 
 use i18n::tr;
-use map::{Fonts, Icons, Style, TileLimits, Tiles};
-use server::{Extras, Options, Reach, Server};
+use map::Style;
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::Arc;
 use store::{Base, ImportReport, NewWorld, Step, World};
+use words::Words;
 
-pub const USAGE: &str = "       landleft new <world.landleft> [--name N] [--land] [--owner NAME]
-       landleft import <world.landleft> <file.osm|.osm.gz|.osm.bz2|.osm.pbf>
-       landleft serve <world.landleft> [--port 8080] [--network] [--style <atlas|chart|night|file.style>]
-       landleft password <world.landleft> <user>";
+const NEW_USAGE: &str = "       landleft new <world.landleft> [--name N] [--land] [--owner NAME]
+       landleft import <world.landleft> <file.osm|.osm.gz|.osm.bz2|.osm.pbf>";
+
+pub fn usage() -> String {
+    [NEW_USAGE, info::USAGE, serve::USAGE, export::USAGE, users::USAGE, "       landleft help"].join("\n")
+}
 
 #[derive(PartialEq, Debug)]
 pub enum Command {
     New { world: PathBuf, name: Option<String>, base: Base, owner: Option<String> },
     Import { world: PathBuf, file: PathBuf },
-    Serve { world: PathBuf, port: u16, reach: Reach, style: Option<String> },
-    Password { world: PathBuf, user: String },
+    Info { world: PathBuf },
+    Serve(serve::Serve),
+    Export(export::Export),
+    /// None: tells who they are.
+    Users { world: PathBuf, change: Option<users::Change> },
+    Help,
 }
 
 /// The words after `landleft`; None if they are those of the window. Also gives the language asked for.
 pub fn parse(words: &[String]) -> Option<Result<(Command, Option<i18n::Language>), String>> {
     let (name, words) = words.split_first()?;
-    matches!(name.as_str(), "new" | "import" | "serve" | "password").then(|| parse_command(name, words))
+    let words = Words::new(name, words);
+    let parse: fn(Words) -> Result<Command, String> = match name.as_str() {
+        "help" | "--help" | "-h" => |_| Ok(Command::Help),
+        "new" => parse_new,
+        "import" => |words| words.exactly().map(|[world, file]| Command::Import { world: world.into(), file: file.into() }),
+        "info" => info::parse,
+        "serve" => serve::parse,
+        "export" => export::parse,
+        "users" => users::parse,
+        "password" => users::parse_password,
+        _ => return None,
+    };
+    let read = |mut words: Words| {
+        let language = words.value("--lang")?.map(|code| i18n::Language::from_code(&code).ok_or("--lang en|fr")).transpose()?;
+        Ok((parse(words)?, language))
+    };
+    Some(read(words))
 }
 
-fn parse_command(name: &str, words: &[String]) -> Result<(Command, Option<i18n::Language>), String> {
-    let mut places = Vec::new();
-    let (mut world_name, mut base, mut owner, mut port, mut reach, mut style, mut language) = (None, Base::Ocean, None, 8080, Reach::ThisComputer, None, None);
-    let mut words = words.iter();
-    while let Some(word) = words.next() {
-        let mut value = || words.next().cloned().ok_or(format!("{word}: value expected"));
-        match (name, word.as_str()) {
-            (_, "--lang") => language = Some(i18n::Language::from_code(&value()?).ok_or("--lang en|fr")?),
-            ("new", "--name") => world_name = Some(value()?),
-            ("new", "--owner") => owner = Some(value()?),
-            ("new", "--land") => base = Base::Land,
-            ("serve", "--port") => port = value()?.parse().map_err(|_| "--port: a number from 0 to 65535 expected")?,
-            ("serve", "--network") => reach = Reach::Network,
-            ("serve", "--style") => style = Some(value()?),
-            (_, option) if option.starts_with("--") => return Err(format!("{name}: unknown option {option}")),
-            _ => places.push(word.clone()),
-        }
-    }
-    let command = match (name, &places[..]) {
-        ("new", [world]) => Command::New { world: world.into(), name: world_name, base, owner },
-        ("import", [world, file]) => Command::Import { world: world.into(), file: file.into() },
-        ("serve", [world]) => Command::Serve { world: world.into(), port, reach, style },
-        ("password", [world, user]) => Command::Password { world: world.into(), user: user.clone() },
-        _ => return Err(format!("{name}: wrong number of arguments")),
-    };
-    Ok((command, language))
+fn parse_new(mut words: Words) -> Result<Command, String> {
+    let (name, owner) = (words.value("--name")?, words.value("--owner")?);
+    let base = if words.flag("--land") { Base::Land } else { Base::Ocean };
+    let [world] = words.exactly()?;
+    Ok(Command::New { world: world.into(), name, base, owner })
 }
 
 type Outcome = Result<(), Box<dyn std::error::Error>>;
@@ -62,8 +69,14 @@ pub fn run(command: Command) -> ExitCode {
     let outcome = match command {
         Command::New { world, name, base, owner } => create(&world, name, base, owner).map(|_| println!("{}", tr!("{path} was created", path = world.display()))),
         Command::Import { world, file } => import(&world, &file),
-        Command::Serve { world, port, reach, style } => serve(&world, port, reach, style.as_deref()),
-        Command::Password { world, user } => password(&world, &user),
+        Command::Info { world } => info::run(&world),
+        Command::Serve(serve) => serve::run(serve),
+        Command::Export(export) => export::run(export),
+        Command::Users { world, change } => users::run(world, change),
+        Command::Help => {
+            println!("{}\n{}", crate::USAGE, usage());
+            Ok(())
+        }
     };
     match outcome {
         Ok(()) => ExitCode::SUCCESS,
@@ -121,19 +134,32 @@ pub fn imported(report: &ImportReport) -> String {
     tr!("{nodes} nodes, {ways} ways and {relations} relations imported", nodes = count(imported.nodes), ways = count(imported.ways), relations = count(imported.relations))
 }
 
-fn import(path: &Path, file: &Path) -> Outcome {
-    // progress is for someone who watches, not for a log
-    let is_watched = std::io::stdout().is_terminal();
+/// Progress is for someone who watches, not for a log.
+fn is_watched() -> bool {
+    std::io::stdout().is_terminal()
+}
+
+/// Writes how much is done over what it wrote before.
+fn show_progress() -> impl FnMut(&str, f32) {
     let mut shown = None;
-    let report = fill(path, file, &mut |step, done| {
-        let now = (step, (done * 100.0) as u32);
-        if is_watched && shown.replace(now) != Some(now) {
-            print!("\r{} {:3} %    ", step_name(step), now.1);
+    move |step, done| {
+        let now = (step.to_string(), (done * 100.0) as u32);
+        if is_watched() && shown.as_ref() != Some(&now) {
+            print!("\r{} {:3} %    ", now.0, now.1);
             let _ = std::io::stdout().flush();
+            shown = Some(now);
         }
+    }
+}
+
+fn import(path: &Path, file: &Path) -> Outcome {
+    let _claim = path.exists().then(|| crate::claim::note_if_open(path));
+    let mut show = show_progress();
+    let report = fill(path, file, &mut |step, done| {
+        show(step_name(step), done);
         true
     });
-    if is_watched {
+    if is_watched() {
         println!();
     }
     let report = report?;
@@ -146,7 +172,7 @@ fn import(path: &Path, file: &Path) -> Outcome {
 }
 
 /// Where this user's programs keep what they can make again. None on a computer that does not say.
-fn cache_folder() -> Option<PathBuf> {
+pub fn cache_folder() -> Option<PathBuf> {
     let folder = |variable: &str| std::env::var_os(variable).filter(|value| !value.is_empty()).map(PathBuf::from);
     let home = |rest: &str| Some(folder("HOME")?.join(rest));
     let caches = match std::env::consts::OS {
@@ -173,44 +199,13 @@ fn read_style(file: &str) -> Result<Style, Box<dyn std::error::Error>> {
     if style.rules().is_empty() { Err(tr!("{path} is not a map style", path = file).into()) } else { Ok(style) }
 }
 
-fn serve(path: &Path, port: u16, reach: Reach, style: Option<&str>) -> Outcome {
-    // without one, the styles of the world, as they were last published
-    let style = style.map(read_style).transpose()?;
-    let world = Arc::new(World::open(path)?);
-    let limits = TileLimits { file: tile_file(), ..Default::default() };
-    let tiles = Arc::new(Tiles::with(world.clone(), style, Fonts::usual(), Icons::default(), limits)?);
-    let (name, open_owners) = {
-        let snapshot = world.read()?;
-        let owners: Vec<String> = snapshot.users()?.into_iter().filter(server::needs_no_password).map(|user| user.name).collect();
-        (snapshot.settings()?.name, owners)
-    };
-    let server = Server::start_with(world, Options { port, reach, ..Default::default() }, Extras { tiles: Some(tiles), ..Default::default() })?;
-    println!("{}", tr!("{world} is served at {address}", world = name, address = server.address()));
-    if reach == Reach::Network {
-        match server.network_address() {
-            Some(address) => println!("{}", tr!("For the other computers: {address}", address = address)),
-            None => println!("{}", tr!("This computer has no network: nobody else can reach it")),
-        }
-        for owner in open_owners {
-            println!("{}", tr!("{name} has no password and can only log in from this computer. To set one: landleft password", name = owner));
-        }
-    }
-    println!("{}", tr!("Press Ctrl+C to stop"));
-    server.run_until_interrupted()?;
-    println!("{}", tr!("Server stopped"));
-    Ok(())
-}
-
-fn password(path: &Path, user: &str) -> Outcome {
-    let world = World::open(path)?;
-    let Some(user) = world.read()?.user_named(user)? else { return Err(tr!("there is no user named {name}", name = user).into()) };
-    let password = read_secret(&tr!("New password for {name}: ", name = user.name))?;
+/// Asked twice to someone who types it; the first line of the standard input otherwise.
+fn new_password(user: &str) -> Result<String, Box<dyn std::error::Error>> {
+    let password = read_secret(&tr!("New password for {name}: ", name = user))?;
     if std::io::stdin().is_terminal() && read_secret(tr!("Once more: "))? != password {
         return Err(tr!("the two passwords are different").into());
     }
-    server::set_password(&world, user.id, &password)?;
-    println!("{}", tr!("Password set. Programs already logged in as {name} must log in again.", name = user.name));
-    Ok(())
+    Ok(password)
 }
 
 /// A line of the terminal, which does not show it, or of the standard input.
@@ -253,6 +248,8 @@ fn show_typing(shown: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use server::{Limits, Options, Reach};
+    use store::Role;
 
     fn read(line: &str) -> Option<Result<Command, String>> {
         let words: Vec<String> = line.split_whitespace().map(str::to_string).collect();
@@ -263,15 +260,64 @@ mod tests {
     fn commands_are_read() {
         assert_eq!(read("new w.landleft --name Bréval --land --owner mvan"), Some(Ok(Command::New { world: "w.landleft".into(), name: Some("Bréval".into()), base: Base::Land, owner: Some("mvan".into()) })));
         assert_eq!(read("import w.landleft a.osm.pbf"), Some(Ok(Command::Import { world: "w.landleft".into(), file: "a.osm.pbf".into() })));
-        assert_eq!(read("serve w.landleft"), Some(Ok(Command::Serve { world: "w.landleft".into(), port: 8080, reach: Reach::ThisComputer, style: None })));
-        assert_eq!(read("serve --network --port 81 --style my.style w.landleft"), Some(Ok(Command::Serve { world: "w.landleft".into(), port: 81, reach: Reach::Network, style: Some("my.style".into()) })));
-        assert_eq!(read("password w.landleft alice"), Some(Ok(Command::Password { world: "w.landleft".into(), user: "alice".into() })));
+        assert_eq!(read("info w.landleft"), Some(Ok(Command::Info { world: "w.landleft".into() })));
+        assert_eq!((read("help"), read("--help")), (Some(Ok(Command::Help)), Some(Ok(Command::Help))));
         for window in ["", "--welcome", "--lang fr", "world.landleft"] {
             assert_eq!(read(window), None, "{window}");
         }
         // an option of another command, a missing or superfluous word
-        for wrong in ["new", "new a b", "import a", "serve a --land", "serve a --port x", "serve a --style", "serve a --port", "serve a --port 70000", "password a", "password a b c", "new a --lang xx"] {
+        for wrong in ["new", "new a b", "import a", "serve a --land", "serve a --port x", "serve a --style", "serve a --port", "serve a --port 70000", "password a", "password a b c", "new a --lang xx", "info", "info a --port 1"] {
             assert!(matches!(read(wrong), Some(Err(_))), "{wrong}");
+        }
+    }
+
+    #[test]
+    fn a_server_is_described() {
+        let usual = serve::Serve { world: "w.landleft".into(), options: Options::default(), style: None, certificate: None, cores: None, tile_memory: None };
+        assert_eq!(read("serve w.landleft"), Some(Ok(Command::Serve(usual.clone()))));
+        let line = "serve --network --open-reading --port 81 --style my.style w.landleft --certificate c.pem --key k.pem --cores 2 --tile-memory 64 --max-area 1.5 --max-nodes 9";
+        let options = Options { port: 81, reach: Reach::Network, open_reading: true, limits: Limits { area: 1.5, nodes: 9 } };
+        let expected = serve::Serve { options, style: Some("my.style".into()), certificate: Some(("c.pem".into(), "k.pem".into())), cores: Some(2), tile_memory: Some(64), ..usual };
+        assert_eq!(read(line), Some(Ok(Command::Serve(expected))));
+        for wrong in ["--open-reading", "--certificate c.pem", "--key k.pem", "--cores 0", "--max-area -1", "--max-nodes 0", "--tile-memory much"] {
+            assert!(matches!(read(&format!("serve w.landleft {wrong}")), Some(Err(_))), "{wrong}");
+        }
+    }
+
+    #[test]
+    fn an_export_is_known_by_the_name_of_its_file() {
+        let export = |line: &str| match read(&format!("export w.landleft {line}")) {
+            Some(Ok(Command::Export(export))) => Ok(export),
+            Some(Err(e)) => Err(e),
+            other => panic!("{other:?}"),
+        };
+        let ending = |line: &str| export(line).map(|export| export.choices.format().extension);
+        assert_eq!([ending("a.b/tiles/"), ending("Town.MBTiles"), ending("v1.2.pmtiles")], [Ok(None), Ok(Some("mbtiles")), Ok(Some("pmtiles"))]);
+        let all = export("t.pmtiles --what tiles --zoom 3-12 --fine --area -1.5,43,4,44.25 --style night --estimate").unwrap();
+        assert_eq!((all.choices.first_zoom, all.choices.last_zoom, all.choices.scale), (3, 12, 2));
+        assert_eq!((all.area, all.style.as_deref(), all.is_estimate), (Some([-1.5, 43.0, 4.0, 44.25]), Some("night"), true));
+        assert_eq!(export("t.pmtiles --zoom 7").unwrap().choices.first_zoom, 7);
+        for wrong in ["", "t.zip", "t.pmtiles --what nothing", "t.pmtiles --zoom 5-3", "t.pmtiles --zoom 0-21", "t.pmtiles --area 1,2,3", "t.pmtiles --area 4,43,3,44", "t.pmtiles --area 1,-91,3,44"] {
+            assert!(export(wrong).is_err(), "{wrong}");
+        }
+    }
+
+    #[test]
+    fn accounts_are_named() {
+        use users::Change;
+        let users = |line: &str| match read(&format!("users w.landleft {line}")) {
+            Some(Ok(Command::Users { change, .. })) => Ok(change),
+            Some(Err(e)) => Err(e),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(users(""), Ok(None));
+        assert_eq!(users("add alice"), Ok(Some(Change::Add("alice".into(), Role::Editor))));
+        assert_eq!(users("add alice --role viewer"), Ok(Some(Change::Add("alice".into(), Role::Viewer))));
+        assert_eq!(users("role alice owner"), Ok(Some(Change::Role("alice".into(), Role::Owner))));
+        assert_eq!((users("disable alice"), users("enable alice")), (Ok(Some(Change::Disable("alice".into(), true))), Ok(Some(Change::Disable("alice".into(), false)))));
+        assert_eq!(read("password w.landleft alice"), Some(Ok(Command::Users { world: "w.landleft".into(), change: Some(Change::Password("alice".into())) })));
+        for wrong in ["add", "remove alice", "role alice", "role alice king", "add alice --role king", "disable alice --role owner"] {
+            assert!(users(wrong).is_err(), "{wrong}");
         }
     }
 }

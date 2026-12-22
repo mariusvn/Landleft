@@ -114,7 +114,11 @@ fn run(task: &Task, path: &std::path::Path, shared: &Shared, ctx: &egui::Context
             message = Some(command::imported(&report.map_err(explain)?));
         }
     }
-    Ok(Done { world: OpenWorld::open(path, ctx)?, message })
+    let world = OpenWorld::open(path, ctx)?;
+    if world.claim.is_open_elsewhere {
+        message.get_or_insert_with(|| tr!("{path} is also open in another landleft: each sees what the other changes", path = path.display()));
+    }
+    Ok(Done { world, message })
 }
 
 #[cfg(test)]

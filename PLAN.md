@@ -58,11 +58,11 @@ cream shape becomes the land, on the left. Check it at 16 px, like `rosm-16.svg`
 The same program, without a window:
 
 ```
-landleft serve  world.landleft --listen 0.0.0.0:8080
+landleft serve  world.landleft --network --certificate chain.pem --key key.pem
 landleft import world.landleft country.osm.pbf
-landleft export world.landleft --pbf out.osm.pbf
-landleft export world.landleft --tiles out/ --format png --zoom 0-14
-landleft user   world.landleft add alice
+landleft export world.landleft tiles.pmtiles --zoom 0-14
+landleft users  world.landleft add alice --role editor
+landleft help
 ```
 
 ---

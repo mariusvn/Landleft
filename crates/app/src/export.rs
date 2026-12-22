@@ -24,7 +24,6 @@ use ui::theme;
 /// An answer to "What".
 pub struct Kind {
     /// On the command line.
-    #[allow(dead_code)] // until G3
     pub word: &'static str,
     pub label: fn() -> &'static str,
     /// The answers to "For what".

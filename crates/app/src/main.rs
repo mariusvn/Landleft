@@ -3,6 +3,7 @@
 
 mod action;
 mod app;
+mod claim;
 mod command;
 mod compare;
 mod dictionary;
@@ -107,7 +108,7 @@ fn main() -> std::process::ExitCode {
     osm::set_program(osm::Program { name: "landleft", version: VERSION, description: "Your own OpenStreetMap server" });
     i18n::add_french(french::CATALOGS);
     let refuse = |e: String| -> ! {
-        eprintln!("landleft: {e}\n{USAGE}\n{}", command::USAGE);
+        eprintln!("landleft: {e}\n{USAGE}\n{}", command::usage());
         std::process::exit(2);
     };
     let words: Vec<String> = std::env::args().skip(1).collect();
