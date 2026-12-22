@@ -4,7 +4,7 @@ landleft
 landleft's own code is under the MIT licence (LICENSE). The files below show data that keeps its own licence.
 
 ODbL 1.0, © OpenStreetMap contributors (https://www.openstreetmap.org/copyright):
-  - docs/mockups/*.png, trials/*.png, crates/map/examples/pictures/*.png, assets/welcome.png    pictures drawn from OpenStreetMap extracts of southern France
+  - docs/*.png, docs/mockups/*.png, trials/*.png, crates/map/examples/pictures/*.png, assets/welcome.png    pictures drawn from OpenStreetMap extracts of southern France
 
 CC0, from openstreetmap-carto (https://github.com/openstreetmap-carto/openstreetmap-carto):
   - crates/map/assets/icons/       map symbols, some of them renamed after their tag; those of shape/ are landleft's own
