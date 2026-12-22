@@ -1,4 +1,4 @@
-//! The Problems panel: open coastlines, broken areas, style errors.
+//! The Problems panel: open coastlines, broken areas, tags nobody knows, style errors.
 
 use crate::action::Action;
 use crate::app::App;
@@ -60,16 +60,18 @@ const MOST_NAMED: usize = 50;
 enum Group {
     Coastline,
     Area,
+    Tags,
     Style,
 }
 
 impl Group {
-    const ALL: [Group; 3] = [Group::Coastline, Group::Area, Group::Style];
+    const ALL: [Group; 4] = [Group::Coastline, Group::Area, Group::Tags, Group::Style];
 
     fn label(self) -> &'static str {
         match self {
             Group::Coastline => tr!("Open coastline"),
             Group::Area => tr!("Broken area"),
+            Group::Tags => tr!("Tags not in the dictionary"),
             Group::Style => tr!("Style error"),
         }
     }
@@ -78,6 +80,7 @@ impl Group {
 #[derive(Clone, PartialEq, Debug)]
 struct Problem {
     text: String,
+    note: String,
     /// What to join.
     ends: Option<[Spot; 2]>,
     /// What an editor is to select.
@@ -91,6 +94,8 @@ struct Found {
     coastlines: Vec<Problem>,
     /// In relations, by number.
     areas: Vec<(i64, Problem)>,
+    /// `key=value`.
+    tags: Vec<Problem>,
 }
 
 struct Selected {
@@ -103,6 +108,8 @@ pub struct State {
     found: Found,
     /// The last upload that was looked at, or is being; None: all is to be checked.
     has_checked: Option<Revision>,
+    /// The dictionary changed, which no upload tells.
+    has_new_dictionary: bool,
     reading: Reading<store::Result<Found>>,
     /// Tells the thread to stop once nobody waits for it.
     is_cancelled: Arc<AtomicBool>,
@@ -165,7 +172,7 @@ fn check(world: &World, mut found: Found, is_whole: bool, is_cancelled: &AtomicB
                 Some([a, b]) if a != b => tr!("{name}, open over {distance}", name = name_of(&relation), distance = distance_text(distance(a, b))),
                 _ => name_of(&relation),
             };
-            found.areas.push((id, Problem { text, ends, object: Some((Kind::Relation, id)) }));
+            found.areas.push((id, Problem { text, note: String::new(), ends, object: Some((Kind::Relation, id)) }));
         }
     }
     found.areas.sort_by_key(|area| area.0);
@@ -176,8 +183,14 @@ fn check(world: &World, mut found: Found, is_whole: bool, is_cancelled: &AtomicB
         if found.coastlines.len() < MOST_NAMED && let Some([spot, _]) = ends && let Some(place) = place_near(&db, spot)? {
             text = format!("{text}, {place}");
         }
-        found.coastlines.push(Problem { text, ends, object: Some((Kind::Node, coast.ends[0])) });
+        found.coastlines.push(Problem { text, note: String::new(), ends, object: Some((Kind::Node, coast.ends[0])) });
     }
+    let tag = |((key, value), uses): ((String, String), u64)| {
+        let count = i18n::group_digits(uses as i64);
+        let note = if i18n::is_plural(uses as usize) { tr!("{count} uses", count = count) } else { tr!("{count} use", count = count) };
+        Problem { text: format!("{key}={value}"), note, ends: None, object: None }
+    };
+    found.tags = db.unknown_tags()?.into_iter().map(tag).collect();
     found.revision = db.revision;
     Ok(found)
 }
@@ -216,7 +229,7 @@ fn frame(app: &mut App, ctx: &Context) {
     match state.reading.finished() {
         Some(Ok(found)) => {
             // what was joined is not shown any more
-            let is_there = |selected: &mut Selected| selected.group == Group::Style || found.coastlines.iter().chain(found.areas.iter().map(|area| &area.1)).any(|problem| *problem == selected.problem);
+            let is_there = |selected: &mut Selected| selected.group == Group::Style || found.coastlines.iter().chain(&found.tags).chain(found.areas.iter().map(|area| &area.1)).any(|problem| *problem == selected.problem);
             state.selected.take_if(|selected| !is_there(selected));
             state.found = found;
         }
@@ -225,9 +238,10 @@ fn frame(app: &mut App, ctx: &Context) {
     }
     let Some(world) = &app.world else { return };
     let last = world.content.uploads.last().map_or(0, |upload| upload.0);
-    if state.has_checked != Some(last) && !state.reading.is_running() {
+    if (state.has_checked != Some(last) || state.has_new_dictionary) && !state.reading.is_running() {
         let is_whole = state.has_checked.is_none();
         state.has_checked = Some(last);
+        state.has_new_dictionary = false;
         let (file, found, is_cancelled) = (world.world.clone(), state.found.clone(), state.is_cancelled.clone());
         state.reading = Reading::start(ctx, move || {
             let start = std::time::Instant::now();
@@ -246,7 +260,8 @@ impl App {
         match group {
             Group::Coastline => found.coastlines.clone(),
             Group::Area => found.areas.iter().map(|area| area.1.clone()).collect(),
-            Group::Style => self.style_errors().iter().map(|error| Problem { text: error.to_string(), ends: None, object: None }).collect(),
+            Group::Tags => found.tags.clone(),
+            Group::Style => self.style_errors().iter().map(|error| Problem { text: error.to_string(), note: String::new(), ends: None, object: None }).collect(),
         }
     }
 
@@ -256,9 +271,15 @@ impl App {
         let count = |group: Group| match group {
             Group::Coastline => found.coastlines.len(),
             Group::Area => found.areas.len(),
+            Group::Tags => found.tags.len(),
             Group::Style => self.style_errors().len(),
         };
         Group::ALL.into_iter().filter(|group| !ignored.contains(group)).map(count).sum()
+    }
+
+    /// To be called when the dictionary was read or written again.
+    pub fn check_tags_again(&mut self) {
+        self.tools.problems.has_new_dictionary = true;
     }
 
     fn show_problem(&mut self, problem: &Problem) {
@@ -293,7 +314,9 @@ fn panel(app: &mut App, ui: &mut Ui) {
                 let fill = if is_selected { theme::SEL_BG } else if response.hovered() { theme::HOVER } else { egui::Color32::TRANSPARENT };
                 ui.painter().rect_filled(rect, 0.0, fill);
                 let colour = if is_selected { theme::SEL_TEXT } else { theme::STATUS_TEXT };
-                fit_text(ui, pos2(rect.left() + 26.0, rect.center().y), &problem.text, body_font(), colour, rect.width() - 34.0);
+                let note = ui.painter().text(pos2(rect.right() - 8.0, rect.center().y), egui::Align2::RIGHT_CENTER, &problem.note, body_font(), colour);
+                let font = if group == Group::Tags { egui::FontId::monospace(11.5) } else { body_font() };
+                fit_text(ui, pos2(rect.left() + 26.0, rect.center().y), &problem.text, font, colour, note.left() - rect.left() - 34.0);
                 response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, is_selected, &problem.text));
                 if response.on_hover_text(&problem.text).clicked() {
                     clicked = Some(Selected { group, problem: problem.clone() });
@@ -311,6 +334,9 @@ fn panel(app: &mut App, ui: &mut Ui) {
         app.tools.problems.ignored.remove(&group);
     }
     if let Some(selected) = clicked {
+        if selected.group == Group::Tags {
+            app.pending.push(Action::TagDictionary);
+        }
         app.show_problem(&selected.problem);
         app.tools.problems.selected = Some(selected);
     }
@@ -319,7 +345,12 @@ fn panel(app: &mut App, ui: &mut Ui) {
 fn footer(app: &mut App, ui: &mut Ui) {
     let selected = app.tools.problems.selected.as_ref().map(|selected| (selected.group, selected.problem.clone()));
     let has_place = selected.as_ref().is_some_and(|selected| selected.1.ends.is_some());
-    if dialog::button(ui, tr!("Go There"), ButtonKind::Plain, has_place).clicked() && let Some((_, problem)) = &selected {
+    let is_tag = selected.as_ref().is_some_and(|selected| selected.0 == Group::Tags);
+    if dialog::button(ui, tr!("Go There"), ButtonKind::Plain, has_place || is_tag).clicked() && let Some((_, problem)) = &selected {
+        if is_tag {
+            // it is in several places: they are listed
+            app.search_for(problem.text.clone());
+        }
         app.show_problem(problem);
     }
     if dialog::button(ui, tr!("Edit in rosm"), ButtonKind::Plain, has_place).clicked() && let Some((_, problem)) = &selected {
@@ -381,14 +412,16 @@ mod tests {
             change(Create, -1, 0, "type=multipolygon natural=wood name=Bois", areas(&[-1])),
             change(Create, -2, 0, "type=multipolygon natural=wood", areas(&[-1])),
         ]);
+        send(&[change(Create, -5, 0, "highway=canal_steet", node(1, 1)), change(Create, -6, 0, "highway=footway", node(2, 2))]);
         let cancelled = AtomicBool::new(false);
         let texts = |found: &Found| (found.coastlines.iter().map(|coast| coast.text.clone()).collect::<Vec<_>>(), found.areas.iter().map(|area| area.1.text.clone()).collect::<Vec<_>>());
         let first = check(&world, Found::default(), true, &cancelled).unwrap();
         assert_eq!(texts(&first), (vec!["Loose ends 157.3 m apart, Bourg".to_string()], vec!["Bois, open over 157.4 m".into(), "natural=wood, open over 157.4 m".into()]));
+        assert_eq!(first.tags.iter().map(|tag| (tag.text.as_str(), tag.note.as_str())).collect::<Vec<_>>(), [("highway=canal_steet", "1 use")]);
         // the first wood gets its last side, then the coast
         send(&[change(Create, -1, 0, "", Data::Way(vec![3, 1])), change(Modify, 1, 1, "type=multipolygon natural=wood name=Bois", areas(&[1, -1]))]);
         let second = check(&world, first, false, &cancelled).unwrap();
-        assert_eq!((second.revision, texts(&second).1), (2, vec!["natural=wood, open over 157.4 m".to_string()]));
+        assert_eq!((second.revision, texts(&second).1), (3, vec!["natural=wood, open over 157.4 m".to_string()]));
         send(&[change(Modify, 2, 1, "natural=coastline", Data::Way(vec![1, 2, 3, 1])), change(Modify, 1, 1, "", Data::Way(vec![1, 2, 3, 1]))]);
         let third = check(&world, second, false, &cancelled).unwrap();
         // the way is closed now: its other side is one too many for the first wood

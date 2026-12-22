@@ -249,6 +249,7 @@ impl App {
                         state.entries = entries;
                         (state.undo, state.redo, state.last_step) = Default::default();
                     }
+                    self.check_tags_again();
                     if let Some(message) = message {
                         self.status = Some((message, false));
                     }

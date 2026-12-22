@@ -81,6 +81,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("{count} rule", "{count} règle"),
     ("edited", "modifiée"),
     // problems
+    ("Tags not in the dictionary", "Tags absents du dictionnaire"),
     ("Open coastline", "Côte ouverte"),
     ("Broken area", "Zone cassée"),
     ("Style error", "Erreur de style"),

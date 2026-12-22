@@ -68,8 +68,9 @@ fn run(app: &mut App, ctx: &Context, action: Action) {
     let place = app.world.as_ref().and_then(|world| world.view).map(|view| (view.center, view.zoom));
     match action {
         Action::Search => {
-            let start = (place, app.tools.object_panel.selected);
-            app.tools.search.open.get_or_insert_with(|| Open { text: String::new(), start, reading: Reading::default(), is_cancelled: Arc::default(), found_for: None, hits: vec![], selected: None });
+            if app.tools.search.open.is_none() {
+                app.search_for(String::new());
+            }
         }
         Action::GoToCoordinates => app.tools.search.coordinates = Some(String::new()),
         _ => {
@@ -84,6 +85,13 @@ fn run(app: &mut App, ctx: &Context, action: Action) {
 }
 
 impl App {
+    /// Opens Search with a line already typed.
+    pub fn search_for(&mut self, text: String) {
+        let place = self.world.as_ref().and_then(|world| world.view).map(|view| (view.center, view.zoom));
+        let start = (place, self.tools.object_panel.selected);
+        self.tools.search.open = Some(Open { text, start, reading: Reading::default(), is_cancelled: Arc::default(), found_for: None, hits: vec![], selected: None });
+    }
+
     /// Puts a spot in the middle of the map; None: at the present zoom.
     fn look_at(&mut self, spot: Spot, zoom: Option<f64>) {
         if let Some(view) = self.world.as_mut().and_then(|world| world.view.as_mut()) {

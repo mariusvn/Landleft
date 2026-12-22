@@ -137,9 +137,9 @@ fn frame(app: &mut App, ctx: &Context) {
     }
     match state.reading.finished() {
         Some(Ok(upload)) if !state.is_paused => {
-            let corners = upload.corners;
-            state.shown = Some((upload, Instant::now()));
-            if let Some(corners) = corners {
+            // a new dictionary is an upload that changes no object
+            if let Some(corners) = upload.corners {
+                state.shown = Some((upload, Instant::now()));
                 app.go_to(corners);
                 app.tools.follow.left_at = app.view_place();
             }
