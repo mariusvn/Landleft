@@ -147,7 +147,6 @@ impl App {
     }
 
     /// What is wrong in the text file being edited; the last good style is still shown.
-    #[allow(dead_code)] // until the Problems panel
     pub fn style_errors(&self) -> &[StyleError] {
         self.tools.styling.file.as_ref().map_or(&[], |file| &file.errors)
     }

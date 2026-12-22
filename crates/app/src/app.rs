@@ -405,6 +405,9 @@ impl App {
                 }
                 for &action in group {
                     self.tool_button(ui, action, action == FollowEdits && self.tools.follow.is_on);
+                    if action == CheckProblems && self.world.is_some() && self.problem_count() > 0 {
+                        ui.label(i18n::group_digits(self.problem_count() as i64));
+                    }
                 }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

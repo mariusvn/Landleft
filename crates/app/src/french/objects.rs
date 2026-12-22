@@ -80,4 +80,15 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("{count} rules", "{count} règles"),
     ("{count} rule", "{count} règle"),
     ("edited", "modifiée"),
+    // problems
+    ("Open coastline", "Côte ouverte"),
+    ("Broken area", "Zone cassée"),
+    ("Style error", "Erreur de style"),
+    ("{name}, open over {distance}", "{name}, ouverte sur {distance}"),
+    ("Loose ends {distance} apart", "Extrémités à {distance} l'une de l'autre"),
+    ("{group}: ignored", "{group} : ignoré"),
+    ("Show this group again", "Montrer de nouveau ce groupe"),
+    ("Checking…", "Vérification…"),
+    ("No problem", "Aucun problème"),
+    ("Ignore Group", "Ignorer le groupe"),
 ];
