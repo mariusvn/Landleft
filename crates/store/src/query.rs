@@ -33,6 +33,8 @@ pub struct Changeset {
     pub user_name: String,
     pub opened: Millis,
     pub closed: Option<Millis>,
+    /// Its last upload, or its opening.
+    pub last_change: Millis,
     pub tags: Tags,
     pub created: u32,
     pub modified: u32,
@@ -47,6 +49,9 @@ pub struct ChangesetFilter {
     pub ids: Vec<i64>,
     pub user: Option<i64>,
     pub open: Option<bool>,
+    /// Still open at this moment, or since.
+    pub closed_after: Option<Millis>,
+    pub opened_before: Option<Millis>,
     /// Touching this area.
     pub area: Option<Area>,
     /// With a number below this one: the next page.
@@ -127,10 +132,12 @@ fn changeset(row: &Row) -> Result<Changeset> {
         modified: row.get(7)?,
         deleted: row.get(8)?,
         area,
+        last_change: row.get(13)?,
     })
 }
 
-const CHANGESETS: &str = "SELECT c.id, c.user, u.name, c.opened, c.closed, c.tags, c.created, c.modified, c.deleted, c.min_lat, c.min_lon, c.max_lat, c.max_lon
+const CHANGESETS: &str = "SELECT c.id, c.user, u.name, c.opened, c.closed, c.tags, c.created, c.modified, c.deleted, c.min_lat, c.min_lon, c.max_lat, c.max_lon,
+    max(c.opened, coalesce((SELECT max(at) FROM revision WHERE changeset = c.id), 0))
     FROM changeset c JOIN user u ON u.id = c.user";
 
 impl Db {
@@ -296,10 +303,16 @@ impl Db {
         }
         conditions.extend(filter.user.map(|user| format!("c.user={user}")));
         conditions.extend(filter.open.map(|open| format!("c.closed IS {}NULL", if open { "" } else { "NOT " })));
+        conditions.extend(filter.closed_after.map(|at| format!("(c.closed IS NULL OR c.closed>={at})")));
+        conditions.extend(filter.opened_before.map(|at| format!("c.opened<={at}")));
         conditions.extend(filter.before.map(|before| format!("c.id<{before}")));
         conditions.extend(filter.area.map(|area| format!("c.max_lat>={} AND c.min_lat<={} AND c.max_lon>={} AND c.min_lon<={}", area.min_lat, area.max_lat, area.min_lon, area.max_lon)));
         // only numbers were put in the text
         self.rows(&format!("{CHANGESETS} WHERE {} ORDER BY c.id DESC LIMIT {limit}", conditions.join(" AND ")), [], changeset)
+    }
+
+    pub fn changeset_count(&self, user: i64) -> Result<u64> {
+        Ok(self.first("SELECT count(*) FROM changeset WHERE user=?", [user], |row| Ok(row.get::<_, i64>(0)?))?.unwrap_or(0) as u64)
     }
 
     /// The versions a changeset made, in the order of its uploads. Empty for an import: it made the whole world.

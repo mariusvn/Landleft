@@ -83,6 +83,11 @@ impl Db {
         self.first(&format!("{USERS} FROM user u WHERE u.name=?"), [name], user)
     }
 
+    /// The tokens of a user, oldest first: their hash, purpose and when they were made.
+    pub fn tokens_of(&self, user: i64) -> Result<Vec<(Vec<u8>, String, Millis)>> {
+        self.rows("SELECT hash, purpose, created FROM token WHERE user=? ORDER BY created", [user], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+    }
+
     pub fn token(&self, hash: &[u8]) -> Result<Option<Token>> {
         self.first(&format!("{USERS}, t.purpose FROM token t JOIN user u ON u.id = t.user WHERE t.hash=?"), [hash], |row| Ok(Token { user: user(row)?, purpose: row.get(7)? }))
     }

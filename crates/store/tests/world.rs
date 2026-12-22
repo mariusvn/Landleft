@@ -153,6 +153,11 @@ fn a_changeset_knows_what_it_touched() {
     assert_eq!(list(ChangesetFilter { before: Some(moved), ..Default::default() }), [created]);
     assert_eq!(list(ChangesetFilter { area: area(850, 850, 950, 950), open: Some(true), ..Default::default() }), [one_member, members, created]);
     assert_eq!(list(ChangesetFilter { ids: vec![moved, 99], user: Some(1), ..Default::default() }), [moved]);
+    let (first, last) = (get(created), get(one_member));
+    assert!(first.last_change >= first.opened && last.last_change <= now());
+    assert_eq!(list(ChangesetFilter { opened_before: Some(first.opened - 1), ..Default::default() }), []);
+    assert_eq!(list(ChangesetFilter { closed_after: Some(now() + 1), ..Default::default() }).len(), 4, "all still open");
+    assert_eq!((snapshot.changeset_count(1).unwrap(), snapshot.changeset_count(2).unwrap()), (4, 0));
     assert!(list(ChangesetFilter { user: Some(2), ..Default::default() }).is_empty() && list(ChangesetFilter { open: Some(false), ..Default::default() }).is_empty());
 }
 
@@ -237,6 +242,8 @@ fn users_and_tokens() {
     edit.visited(alice).unwrap();
     edit.commit().unwrap();
     let token = test.world.read().unwrap().token(b"secret").unwrap().unwrap();
+    let tokens = test.world.read().unwrap().tokens_of(alice).unwrap();
+    assert_eq!((tokens.len(), tokens[0].0.as_slice(), tokens[0].1.as_str()), (1, b"secret".as_slice(), "oauth:rosm"));
     assert_eq!((token.user.id, token.purpose.as_str(), token.user.role.may_upload(), token.user.last_visit.is_some()), (alice, "oauth:rosm", true, true));
     let mut edit = test.world.write().unwrap();
     edit.set_disabled(alice, true).unwrap();
