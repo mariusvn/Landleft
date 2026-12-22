@@ -1,0 +1,49 @@
+use i18n::tr;
+use std::path::PathBuf;
+
+pub type Result<T, E = Error> = std::result::Result<T, E>;
+
+#[derive(Debug)]
+pub enum Error {
+    /// The file is not a landleft world.
+    NotAWorld(PathBuf),
+    /// Made by a later version of landleft.
+    TooNew(PathBuf),
+    AlreadyExists(PathBuf),
+    /// More nodes than the reader accepted.
+    TooManyNodes(usize),
+    UserExists(String),
+    /// Something that must hold in a world file does not.
+    Damaged(String),
+    Io(std::io::Error),
+    Sqlite(rusqlite::Error),
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Error::NotAWorld(path) => f.write_str(&tr!("{path} is not a landleft world", path = path.display())),
+            Error::TooNew(path) => f.write_str(&tr!("{path} was made by a later version of landleft", path = path.display())),
+            Error::AlreadyExists(path) => f.write_str(&tr!("{path} already exists", path = path.display())),
+            Error::TooManyNodes(limit) => f.write_str(&tr!("more than {limit} nodes in this area", limit = limit)),
+            Error::UserExists(name) => f.write_str(&tr!("there is already a user named {name}", name = name)),
+            Error::Damaged(what) => f.write_str(&tr!("the world file is damaged: {what}", what = what)),
+            Error::Io(e) => e.fmt(f),
+            Error::Sqlite(e) => e.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+impl From<rusqlite::Error> for Error {
+    fn from(e: rusqlite::Error) -> Error {
+        Error::Sqlite(e)
+    }
+}
+
+impl From<std::io::Error> for Error {
+    fn from(e: std::io::Error) -> Error {
+        Error::Io(e)
+    }
+}

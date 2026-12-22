@@ -47,6 +47,10 @@ world.
 | Publish, take back an older style | style revisions and the dictionary **inside the world file** |
 | Inspect, highlighted roads, "Drawn by: Buildings" | each shape keeps its **object's number**; the rule is found again by the same function as when drawing |
 
+**How S1 settles it** (`crates/store`): each upload is a numbered **revision**, and everything that lasts is dated with these numbers,
+never with the clock. Object versions, tag counts, changeset counts and areas are in the file from the first version. The tables
+of shapes, styles and dictionary are added by their own blocks (D1, Y1, Y6), before any release: adding a table converts nothing.
+
 Two decisions the mock-ups bring up:
 
 - **Font.** Atlas is drawn with Segoe UI, which belongs to Windows and cannot be shipped. The map would differ on macOS and

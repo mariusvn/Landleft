@@ -1,0 +1,169 @@
+use crate::edit::Edit;
+use crate::people::Role;
+use crate::query::Db;
+use crate::types::{now, Revision};
+use crate::{schema, Error, Result};
+use rusqlite::{Connection, OpenFlags};
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+/// Read connections kept ready between two requests.
+const IDLE_READERS: usize = 8;
+
+/// What covers the world before anything is drawn.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Base {
+    Ocean,
+    Land,
+}
+
+impl Base {
+    pub(crate) fn code(self) -> &'static str {
+        match self {
+            Base::Ocean => "ocean",
+            Base::Land => "land",
+        }
+    }
+}
+
+pub struct NewWorld<'a> {
+    pub name: &'a str,
+    pub base: Base,
+    /// Name of its first user, who owns it. No password until one is set.
+    pub owner: &'a str,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Settings {
+    pub name: String,
+    pub base: Base,
+}
+
+/// An open world file. Shared between threads: any number of `Snapshot`s at once, one `Edit` at a time.
+pub struct World {
+    path: PathBuf,
+    writer: Mutex<Db>,
+    readers: Mutex<Vec<Db>>,
+}
+
+/// A poisoned lock only means that a thread panicked: its transaction is rolled back before the next one starts.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn connect(path: &Path, flags: OpenFlags, cache_kib: u32) -> Result<Db> {
+    let connection = Connection::open_with_flags(path, flags | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+    // another program (an import from the command line) may be writing
+    connection.busy_timeout(Duration::from_secs(10))?;
+    connection.set_prepared_statement_cache_capacity(64);
+    // FULL: an upload the editor was told about survives a power cut
+    connection.execute_batch(&format!("PRAGMA synchronous=FULL; PRAGMA cache_size=-{cache_kib};"))?;
+    Ok(Db(connection))
+}
+
+impl World {
+    /// Makes a new file; never touches one that exists.
+    pub fn create(path: &Path, new: &NewWorld) -> Result<World> {
+        std::fs::OpenOptions::new().write(true).create_new(true).open(path).map_err(|e| match e.kind() {
+            std::io::ErrorKind::AlreadyExists => Error::AlreadyExists(path.into()),
+            _ => Error::Io(e),
+        })?;
+        let made = World::fill(path, new);
+        if made.is_err() {
+            let _ = std::fs::remove_file(path);
+        }
+        made?;
+        World::open(path)
+    }
+
+    fn fill(path: &Path, new: &NewWorld) -> Result<()> {
+        let db = Connection::open(path)?;
+        db.execute_batch(&format!(
+            "PRAGMA page_size=8192; PRAGMA journal_mode=WAL; BEGIN; PRAGMA application_id={}; PRAGMA user_version={}; {} {}",
+            schema::APPLICATION_ID,
+            schema::VERSION,
+            schema::TABLES,
+            schema::NODE_SQUARE_INDEX
+        ))?;
+        let mut setting = db.prepare("INSERT INTO setting VALUES(?, ?)")?;
+        setting.execute(("name", new.name))?;
+        setting.execute(("base", new.base.code()))?;
+        for total in ["nodes", "ways", "relations"] {
+            setting.execute((total, 0))?;
+        }
+        drop(setting);
+        db.execute("INSERT INTO user(name, role, created) VALUES(?, ?, ?)", (new.owner, Role::Owner.code(), now()))?;
+        db.execute_batch("COMMIT")?;
+        Ok(())
+    }
+
+    pub fn open(path: &Path) -> Result<World> {
+        let db = connect(path, OpenFlags::SQLITE_OPEN_READ_WRITE, 65536).map_err(|e| if path.exists() { not_a_world(e, path) } else { e })?;
+        let header = |name: &str| db.0.pragma_query_value(None, name, |row| row.get::<_, i32>(0)).map_err(|e| not_a_world(e.into(), path));
+        if header("application_id")? != schema::APPLICATION_ID {
+            return Err(Error::NotAWorld(path.into()));
+        }
+        // the first version of the file: nothing older to convert yet
+        if header("user_version")? > schema::VERSION {
+            return Err(Error::TooNew(path.into()));
+        }
+        Ok(World { path: path.into(), writer: Mutex::new(db), readers: Mutex::new(Vec::new()) })
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// The world as it is now, whatever is uploaded while it is being read. Keep it for one answer, not for hours: the
+    /// file cannot shrink its journal while one is held.
+    pub fn read(&self) -> Result<Snapshot<'_>> {
+        let idle = lock(&self.readers).pop();
+        let db = match idle {
+            Some(db) => db,
+            None => connect(&self.path, OpenFlags::SQLITE_OPEN_READ_ONLY, 16384)?,
+        };
+        db.0.execute_batch("BEGIN")?;
+        // SQLite takes the picture at the first read, not at BEGIN
+        let revision = db.current_revision()?;
+        Ok(Snapshot { world: self, db: Some(db), revision })
+    }
+
+    /// Starts the only transaction that writes; waits for the one in progress.
+    pub fn write(&self) -> Result<Edit<'_>> {
+        Edit::begin(lock(&self.writer))
+    }
+}
+
+fn not_a_world(e: Error, path: &Path) -> Error {
+    match e {
+        Error::Sqlite(rusqlite::Error::SqliteFailure(failure, _)) if failure.code == rusqlite::ErrorCode::NotADatabase => Error::NotAWorld(path.into()),
+        e => e,
+    }
+}
+
+/// See `World::read`. Its queries are those of `Db`.
+pub struct Snapshot<'w> {
+    world: &'w World,
+    /// Always there until it is dropped.
+    db: Option<Db>,
+    /// The last upload it holds.
+    pub revision: Revision,
+}
+
+impl std::ops::Deref for Snapshot<'_> {
+    type Target = Db;
+    fn deref(&self) -> &Db {
+        self.db.as_ref().expect("held until dropped")
+    }
+}
+
+impl Drop for Snapshot<'_> {
+    fn drop(&mut self) {
+        let Some(db) = self.db.take() else { return };
+        let mut readers = lock(&self.world.readers);
+        if db.0.execute_batch("ROLLBACK").is_ok() && readers.len() < IDLE_READERS {
+            readers.push(db);
+        }
+    }
+}
