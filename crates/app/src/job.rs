@@ -1,7 +1,6 @@
 //! What takes too long for the window's thread: opening a world, filling a new one.
 
 use crate::command;
-use crate::map_style::MapStyle;
 use crate::open_world::{in_words, OpenWorld};
 use i18n::tr;
 use std::path::PathBuf;
@@ -37,14 +36,13 @@ pub struct Job {
     /// What is being read or made, for the status bar.
     file_name: String,
     pub is_import: bool,
-    pub map_style: MapStyle,
     shared: Arc<Shared>,
     thread: Option<JoinHandle<Result<Done, String>>>,
 }
 
 impl Job {
     /// `closing`: the world to close first, which also takes a moment.
-    pub fn start(task: Task, path: PathBuf, closing: Option<OpenWorld>, style: MapStyle, ctx: &egui::Context) -> Job {
+    pub fn start(task: Task, path: PathBuf, closing: Option<OpenWorld>, ctx: &egui::Context) -> Job {
         let shared = Arc::new(Shared::default());
         let named = if let Task::Import(file) = &task { file } else { &path };
         let file_name = named.file_name().unwrap_or_default().to_string_lossy().into_owned();
@@ -53,12 +51,12 @@ impl Job {
             let (shared, path, ctx) = (shared.clone(), path.clone(), ctx.clone());
             move || {
                 drop(closing);
-                let done = run(&task, &path, &shared, style, &ctx);
+                let done = run(&task, &path, &shared, &ctx);
                 ctx.request_repaint();
                 done
             }
         });
-        Job { path, file_name, is_import, map_style: style, shared, thread: Some(thread) }
+        Job { path, file_name, is_import, shared, thread: Some(thread) }
     }
 
     /// Its result, once.
@@ -99,7 +97,7 @@ impl Drop for Job {
     }
 }
 
-fn run(task: &Task, path: &std::path::Path, shared: &Shared, style: MapStyle, ctx: &egui::Context) -> Result<Done, String> {
+fn run(task: &Task, path: &std::path::Path, shared: &Shared, ctx: &egui::Context) -> Result<Done, String> {
     let explain = |e: Box<dyn std::error::Error>| match e.downcast::<store::Error>() {
         Ok(e) => in_words(*e, path),
         Err(e) => e.to_string(),
@@ -116,7 +114,7 @@ fn run(task: &Task, path: &std::path::Path, shared: &Shared, style: MapStyle, ct
             message = Some(command::imported(&report.map_err(explain)?));
         }
     }
-    Ok(Done { world: OpenWorld::open(path, style, ctx)?, message })
+    Ok(Done { world: OpenWorld::open(path, ctx)?, message })
 }
 
 #[cfg(test)]
@@ -137,14 +135,14 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let (path, file) = (directory.path().join("w.landleft"), directory.path().join("one.osm"));
         let ctx = egui::Context::default();
-        let start = |task: Task, closing: Option<OpenWorld>| Job::start(task, path.clone(), closing, MapStyle::Atlas, &ctx);
+        let start = |task: Task, closing: Option<OpenWorld>| Job::start(task, path.clone(), closing, &ctx);
         // a file that cannot be read leaves no world behind
         std::fs::write(&file, "<osm><node").unwrap();
         assert!(wait(start(Task::Import(file.clone()), None), &ctx).is_err() && !path.exists());
         // nor does one that is given up
         std::fs::write(&file, "<osm version='0.6'><node id='1' version='1' lat='1' lon='1'/></osm>").unwrap();
         let cancelled = Shared { is_cancelled: true.into(), ..Default::default() };
-        assert_eq!(run(&Task::Import(file.clone()), &path, &cancelled, MapStyle::Atlas, &ctx).err().unwrap(), "import cancelled");
+        assert_eq!(run(&Task::Import(file.clone()), &path, &cancelled, &ctx).err().unwrap(), "import cancelled");
         assert!(!path.exists());
         let made = wait(start(Task::Create, None), &ctx).ok().unwrap();
         assert_eq!((made.world.name.as_str(), made.world.content.is_empty), ("w", true));

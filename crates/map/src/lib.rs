@@ -40,5 +40,5 @@ pub use image::{Compression, Image};
 pub use list::{DrawingList, Op, Rgba, Stroke};
 pub use style::{Group, Rule, Style};
 pub use text::Fonts;
-pub use tiles::{Asked, Picture, Png, TileLimits, Tiles, Usage, WorldChange};
-pub use view::{Block, View, BLOCK_TILES, TILE};
+pub use tiles::{built_in_styles, style_word, Asked, Picture, Png, TileLimits, Tiles, Usage, WorldChange};
+pub use view::{pixels_per_metre, Block, View, BLOCK_TILES, TILE};

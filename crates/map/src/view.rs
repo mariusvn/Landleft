@@ -53,7 +53,7 @@ impl Block {
 const METRES_PER_UNIT: f64 = 40_075_016.686 / 4_294_967_296.0;
 
 /// Pixels per metre on the ground at the height of a place.
-pub(crate) fn pixels_per_metre(zoom: u8, row: u32) -> f64 {
+pub fn pixels_per_metre(zoom: u8, row: u32) -> f64 {
     let latitude = (std::f64::consts::PI * (1.0 - 2.0 * row as f64 / 4_294_967_296.0)).sinh().atan();
     1.0 / (units_per_pixel(zoom) * METRES_PER_UNIT * latitude.cos())
 }

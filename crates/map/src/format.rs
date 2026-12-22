@@ -170,14 +170,14 @@ impl Setting for Vec<f64> {
     }
 }
 
-fn read_rgb(text: &str) -> Option<[u8; 3]> {
+pub fn read_rgb(text: &str) -> Option<[u8; 3]> {
     let digits = text.strip_prefix('#').filter(|digits| digits.bytes().all(|digit| digit.is_ascii_hexdigit()))?;
     let digits = if digits.len() == 3 { digits.chars().flat_map(|digit| [digit, digit]).collect() } else { digits.to_string() };
     let number = u32::from_str_radix(&digits, 16).ok().filter(|_| digits.len() == 6)?;
     Some([(number >> 16) as u8, (number >> 8) as u8, number as u8])
 }
 
-fn write_rgb([r, g, b]: [u8; 3]) -> String {
+pub fn write_rgb([r, g, b]: [u8; 3]) -> String {
     format!("#{r:02x}{g:02x}{b:02x}")
 }
 
@@ -293,26 +293,33 @@ impl Setting for Zooms {
 
 const GEOMETRIES: [(&str, Geometry); 3] = [("point", Geometry::Point), ("line", Geometry::Line), ("area", Geometry::Area)];
 
-fn read_selector(text: &str) -> Result<(Geometry, Vec<Vec<Condition>>), String> {
-    let (geometry, conditions) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
-    let geometry = GEOMETRIES.iter().find(|known| known.0 == geometry).ok_or_else(|| tr!("after \"for\", only {words}", words = "point, line, area"))?.1;
+/// `highway=primary,trunk & lanes=*`; `*` alone gives no condition: any shape no other rule knows.
+pub fn read_conditions(text: &str) -> Result<Vec<Condition>, String> {
     let condition = |text: &str| match split(text, '=').as_slice() {
         [key, values] => Ok(Condition { key: unquote(key)?, values: split(values, ',').into_iter().map(unquote).collect::<Result<_, _>>()? }),
         _ => Err(tr!("\"{text}\" is not a tag, such as highway=primary or building=*", text = text)),
     };
-    let list = |text: &str| if text == "*" { Ok(Vec::new()) } else { split(text, '&').into_iter().map(condition).collect() };
-    Ok((geometry, split(conditions, '|').into_iter().map(list).collect::<Result<_, String>>()?))
+    if text.trim() == "*" { Ok(Vec::new()) } else { split(text, '&').into_iter().map(condition).collect() }
+}
+
+pub fn write_conditions(conditions: &[Condition]) -> String {
+    let condition = |condition: &Condition| format!("{}={}", quote(&condition.key), condition.values.iter().map(|value| quote(value)).collect::<Vec<_>>().join(","));
+    if conditions.is_empty() { "*".to_string() } else { conditions.iter().map(condition).collect::<Vec<_>>().join(" & ") }
+}
+
+fn read_selector(text: &str) -> Result<(Geometry, Vec<Vec<Condition>>), String> {
+    let (geometry, conditions) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
+    let geometry = GEOMETRIES.iter().find(|known| known.0 == geometry).ok_or_else(|| tr!("after \"for\", only {words}", words = "point, line, area"))?.1;
+    Ok((geometry, split(conditions, '|').into_iter().map(read_conditions).collect::<Result<_, String>>()?))
 }
 
 fn write_selector(rule: &Rule) -> String {
-    let condition = |condition: &Condition| format!("{}={}", quote(&condition.key), condition.values.iter().map(|value| quote(value)).collect::<Vec<_>>().join(","));
-    let list = |conditions: &Vec<Condition>| if conditions.is_empty() { "*".to_string() } else { conditions.iter().map(condition).collect::<Vec<_>>().join(" & ") };
     let geometry = GEOMETRIES.iter().find(|known| known.1 == rule.geometry).map_or("", |known| known.0);
-    format!("{geometry} {}", rule.any_of.iter().map(list).collect::<Vec<_>>().join(" | "))
+    format!("{geometry} {}", rule.any_of.iter().map(|conditions| write_conditions(conditions)).collect::<Vec<_>>().join(" | "))
 }
 
 /// A name the text can hold as one word.
-fn is_word(text: &str) -> bool {
+pub fn is_word(text: &str) -> bool {
     !text.is_empty() && text.chars().all(|character| character.is_alphanumeric() || "-_".contains(character))
 }
 

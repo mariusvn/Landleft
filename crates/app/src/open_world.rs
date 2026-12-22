@@ -1,10 +1,10 @@
 //! The world shown in the window, and where each world was left.
 
-use crate::map_style::MapStyle;
 use crate::textures::Textures;
 use crate::view::{self, MapView, Spot, LAST_ZOOM};
+use crate::world_styles::WorldStyles;
 use egui::Color32;
-use map::{Block, Fonts, Icons, Style, TileLimits, Tiles};
+use map::{Block, Fonts, Icons, TileLimits, Tiles};
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 use store::{Area, Base, ChangesetFilter, Millis, Revision, World};
@@ -65,7 +65,8 @@ fn without_far_places(whole: [Spot; 2], places: [Vec<u32>; 2]) -> [Spot; 2] {
 }
 
 pub struct OpenWorld {
-    // first to go: it holds the file too
+    // first to go: they hold the file too
+    pub styles: WorldStyles,
     pub tiles: Arc<Tiles>,
     pub world: Arc<World>,
     pub name: String,
@@ -75,8 +76,6 @@ pub struct OpenWorld {
     new_content: Arc<Mutex<Option<Content>>>,
     /// The upload after which the map is shown; None: as it is now.
     pub past: Option<Revision>,
-    /// Under the pictures, where nothing is drawn yet.
-    pub background: Color32,
     pub textures: Textures,
     /// The last blocks asked for, and their scale.
     pub wanted: (Vec<Block>, u32),
@@ -88,25 +87,19 @@ pub struct OpenWorld {
     pub view: Option<MapView>,
 }
 
-fn background(style: &Style, base: Base) -> Color32 {
-    let [r, g, b, _] = style.rgba(style.background(base));
-    Color32::from_rgb(r, g, b)
-}
-
 impl OpenWorld {
     /// Takes a moment: not for the window's thread.
-    pub fn open(path: &Path, style: MapStyle, ctx: &egui::Context) -> Result<OpenWorld, String> {
+    pub fn open(path: &Path, ctx: &egui::Context) -> Result<OpenWorld, String> {
         // SQLite only says that it cannot
         std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let open = || -> store::Result<OpenWorld> {
             let world = Arc::new(World::open(path)?);
             let settings = world.read()?.settings()?;
             let content = Content::of(&world)?;
-            let style = style.style();
-            let background = background(&style, settings.base);
             // tests leave the user's own alone
             let limits = TileLimits { file: if cfg!(test) { None } else { crate::command::tile_file() }, ..Default::default() };
-            let tiles = Arc::new(Tiles::with(world.clone(), style, Fonts::usual(), Icons::default(), limits)?);
+            let tiles = Arc::new(Tiles::with(world.clone(), None, Fonts::usual(), Icons::default(), limits)?);
+            let styles = WorldStyles::open(&world, &tiles, ctx)?;
             let new_content: Arc<Mutex<Option<Content>>> = Arc::default();
             tiles.on_change({
                 let (world, new_content, ctx) = (world.clone(), new_content.clone(), ctx.clone());
@@ -122,7 +115,7 @@ impl OpenWorld {
             let ctx = ctx.clone();
             tiles.on_picture(move || ctx.request_repaint());
             let (name, base) = (settings.name, settings.base);
-            Ok(OpenWorld { tiles, world, name, base, content, new_content, past: None, background, textures: Textures::default(), wanted: (vec![], 0), drawing: 0, is_sending: true, view: None })
+            Ok(OpenWorld { styles, tiles, world, name, base, content, new_content, past: None, textures: Textures::default(), wanted: (vec![], 0), drawing: 0, is_sending: true, view: None })
         };
         open().map_err(|e| in_words(e, path))
     }
@@ -140,10 +133,11 @@ impl OpenWorld {
         }
     }
 
-    pub fn set_style(&mut self, style: MapStyle) {
-        let style = style.style();
-        self.background = background(&style, self.base);
-        self.tiles.set_style(style);
+    /// Under the pictures, where nothing is drawn yet.
+    pub fn background(&self) -> Color32 {
+        let style = self.styles.style();
+        let [r, g, b, _] = style.rgba(style.background(self.base));
+        Color32::from_rgb(r, g, b)
     }
 
     /// Around its content, or all of it while it is empty.
@@ -264,7 +258,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("Bréval.landleft");
         let ctx = egui::Context::default();
-        let open = |path: &Path| OpenWorld::open(path, MapStyle::Atlas, &ctx);
+        let open = |path: &Path| OpenWorld::open(path, &ctx);
         assert!(open(&path).err().unwrap().contains("Bréval.landleft"));
         std::fs::write(&path, "a text that is long enough to be read as the head of a database, but is not one at all, see: 0123456789").unwrap();
         assert!(open(&path).err().unwrap().contains("is not a landleft world"));

@@ -117,9 +117,9 @@ fn the_window_shows_the_world_as_it_was() {
     assert!(see() == *seen);
     assert_ne!(tiles.png(16, 32771, 32765, 1).unwrap(), present);
     assert_eq!(tiles.png(16, 100, 100, 1).unwrap(), far_tile);
-    tiles.set_style(Style::night());
+    tiles.show_style(Some(Style::night()));
     assert!(see() != *seen);
-    tiles.set_style(Style::atlas());
+    tiles.show_style(Some(Style::atlas()));
     assert!(see() == *seen);
     tiles.show_at(None).unwrap();
     assert!(see() != moments[4].1);
@@ -311,22 +311,75 @@ fn styles_are_served_side_by_side() {
     assert!(atlas != night && atlas == tiles.png(16, 32768, 32767, 1).unwrap());
     let drawn = tiles.usage().drawn;
 
-    // the world gets a style of its own: the others stay as they are
+    // a world with a style of its own: the others stay as they are
     let mut own = Style::chart();
     own.name = "Île d'Ys".into();
-    let (block, _) = Block::of_tile(16, 32768, 32767);
-    tiles.set_style(own.clone());
-    tiles.set_style(own);
-    assert_eq!(words(&tiles), ["île-d-ys", "atlas", "chart", "night"]);
-    assert!(!tiles.picture(block, 1).unwrap().is_current);
-    assert_eq!(png("night"), night);
-    assert_eq!(tiles.usage().drawn, drawn);
-    let chart = tiles.png(16, 32768, 32767, 1).unwrap();
-    assert!(chart != atlas && png("chart") == chart && png("atlas") == atlas);
+    let mine = Tiles::new(world.clone(), own, Fonts::new(), Icons::default()).unwrap();
+    assert_eq!(words(&mine), ["île-d-ys", "atlas", "chart", "night"]);
+    assert_ne!(mine.png(16, 32768, 32767, 1).unwrap(), atlas);
     // its own version of a built-in style takes its place
-    let mut mine = Style::atlas();
-    mine.rules_mut().retain(|rule| rule.id != "building");
-    tiles.set_style(mine);
-    assert_eq!(words(&tiles), ["atlas", "chart", "night"]);
-    assert_ne!(png("atlas"), atlas);
+    let mut version = Style::atlas();
+    version.rules_mut().retain(|rule| rule.id != "building");
+    let mine = Tiles::new(world.clone(), version, Fonts::new(), Icons::default()).unwrap();
+    assert_eq!(words(&mine), ["atlas", "chart", "night"]);
+    assert_ne!(mine.png(16, 32768, 32767, 1).unwrap(), atlas);
+    assert_eq!(tiles.usage().drawn, drawn);
+}
+
+#[test]
+fn a_draft_is_only_in_the_window() {
+    let directory = tempfile::tempdir().unwrap();
+    let world = new_world(directory.path());
+    build(&world, 1, 0, 0);
+    let limits = TileLimits { file: Some(directory.path().join("tiles.sqlite")), ..Default::default() };
+    let open = || Tiles::with(world.clone(), None, Fonts::new(), Icons::default(), limits.clone()).unwrap();
+    let tiles = open();
+    let (told, news) = channel();
+    tiles.on_picture(move || told.send(()).unwrap_or_default());
+    let (block, _) = Block::of_tile(16, 32768, 32767);
+    let see = |tiles: &Tiles| {
+        tiles.want(&[block], 1);
+        wait_for(&news, || tiles.picture(block, 1).is_some_and(|picture| picture.is_current));
+        tiles.picture(block, 1).unwrap().image
+    };
+    let served = |tiles: &Tiles| tiles.png(16, 32768, 32767, 1).unwrap();
+    let first = served(&tiles);
+    let first_seen = see(&tiles);
+    assert_eq!(tiles.usage().drawn, 1, "the window shows what is served");
+
+    let mut draft = Style::atlas();
+    draft.rules_mut().iter_mut().find(|rule| rule.id == "building").unwrap().hidden = true;
+    let text = draft.to_string();
+    let edit = |change: &dyn Fn(&mut store::Edit)| {
+        let mut edit = world.write().unwrap();
+        change(&mut edit);
+        edit.commit().unwrap();
+        tiles.world_changed().unwrap();
+    };
+    edit(&|edit| edit.set_style_draft("atlas", Some(&text)).unwrap());
+    tiles.show_style(Some(draft.clone()));
+    let draft_seen = see(&tiles);
+    assert!(draft_seen != first_seen && served(&tiles) == first);
+    // drawn again for the server, while the window shows the draft; and by a program that starts now, from the disk
+    build(&world, 2, 100_000, 100_000);
+    tiles.world_changed().unwrap();
+    see(&tiles);
+    let second = served(&tiles);
+    assert!(second == served(&open()) && tiles.styles().len() == 3);
+
+    let (told, changes) = channel();
+    tiles.on_change(move |change| told.send(change.areas.clone()).is_ok());
+    edit(&|edit| edit.publish_style("atlas", Some(&text), false).unwrap());
+    assert_eq!(changes.try_recv(), Ok(None), "pages are told that everything changed");
+    let published = served(&tiles);
+    assert_ne!(published, second);
+    let drawn = tiles.usage().drawn;
+    see(&tiles);
+    assert_eq!(tiles.usage().drawn, drawn, "the draft is what is served now");
+    assert_eq!(served(&open()), published);
+    // a new style is only known once it is published, and is then the usual one
+    edit(&|edit| edit.set_style_draft("mine", Some(&Style::night().to_string())).unwrap());
+    assert!(served(&tiles) == published && tiles.style("mine").is_none());
+    edit(&|edit| edit.publish_style("mine", Some(&Style::night().to_string()), false).unwrap());
+    assert!(served(&tiles) != published && tiles.styles()[0].0 == "mine" && tiles.style("atlas").is_some());
 }

@@ -93,10 +93,15 @@ fn move_with_mouse(view: &mut MapView, ui: &Ui, response: &Response, mode: Actio
     }
 }
 
+/// Pixels of the pictures for one of the map.
+pub fn picture_scale(ctx: &egui::Context) -> u32 {
+    if ctx.pixels_per_point() < FINE_SCREEN { 1 } else { 2 }
+}
+
 fn draw_pictures(world: &mut OpenWorld, ui: &Ui, view: &MapView) {
     let ctx = ui.ctx();
     let pixels_per_point = ctx.pixels_per_point();
-    let scale = if pixels_per_point < FINE_SCREEN { 1 } else { 2 };
+    let scale = picture_scale(ctx);
     let wanted = (wanted_blocks(view), scale);
     if wanted != world.wanted {
         world.tiles.want(&wanted.0, scale);
@@ -119,7 +124,7 @@ fn draw_pictures(world: &mut OpenWorld, ui: &Ui, view: &MapView) {
 
     let painter = ui.painter_at(view.rect);
     painter.rect_filled(view.rect, 0.0, theme::MAP_BG);
-    painter.rect_filled(view.place([[0.0; 2], [1.0; 2]], pixels_per_point), 0.0, world.background);
+    painter.rect_filled(view.place([[0.0; 2], [1.0; 2]], pixels_per_point), 0.0, world.background());
     for part in world.textures.to_show(view, scale) {
         if let Some(texture) = world.textures.show(part) {
             painter.image(texture, view.place(part.corners(), pixels_per_point), Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Color32::WHITE);

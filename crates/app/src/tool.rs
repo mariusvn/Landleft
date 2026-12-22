@@ -91,6 +91,8 @@ pub static ALL: [Tool; 19] = [
 #[allow(dead_code)] // until every tool is built
 pub struct States {
     pub timeline: crate::timeline::State,
+    /// Shared by the Style and the Rule panels.
+    pub samples: crate::samples::Samples,
     pub styling: crate::styling::State,
     pub rule_panel: crate::rule_panel::State,
     pub compare: crate::compare::State,

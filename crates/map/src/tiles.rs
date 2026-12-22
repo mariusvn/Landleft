@@ -6,6 +6,8 @@
 //!   tells what each upload changed. The last pictures stay in memory; their tiles also go to the disk (`disk`).
 //! - Several programs may write the same world: every answer to the server is checked against its last revision, and the
 //!   window has it checked once a second.
+//! - What the server gives is read in the world file, where only publications of styles are. The window may show another style,
+//!   such as a draft (`show_style`): its pictures are apart, and never on the disk.
 
 use crate::disk::{self, Disk, Moment};
 use crate::view::{blocks_touched, MAX_MARGIN};
@@ -17,7 +19,7 @@ use std::path::PathBuf;
 use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
-use store::{Base, Redrawn, Revision, World};
+use store::{Base, Db, Published, Redrawn, Revision, World};
 
 /// A block as it was last drawn.
 #[derive(Clone)]
@@ -77,33 +79,31 @@ const LOOK_PERIOD: Duration = Duration::from_secs(1);
 /// Before drawing again for the window what could not be drawn.
 const FAILURE_PAUSE: Duration = Duration::from_secs(5);
 
-/// A style as it is served.
+/// A style as it is drawn.
 #[derive(Clone)]
 struct Look {
+    /// Stays when the style changes.
+    number: u32,
     /// Its word in the address of a tile.
     address: String,
     style: Arc<Style>,
-    /// How the disk knows it.
-    kept: Arc<disk::Look>,
+    /// How the disk knows it. None: it does not.
+    kept: Option<Arc<disk::Look>>,
 }
 
-impl Look {
-    fn new(address: &str, style: Style, signature: u64, base: Base) -> Look {
-        let kept = kept(style.to_string(), signature, base);
-        Look { address: address.to_string(), style: Arc::new(style), kept }
-    }
-}
+/// The number of the look only the window has.
+const OWN: u32 = 0;
 
-fn kept(text: String, signature: u64, base: Base) -> Arc<disk::Look> {
+fn kept(text: String, signature: u64, base: Base) -> Option<Arc<disk::Look>> {
     let mut hasher = DefaultHasher::new();
     (signature, &text, base == Base::Land).hash(&mut hasher);
-    Arc::new(disk::Look { name: format!("{:016x}", hasher.finish()), text })
+    Some(Arc::new(disk::Look { name: format!("{:016x}", hasher.finish()), text }))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 struct Key {
-    /// Rank of the look; 0 for the usual one.
-    look: usize,
+    /// Number of the look.
+    look: u32,
     block: Block,
     scale: u32,
     /// The world as it was at this revision; None: as it is now. Only for the window.
@@ -136,7 +136,14 @@ struct Waiter {
 }
 
 struct State {
+    /// Those that are served, the usual one first.
     looks: Vec<Look>,
+    last_look: u32,
+    published: Published,
+    /// The style the window asked for; None: the usual one.
+    own: Option<Look>,
+    /// Number of the look the window shows: a served one if it is the same style.
+    window_look: u32,
     moment: Moment,
     base: Base,
     pictures: HashMap<Key, Drawn>,
@@ -151,7 +158,7 @@ struct State {
     /// Why the last block that was tried could not be drawn.
     failure: Option<Arc<store::Error>>,
     was_for_window: bool,
-    last_look: Instant,
+    looked_at: Instant,
     must_look: bool,
     /// Counts pictures, waiters and uses.
     last_number: u64,
@@ -174,14 +181,65 @@ impl State {
         self.pictures.get(key).is_some_and(|drawn| drawn.picture.is_current)
     }
 
+    /// None: nobody can see it any more.
+    fn look(&self, number: u32) -> Option<&Look> {
+        if number == OWN { self.own.as_ref().filter(|_| self.window_look == OWN) } else { self.looks.iter().find(|look| look.number == number) }
+    }
+
+    /// Replaces the styles that are served, by their word in addresses. Gives back the pictures nobody can see any more.
+    #[must_use]
+    fn serve(&mut self, styles: Vec<(String, Style)>, signature: u64) -> Vec<Drawn> {
+        let mut before = std::mem::take(&mut self.looks);
+        for (address, style) in styles {
+            let known = before.iter().position(|look| look.address == address).map(|at| before.swap_remove(at));
+            if let Some(known) = known.as_ref().filter(|known| *known.style == style) {
+                self.looks.push(known.clone());
+                continue;
+            }
+            let number = known.map_or_else(
+                || {
+                    self.last_look += 1;
+                    self.last_look
+                },
+                |known| known.number,
+            );
+            self.pictures.iter_mut().filter(|(key, _)| key.look == number).for_each(|(_, drawn)| drawn.picture.is_current = false);
+            let kept = kept(style.to_string(), signature, self.base);
+            self.looks.push(Look { number, address, style: Arc::new(style), kept });
+        }
+        // whoever waits for a style that is no longer there gets the usual one
+        let usual = self.looks[0].number;
+        let served: HashSet<u32> = self.looks.iter().map(|look| look.number).collect();
+        self.waiters.iter_mut().filter(|waiter| !served.contains(&waiter.key.look)).for_each(|waiter| waiter.key.look = usual);
+        self.settle_window()
+    }
+
+    /// To be called when a style changed.
+    #[must_use]
+    fn settle_window(&mut self) -> Vec<Drawn> {
+        self.window_look = match &self.own {
+            Some(own) => self.looks.iter().find(|look| look.style == own.style).map_or(OWN, |look| look.number),
+            None => self.looks[0].number,
+        };
+        let visible: HashSet<u32> = self.looks.iter().map(|look| look.number).chain([self.window_look]).collect();
+        let gone: Vec<Drawn> = self.pictures.extract_if(|key, _| !visible.contains(&key.look)).map(|(_, drawn)| drawn).collect();
+        self.bytes -= gone.iter().map(|drawn| drawn.picture.image.rgba.len() as u64).sum::<u64>();
+        self.failed.clear();
+        // another style may reach further
+        let past = self.past.take().map(|past| (past.revision, past.areas));
+        self.set_past(past);
+        gone
+    }
+
     /// What the window shows of a block, at the date it shows.
     fn window_key(&mut self, block: Block, scale: u32) -> Key {
-        let style = &self.looks[0].style;
+        let look = self.window_look;
+        let style = self.look(look).expect("the window shows one of them").style.clone();
         let at = self.past.as_mut().and_then(|past| {
             let areas = &past.areas;
-            past.touched.entry(block).or_insert_with(|| touches(areas, block, style)).then_some(past.revision)
+            past.touched.entry(block).or_insert_with(|| touches(areas, block, &style)).then_some(past.revision)
         });
-        Key { look: 0, block, scale, at }
+        Key { look, block, scale, at }
     }
 
     /// Goes to another date, or stays at the same one after a change of the world or of the style.
@@ -207,8 +265,8 @@ impl State {
         if is_for_window { window } else { server }
     }
 
-    fn look_of(&self, address: &str) -> Option<usize> {
-        self.looks.iter().position(|look| look.address == address)
+    fn look_of(&self, address: &str) -> Option<&Look> {
+        self.looks.iter().find(|look| look.address == address)
     }
 
     /// Takes out the pictures that were not used for the longest time. They are given back: letting so much memory go takes
@@ -246,6 +304,8 @@ struct Shared {
     /// Of the fonts, the icons and this version of the drawing.
     signature: u64,
     disk: Option<Disk>,
+    /// The styles do not come from the world.
+    is_style_given: bool,
     state: Mutex<State>,
     /// Something was asked for, or changed.
     news: Condvar,
@@ -283,37 +343,54 @@ impl Drop for Asked {
     }
 }
 
-/// The styles that come with the program, by their word in addresses.
-fn built_in() -> [(&'static str, Style); 3] {
+/// The styles that come with the program, by their word in addresses. Every world has them.
+pub fn built_in_styles() -> [(&'static str, Style); 3] {
     [("atlas", Style::atlas()), ("chart", Style::chart()), ("night", Style::night())]
 }
 
-/// The usual style first, then those of the program. A usual style named like one of them takes its place: it is the
-/// world's own version of it.
-fn looks(style: Style, signature: u64, base: Base) -> Vec<Look> {
-    let built_in = built_in();
-    let word = || {
-        let word: String = style.name.to_lowercase().chars().map(|c| if c.is_alphanumeric() { c } else { '-' }).collect();
-        let word = word.trim_matches('-').to_string();
-        if word.is_empty() { "style".to_string() } else { word }
-    };
-    let address = built_in.iter().find(|(_, known)| *known == style || known.name == style.name).map_or_else(word, |known| known.0.to_string());
-    let mut looks = vec![Look::new(&address, style, signature, base)];
-    for (address, style) in built_in {
-        if looks[0].address != address {
-            looks.push(Look::new(address, style, signature, base));
+/// The word of a style in addresses, after its name.
+pub fn style_word(name: &str) -> String {
+    let word: String = name.to_lowercase().chars().map(|c| if c.is_alphanumeric() { c } else { '-' }).collect();
+    let word = word.trim_matches('-').to_string();
+    if word.is_empty() { "style".to_string() } else { word }
+}
+
+/// A given style first, then those of the program. One named like one of them takes its place.
+fn given_styles(style: Style) -> Vec<(String, Style)> {
+    let built_in = built_in_styles();
+    let address = built_in.iter().find(|(_, known)| *known == style || known.name == style.name).map_or_else(|| style_word(&style.name), |known| known.0.to_string());
+    let others = built_in.into_iter().filter(|known| known.0 != address).map(|(address, style)| (address.to_string(), style)).collect::<Vec<_>>();
+    [vec![(address, style)], others].concat()
+}
+
+/// The last publication of each style of a world, or the program's own version of those that were never changed; the usual one
+/// first. A draft is never among them.
+fn published_styles(db: &Db, usual: Option<&str>) -> store::Result<Vec<(String, Style)>> {
+    let mut styles: Vec<(String, Style)> = built_in_styles().map(|(word, style)| (word.to_string(), style)).into();
+    for (word, text) in db.published_styles()? {
+        let (style, errors) = Style::parse(&text);
+        if !errors.is_empty() {
+            log::warn!("style {word}: {} lines are not understood", errors.len());
+        }
+        match styles.iter_mut().find(|known| known.0 == word) {
+            Some(known) => known.1 = style,
+            None => styles.push((word, style)),
         }
     }
-    looks
+    if let Some(usual) = styles.iter().position(|style| Some(style.0.as_str()) == usual) {
+        styles[..=usual].rotate_right(1);
+    }
+    Ok(styles)
 }
 
 impl Tiles {
     /// With the default limits, and nothing on the disk.
-    pub fn new(world: Arc<World>, style: Style, fonts: Fonts, icons: Icons) -> store::Result<Tiles> {
+    pub fn new(world: Arc<World>, style: impl Into<Option<Style>>, fonts: Fonts, icons: Icons) -> store::Result<Tiles> {
         Tiles::with(world, style, fonts, icons, TileLimits::default())
     }
 
-    pub fn with(world: Arc<World>, style: Style, fonts: Fonts, icons: Icons, limits: TileLimits) -> store::Result<Tiles> {
+    /// `style`: the usual one; None: the styles are those the world has published, and follow them.
+    pub fn with(world: Arc<World>, style: impl Into<Option<Style>>, fonts: Fonts, icons: Icons, limits: TileLimits) -> store::Result<Tiles> {
         let mut hasher = DefaultHasher::new();
         (env!("DRAWING"), fonts.families()).hash(&mut hasher);
         for name in icons.names() {
@@ -326,13 +403,21 @@ impl Tiles {
             disk = None;
             None
         });
-        let (moment, base) = {
+        let given = style.into();
+        let is_style_given = given.is_some();
+        let (moment, base, published, styles) = {
             let snapshot = world.read()?;
-            (now.map_or_else(|| Moment::now(&snapshot), Ok)?, snapshot.settings()?.base)
+            let published = snapshot.published()?;
+            let styles = given.map_or_else(|| published_styles(&snapshot, published.usual.as_deref()), |style| Ok(given_styles(style)))?;
+            (now.map_or_else(|| Moment::now(&snapshot), Ok)?, snapshot.settings()?.base, published, styles)
         };
         let signature = hasher.finish();
-        let state = State {
-            looks: looks(style, signature, base),
+        let mut state = State {
+            looks: Vec::new(),
+            last_look: OWN,
+            published,
+            own: None,
+            window_look: OWN,
             moment,
             base,
             pictures: HashMap::new(),
@@ -344,7 +429,7 @@ impl Tiles {
             failed: HashMap::new(),
             failure: None,
             was_for_window: false,
-            last_look: Instant::now(),
+            looked_at: Instant::now(),
             must_look: false,
             last_number: 0,
             drawn: 0,
@@ -353,7 +438,8 @@ impl Tiles {
             idle: 0,
             is_closing: false,
         };
-        let shared = Shared { world, fonts, icons, limits, signature, disk, state: Mutex::new(state), news: Condvar::new(), on_picture: Mutex::new(None), listeners: Mutex::default() };
+        drop(state.serve(styles, signature));
+        let shared = Shared { world, fonts, icons, limits, signature, disk, is_style_given, state: Mutex::new(state), news: Condvar::new(), on_picture: Mutex::new(None), listeners: Mutex::default() };
         Ok(Tiles { shared: Arc::new(shared) })
     }
 
@@ -364,8 +450,7 @@ impl Tiles {
 
     /// One of them, by its word in addresses.
     pub fn style(&self, address: &str) -> Option<Arc<Style>> {
-        let state = lock(&self.shared.state);
-        state.look_of(address).map(|look| state.looks[look].style.clone())
+        lock(&self.shared.state).look_of(address).map(|look| look.style.clone())
     }
 
     /// The last revision whose changes were taken into account.
@@ -381,33 +466,36 @@ impl Tiles {
     /// The file of a tile in the usual style, up to date. Waits for it. `scale`: 2 for `@2x`.
     pub fn png(&self, zoom: u8, x: u32, y: u32, scale: u32) -> Png {
         let (tell, told) = mpsc::channel();
-        let _asked = self.ask(0, zoom, x, y, scale, move |png| tell.send(png).unwrap_or_default());
+        let usual = lock(&self.shared.state).looks[0].number;
+        let _asked = self.ask(usual, zoom, x, y, scale, move |png| tell.send(png).unwrap_or_default());
         told.recv().unwrap_or_else(|_| Err(Arc::new(store::Error::Cancelled)))
     }
 
     /// The same without waiting, in any style: `call` gets the file, at once if it is there, or else from another thread, unless
     /// what is returned is dropped before. None: there is no such style.
     pub fn ask_png(&self, style: &str, zoom: u8, x: u32, y: u32, scale: u32, call: impl FnOnce(Png) + Send + 'static) -> Option<Asked> {
-        let look = lock(&self.shared.state).look_of(style)?;
+        let look = lock(&self.shared.state).look_of(style)?.number;
         Some(self.ask(look, zoom, x, y, scale, call))
     }
 
-    fn ask(&self, look: usize, zoom: u8, x: u32, y: u32, scale: u32, call: impl FnOnce(Png) + Send + 'static) -> Asked {
+    fn ask(&self, look: u32, zoom: u8, x: u32, y: u32, scale: u32, call: impl FnOnce(Png) + Send + 'static) -> Asked {
         let shared = &self.shared;
         let (block, rank) = Block::of_tile(zoom, x, y);
         let key = Key { look, block, scale, at: None };
         let there = |number| Asked { shared: Weak::new(), number };
         let (moment, seen) = {
             let mut state = lock(&shared.state);
+            // another program may have published a style
+            shared.look_soon(&mut state);
             if let Some(image) = current_image(&mut state, &key) {
                 drop(state);
                 call(Ok(Arc::new(image.tile_png(TILE * scale, rank, Compression::Fast))));
                 return there(None);
             }
-            (state.moment.clone(), state.looks[look].kept.clone())
+            (state.moment.clone(), state.look(look).and_then(|look| look.kept.clone()))
         };
-        if let Some(disk) = &shared.disk {
-            match disk.find(disk::Place { look: &seen, block, scale }, &moment, Some(rank)) {
+        if let (Some(disk), Some(seen)) = (&shared.disk, &seen) {
+            match disk.find(disk::Place { look: seen, block, scale }, &moment, Some(rank)) {
                 Ok(Some(mut files)) => {
                     call(Ok(Arc::new(files.swap_remove(0))));
                     return there(None);
@@ -424,6 +512,8 @@ impl Tiles {
             return there(None);
         }
         let (number, since) = (state.number(), state.moment.revision);
+        // the style may have left since we looked
+        let key = Key { look: state.look(look).map_or(state.looks[0].number, |look| look.number), ..key };
         state.waiters.push_back(Waiter { number, key, rank, since, call: Box::new(call) });
         shared.wake(&mut state);
         Asked { shared: Arc::downgrade(shared), number: Some(number) }
@@ -495,54 +585,25 @@ impl Tiles {
         lock(&self.shared.listeners).push(Box::new(call));
     }
 
-    /// To be called after each upload.
+    /// To be called after each upload, and once a style was published.
     pub fn world_changed(&self) -> store::Result<()> {
         self.shared.world_changed()
     }
 
-    pub fn set_style(&self, style: Style) {
-        let base = {
-            let state = lock(&self.shared.state);
-            if *state.looks[0].style == style {
-                return;
-            }
-            state.base
-        };
-        let new = looks(style, self.shared.signature, base);
+    /// The style of the window, such as a draft, whatever the server gives; None: the usual one. While the new pictures are
+    /// drawn, the window keeps the last ones.
+    pub fn show_style(&self, style: Option<Style>) {
         let mut state = lock(&self.shared.state);
-        if state.base != base {
-            // changed at this very moment
-            drop(state);
-            let style = Style::clone(&new[0].style);
-            return self.set_style(style);
+        if state.own.as_ref().map(|own| &*own.style) == style.as_ref() {
+            return;
         }
-        let before = std::mem::replace(&mut state.looks, new);
-        // the others keep their pictures, wherever they are in the list now
-        let rank_now = |rank: usize| if rank == 0 { Some(0) } else { state.looks.iter().skip(1).position(|look| look.address == before[rank].address).map(|rank| rank + 1) };
-        let ranks: Vec<Option<usize>> = (0..before.len()).map(rank_now).collect();
-        let rank_of = |rank: usize| ranks[rank];
-        let (pictures, moved): (Vec<_>, Vec<_>) = std::mem::take(&mut state.pictures).into_iter().partition(|(key, _)| rank_of(key.look).is_some());
-        let freed: u64 = moved.iter().map(|(_, drawn)| drawn.picture.image.rgba.len() as u64).sum();
-        let pictures = pictures.into_iter().map(|(key, mut drawn)| {
-            drawn.picture.is_current &= key.look != 0;
-            (Key { look: rank_of(key.look).unwrap_or(0), ..key }, drawn)
-        });
-        let pictures: HashMap<Key, Drawn> = pictures.collect();
-        // whoever waits for a style that is no longer there gets the one that took its word
-        let waiting: Vec<usize> = state.waiters.iter().map(|waiter| rank_of(waiter.key.look).unwrap_or(0)).collect();
-        state.pictures = pictures;
-        state.bytes -= freed;
-        for (waiter, look) in state.waiters.iter_mut().zip(waiting) {
-            waiter.key.look = look;
-        }
-        state.failed.clear();
-        // another style may reach further
-        let past = state.past.take().map(|past| (past.revision, past.areas));
-        state.set_past(past);
-        let revision = state.moment.revision;
+        state.own = style.map(|style| Look { number: OWN, address: String::new(), style: Arc::new(style), kept: None });
+        state.pictures.iter_mut().filter(|(key, _)| key.look == OWN).for_each(|(_, drawn)| drawn.picture.is_current = false);
+        let gone = state.settle_window();
         self.shared.wake(&mut state);
         drop(state);
-        self.shared.tell(&WorldChange { revision, areas: None });
+        drop(gone);
+        self.shared.tell_window();
     }
 }
 
@@ -572,8 +633,8 @@ impl Drop for Tiles {
 
 impl Shared {
     fn look_soon(self: &Arc<Self>, state: &mut State) {
-        if state.last_look.elapsed() >= LOOK_PERIOD {
-            state.last_look = Instant::now();
+        if state.looked_at.elapsed() >= LOOK_PERIOD {
+            state.looked_at = Instant::now();
             state.must_look = true;
             self.wake(state);
         }
@@ -610,25 +671,39 @@ impl Shared {
     }
 
     fn world_changed(self: &Arc<Self>) -> store::Result<()> {
-        let before = lock(&self.state).moment.clone();
-        let (now, base, areas) = {
+        let (before, published_before) = {
+            let state = lock(&self.state);
+            (state.moment.clone(), state.published.clone())
+        };
+        let (now, base, areas, published, styles) = {
             let snapshot = self.world.read()?;
-            (Moment::now(&snapshot)?, snapshot.settings()?.base, snapshot.redrawn_since(before.revision)?)
+            let published = snapshot.published()?;
+            let styles = (published != published_before && !self.is_style_given).then(|| published_styles(&snapshot, published.usual.as_deref())).transpose()?;
+            (Moment::now(&snapshot)?, snapshot.settings()?.base, snapshot.redrawn_since(before.revision)?, published, styles)
         };
         let mut state = lock(&self.state);
+        if state.published != published_before {
+            // another thread has seen a publication meanwhile, maybe a later one
+            drop(state);
+            return self.world_changed();
+        }
+        state.published = published;
         let is_other_base = base != state.base;
-        if now.revision <= before.revision && !is_other_base {
+        if now.revision <= before.revision && !is_other_base && styles.is_none() {
             return Ok(());
         }
         state.base = base;
         if is_other_base {
             for look in &mut state.looks {
-                look.kept = kept(look.kept.text.clone(), self.signature, base);
+                look.kept = kept(look.style.to_string(), self.signature, base);
             }
         }
-        let State { looks, pictures, drawing, .. } = &mut *state;
+        let is_everywhere = is_other_base || styles.is_some();
+        let gone = styles.map(|styles| state.serve(styles, self.signature));
+        let State { looks, own, pictures, drawing, .. } = &mut *state;
+        let style_of = |number: u32| looks.iter().chain(&*own).find(|look| look.number == number).map(|look| &look.style);
         // the past does not change, but for the base, which was always what it is now
-        let is_touched = |key: &Key| is_other_base || key.at.is_none() && touches(&areas, key.block, &looks[key.look].style);
+        let is_touched = |key: &Key| is_other_base || key.at.is_none() && style_of(key.look).is_some_and(|style| touches(&areas, key.block, style));
         for (key, drawn) in pictures.iter_mut() {
             drawn.picture.is_current &= drawn.revision >= now.revision && !is_other_base || !is_touched(key);
         }
@@ -649,11 +724,12 @@ impl Shared {
         state.failed.clear();
         self.wake(&mut state);
         drop(state);
+        drop(gone);
         // after the pictures: a block being kept is not, or is taken out here
         if let Some(disk) = &self.disk {
             disk.catch_up(&self.world)?;
         }
-        self.tell(&WorldChange { revision, areas: (!is_other_base).then_some(areas) });
+        self.tell(&WorldChange { revision, areas: (!is_everywhere).then_some(areas) });
         Ok(())
     }
 
@@ -684,8 +760,9 @@ impl Shared {
             // alone: the other cores would do nothing
             let is_alone = state.drawing.is_empty() && !state.waiters.iter().map(|waiter| &waiter.key).chain(&state.wanted).any(|other| *other != key && !state.is_current(other));
             let cores = if is_alone { self.limits.cores.clamp(1, MOST_CORES_FOR_ONE) } else { 1 };
+            let look = state.look(key.look).cloned().expect("what is asked for follows the looks that are there");
             state.drawing.insert(key, 0);
-            let (look, moment, base) = (state.looks[key.look].clone(), state.moment.clone(), state.base);
+            let (moment, base) = (state.moment.clone(), state.base);
             let is_for_window = state.wanted.contains(&key);
             // someone else can start on what remains
             self.wake(&mut state);
@@ -706,7 +783,7 @@ impl Shared {
             let snapshot = self.world.read()?;
             let base = snapshot.settings()?.base;
             let state = lock(&self.state);
-            Ok(snapshot.revision > state.moment.revision || base != state.base)
+            Ok(snapshot.revision > state.moment.revision || base != state.base || snapshot.published()? != state.published)
         };
         if let Err(e) = has_changed().and_then(|has_changed| if has_changed { self.world_changed() } else { Ok(()) }) {
             log::error!("changes of the world: {e}");
@@ -716,8 +793,8 @@ impl Shared {
     #[allow(clippy::too_many_arguments)]
     fn make(&self, painter: &mut Painter, look: &Look, key: Key, moment: Moment, base: Base, cores: usize, is_for_window: bool) -> store::Result<Made> {
         // the server has looked there already
-        if let (Some(disk), true, None) = (&self.disk, is_for_window, key.at) {
-            let place = disk::Place { look: &look.kept, block: key.block, scale: key.scale };
+        if let (Some(disk), Some(kept), true, None) = (&self.disk, &look.kept, is_for_window, key.at) {
+            let place = disk::Place { look: kept, block: key.block, scale: key.scale };
             let found = disk.find(place, &moment, None).unwrap_or_else(|e| {
                 log::warn!("tiles kept on the disk: {e}");
                 None
@@ -738,13 +815,13 @@ impl Shared {
         drop(snapshot);
         let image = painter.draw(&look.style, base_now, view, &shapes, cores);
         // `look` is known to the disk with the other base
-        Ok(Made { image, moment, is_kept: self.disk.is_none() || base_now != base || key.at.is_some(), is_drawn: true })
+        Ok(Made { image, moment, is_kept: self.disk.is_none() || look.kept.is_none() || base_now != base || key.at.is_some(), is_drawn: true })
     }
 
     fn deliver(self: &Arc<Self>, key: Key, look: &Look, made: store::Result<Made>) {
         let mut state = lock(&self.state);
         let changed = state.drawing.remove(&key).unwrap_or(0);
-        let is_same_look = |state: &State| state.looks.get(key.look).is_some_and(|now| Arc::ptr_eq(&now.style, &look.style));
+        let look_now = state.look(key.look).map(|now| now.style.clone());
         let made = match made {
             Ok(made) => made,
             Err(e) => {
@@ -761,8 +838,8 @@ impl Shared {
         };
         state.drawn += made.is_drawn as u64;
         // the style was replaced meanwhile: those who wait have it drawn again, but the window shows how it goes on changing
-        let is_same_look = is_same_look(&state);
-        if !is_same_look && key.look != 0 {
+        let is_same_look = look_now.as_ref().is_some_and(|now| Arc::ptr_eq(now, &look.style));
+        if !is_same_look && (key.look != OWN || look_now.is_none()) {
             self.wake(&mut state);
             return;
         }
@@ -786,10 +863,10 @@ impl Shared {
         for waiter in served {
             (waiter.call)(Ok(Arc::new(image.tile_png(TILE * key.scale, waiter.rank, Compression::Fast))));
         }
-        if let (Some(disk), false, true) = (&self.disk, made.is_kept, is_same_look) {
+        if let (Some(disk), Some(kept), false, true) = (&self.disk, &look.kept, made.is_kept, is_same_look) {
             let files = image.tiles_png(TILE * key.scale, Compression::Fast);
             let is_still_right = || lock(&self.state).pictures.get(&key).is_some_and(|drawn| drawn.picture.number == number && drawn.picture.is_current);
-            let place = disk::Place { look: &look.kept, block: key.block, scale: key.scale };
+            let place = disk::Place { look: kept, block: key.block, scale: key.scale };
             if let Err(e) = disk.keep(place, &made.moment, &files, is_still_right) {
                 log::warn!("tiles kept on the disk: {e}");
             }

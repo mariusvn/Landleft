@@ -30,6 +30,7 @@ pub use error::{Error, Result};
 pub use import::{ImportReport, Step};
 pub use people::{NewUser, Role, Token, User};
 pub use query::{counted_value, Changeset, ChangesetFilter, Counts, Db, MapData, RevisionInfo};
+pub use styles::{Published, StoredStyle};
 pub use shape::rules::{first_zoom, is_area};
 pub use shape::{is_cut, project, units_per_pixel, Frame, Geometry, OpenCoast, OpenRing, Place, Redrawn, Shape, BANDS, LAST_ZOOM};
 pub use types::*;

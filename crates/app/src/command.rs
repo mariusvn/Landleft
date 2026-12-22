@@ -163,13 +163,10 @@ pub fn tile_file() -> Option<PathBuf> {
 }
 
 /// A style of the program, by its name, or one in a file. Lines of the file that cannot be used are shown, and left out.
-fn read_style(name: Option<&str>) -> Result<Style, Box<dyn std::error::Error>> {
-    let file = match name {
-        None | Some("atlas") => return Ok(Style::atlas()),
-        Some("chart") => return Ok(Style::chart()),
-        Some("night") => return Ok(Style::night()),
-        Some(file) => file,
-    };
+fn read_style(file: &str) -> Result<Style, Box<dyn std::error::Error>> {
+    if let Some((_, style)) = map::built_in_styles().into_iter().find(|style| style.0 == file) {
+        return Ok(style);
+    }
     let text = std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;
     let (style, errors) = Style::parse(&text);
     errors.iter().for_each(|error| eprintln!("{file}: {error}"));
@@ -177,7 +174,8 @@ fn read_style(name: Option<&str>) -> Result<Style, Box<dyn std::error::Error>> {
 }
 
 fn serve(path: &Path, port: u16, reach: Reach, style: Option<&str>) -> Outcome {
-    let style = read_style(style)?;
+    // without one, the styles of the world, as they were last published
+    let style = style.map(read_style).transpose()?;
     let world = Arc::new(World::open(path)?);
     let limits = TileLimits { file: tile_file(), ..Default::default() };
     let tiles = Arc::new(Tiles::with(world.clone(), style, Fonts::usual(), Icons::default(), limits)?);

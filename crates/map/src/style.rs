@@ -401,7 +401,7 @@ macro_rules! rule {
             }
 
             /// The word and the text of each of its effects.
-            pub(crate) fn effects(&self) -> Vec<(&'static str, String)> {
+            pub fn effects(&self) -> Vec<(&'static str, String)> {
                 [$(($word, self.$field.as_ref().map(|effect| effect.write())),)*].into_iter().filter_map(|(word, text)| Some((word, text?))).collect()
             }
         }

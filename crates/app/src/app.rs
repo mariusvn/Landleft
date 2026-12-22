@@ -2,7 +2,6 @@
 
 use crate::action::Action;
 use crate::job::{Done, Job, Task};
-use crate::map_style::MapStyle;
 use crate::open_world::{first_view, LeftViews, OpenWorld};
 use crate::panels::{self, Layout};
 use crate::tool::{self, Tool};
@@ -36,7 +35,6 @@ pub struct App {
     closing: Vec<JoinHandle<()>>,
     pub recent_worlds: Vec<RecentFile>,
     left_views: LeftViews,
-    map_style: MapStyle,
     /// Where the map is, or will be, in the window.
     pub map_rect: Rect,
     /// What the pointer is on.
@@ -87,7 +85,6 @@ impl App {
             closing: Vec::new(),
             recent_worlds: Vec::new(),
             left_views: LeftViews::default(),
-            map_style: MapStyle::default(),
             map_rect: Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 600.0)),
             pointed: None,
             zoom_box: None,
@@ -142,8 +139,6 @@ impl App {
         self.welcome_at_start = storage.get_string("welcome").as_deref() != Some("off");
         self.recent_worlds = splash::recent_files_from_string(&storage.get_string("recent_worlds").unwrap_or_default());
         self.left_views = LeftViews::from_setting(&storage.get_string("views").unwrap_or_default());
-        let saved_style = storage.get_string("style").unwrap_or_default();
-        self.map_style = MapStyle::ALL.into_iter().find(|style| format!("{style:?}") == saved_style).unwrap_or_default();
         tool::ALL.iter().for_each(|tool| (tool.restore)(self, storage));
     }
 
@@ -246,7 +241,7 @@ impl App {
         // a file is only filled once nobody reads it
         let is_open = matches!(task, Task::Import(_)) && self.world.as_ref().is_some_and(|world| world.world.path() == path);
         let closing = if is_open { self.take_world(ctx) } else { None };
-        self.job = Some(Job::start(task, path, closing, self.map_style, ctx));
+        self.job = Some(Job::start(task, path, closing, ctx));
     }
 
     fn take_world(&mut self, ctx: &egui::Context) -> Option<OpenWorld> {
@@ -272,10 +267,6 @@ impl App {
                 self.close_world(ctx);
                 let left_at = self.asked_view.take().or_else(|| self.left_views.of(world.world.id()));
                 world.view = Some(first_view(self.map_rect, left_at, world.content.area));
-                // chosen while it was being opened
-                if job.map_style != self.map_style {
-                    world.set_style(self.map_style);
-                }
                 splash::remember(&mut self.recent_worlds, &job.path, splash::unix_now());
                 ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!("landleft — {}", world.name)));
                 self.world = Some(world);
@@ -292,13 +283,6 @@ impl App {
                 }
                 self.status = Some((message, !job.is_cancelled()));
             }
-        }
-    }
-
-    fn set_map_style(&mut self, style: MapStyle) {
-        self.map_style = style;
-        if let Some(world) = &mut self.world {
-            world.set_style(style);
         }
     }
 
@@ -323,7 +307,7 @@ impl App {
     }
 
     /// Lines of a menu; a separator between the groups.
-    fn menu_groups(&mut self, ui: &mut Ui, groups: &[&[Action]]) {
+    pub fn menu_groups(&mut self, ui: &mut Ui, groups: &[&[Action]]) {
         for (i, group) in groups.iter().enumerate() {
             if i > 0 {
                 ui.separator();
@@ -366,17 +350,6 @@ impl App {
             });
         });
         self.menu_groups(ui, &[&[DuplicateWorld], &[Import, Export, SaveImage], &[CloseWorld], &[Exit]]);
-    }
-
-    fn style_menu(&mut self, ui: &mut Ui) {
-        use Action::*;
-        for style in MapStyle::ALL {
-            if bars::menu_line(ui, None, style.label(), String::new(), true, self.map_style == style).clicked() {
-                self.set_map_style(style);
-            }
-        }
-        ui.separator();
-        self.menu_groups(ui, &[&[NewStyle, ImportStyle, ExportStyle], &[PublishStyle, DiscardStyle], &[OpenStyleFile]]);
     }
 
     fn view_menu(&mut self, ui: &mut Ui) {
@@ -430,19 +403,7 @@ impl App {
                     self.show_layout(Layout::ALL[chosen]);
                 }
                 ui.add_space(9.0);
-                let mut style = self.map_style;
-                ui.add_enabled_ui(self.world.is_some(), |ui| {
-                    let shown = if self.world.is_some() { style.label() } else { tr!("No style") };
-                    let list = egui::ComboBox::from_id_salt("style").width(131.0).selected_text(shown).show_ui(ui, |ui| {
-                        for choice in MapStyle::ALL {
-                            ui.selectable_value(&mut style, choice, choice.label());
-                        }
-                    });
-                    list.response.on_disabled_hover_text(tr!("Open a world first"));
-                });
-                if style != self.map_style {
-                    self.set_map_style(style);
-                }
+                self.style_bar(ui);
             });
         });
     }
@@ -690,7 +651,6 @@ impl eframe::App for App {
             self.left_views.remember(world);
         }
         storage.set_string("views", self.left_views.to_setting());
-        storage.set_string("style", format!("{:?}", self.map_style));
         tool::ALL.iter().for_each(|tool| (tool.save)(self, storage));
         storage.set_string("language", self.language_at_next_start.code().into());
     }
