@@ -33,6 +33,7 @@ mod list;
 pub mod style;
 mod text;
 mod tiles;
+mod vector;
 mod view;
 
 pub use archive::Container;
@@ -45,4 +46,5 @@ pub use list::{DrawingList, Op, Rgba, Stroke};
 pub use style::{Group, Rule, Style};
 pub use text::Fonts;
 pub use tiles::{built_in_styles, style_word, Asked, Engine, Picture, Png, TileLimits, Tiles, Usage, WorldChange};
+pub use vector::{packed, vector_layers, vector_tile};
 pub use view::{pixels_per_metre, Block, View, BLOCK_TILES, TILE};

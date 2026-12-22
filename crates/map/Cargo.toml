@@ -7,6 +7,7 @@ publish = false
 
 [dependencies]
 cosmic-text = { version = "0.19", default-features = false, features = ["std", "fontconfig"] }
+flate2 = "1"
 i18n = { workspace = true }
 # the version `vello_cpu` uses: its paths are ours
 kurbo = "0.13"

@@ -2,6 +2,7 @@
 //!
 //! In the files, a small tile that comes again, such as plain sea, is stored once.
 
+use crate::vector::vector_layers;
 use rusqlite::Connection;
 use std::collections::HashMap;
 use std::fs::File;
@@ -11,7 +12,7 @@ use store::{Frame, Result};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Container {
-    /// `zoom/x/y.png`.
+    /// `zoom/x/y.png`, or `.mvt`.
     Folder,
     MbTiles,
     PmTiles,
@@ -26,6 +27,8 @@ pub struct About {
     pub first_zoom: u8,
     pub last_zoom: u8,
     pub frame: Frame,
+    /// Vector tiles instead of pictures, compressed but in a folder.
+    pub is_vector: bool,
 }
 
 /// Files under this size are looked for among those already written: a tile of a single colour is smaller.
@@ -93,7 +96,7 @@ impl Archive {
         let at = match &mut self.writer {
             Writer::Folder(folder) => {
                 let column = folder.join(format!("{zoom}/{x}"));
-                let file = column.join(format!("{y}.png"));
+                let file = column.join(format!("{y}.{}", if self.about.is_vector { "mvt" } else { "png" }));
                 if std::fs::write(&file, png).is_err() {
                     std::fs::create_dir_all(&column)?;
                     std::fs::write(&file, png)?;
@@ -131,14 +134,14 @@ impl Archive {
 
     /// Only then can the file be read.
     pub fn finish(self) -> Result<()> {
-        let About { name, credit, first_zoom, last_zoom, frame } = self.about;
+        let About { name, credit, first_zoom, last_zoom, frame, is_vector } = self.about;
         let ((west, north), (east, south)) = (lon_lat(frame.min), lon_lat(frame.max));
         match self.writer {
             Writer::Folder(_) => {}
             Writer::MbTiles(db) => {
                 let mut rows = vec![
                     ("name", name),
-                    ("format", "png".into()),
+                    ("format", if is_vector { "pbf" } else { "png" }.into()),
                     ("type", "baselayer".into()),
                     ("version", "1".into()),
                     ("minzoom", first_zoom.to_string()),
@@ -146,6 +149,7 @@ impl Archive {
                     ("bounds", format!("{west:.6},{south:.6},{east:.6},{north:.6}")),
                     ("center", format!("{:.6},{:.6},{first_zoom}", (west + east) / 2.0, (south + north) / 2.0)),
                 ];
+                rows.extend(is_vector.then(|| ("json", serde_json::json!({ "vector_layers": vector_layers() }).to_string())));
                 rows.extend(credit.map(|credit| ("attribution", credit)));
                 for row in rows {
                     db.execute("INSERT INTO metadata VALUES(?, ?)", row)?;
@@ -168,7 +172,8 @@ impl Archive {
                 let (root, leaves) = directories(&entries);
                 let json = |text: &str| serde_json::Value::from(text).to_string();
                 let credit = credit.map_or(String::new(), |credit| format!(",\"attribution\":{}", json(&credit)));
-                let metadata = format!("{{\"name\":{},\"type\":\"baselayer\"{credit}}}", json(&name));
+                let layers = if is_vector { format!(",\"vector_layers\":{}", vector_layers()) } else { String::new() };
+                let metadata = format!("{{\"name\":{},\"type\":\"baselayer\"{credit}{layers}}}", json(&name));
                 file.write_all(metadata.as_bytes())?;
                 file.write_all(&leaves)?;
 
@@ -178,8 +183,9 @@ impl Archive {
                 for number in sizes.into_iter().chain([tiles, entries.len() as u64, contents]) {
                     start.extend(number.to_le_bytes());
                 }
-                // tiles in no particular order; nothing compressed again; PNG
-                start.extend([0, 1, 1, 2, first_zoom, last_zoom]);
+                // tiles in no particular order; directories as they are; tiles: gzip and MVT, or nothing more and PNG
+                let [compression, kind] = if is_vector { [2, 1] } else { [1, 2] };
+                start.extend([0, 1, compression, kind, first_zoom, last_zoom]);
                 let degrees = |degrees: f64| ((degrees * 1e7).round() as i32).to_le_bytes();
                 [west, south, east, north].iter().for_each(|&side| start.extend(degrees(side)));
                 start.push(first_zoom);
@@ -328,7 +334,7 @@ pub(crate) mod tests {
     fn many_tiles_are_found_through_several_directories() {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("a.pmtiles");
-        let about = About { name: "A \"b\"".into(), credit: None, first_zoom: 7, last_zoom: 7, frame: Frame { min: [0; 2], max: [u32::MAX; 2] } };
+        let about = About { name: "A \"b\"".into(), credit: None, first_zoom: 7, last_zoom: 7, frame: Frame { min: [0; 2], max: [u32::MAX; 2] }, is_vector: false };
         let mut archive = Archive::create(Container::PmTiles, &path, about).unwrap();
         let content = |x: u32, y: u32| if x < 64 { b"sea".to_vec() } else { format!("{x} {y}").repeat(1 + (x * y) as usize % 5).into_bytes() };
         for (x, y) in (0..128).flat_map(|x| (0..128).map(move |y| (x, y))) {

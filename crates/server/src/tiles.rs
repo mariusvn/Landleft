@@ -1,6 +1,7 @@
 //! The map as pictures: its tiles, for browsers and map programs, and what tells a page that some of them changed.
 //!
 //! - `/tiles/{style}/{zoom}/{x}/{y}.png`, or `{y}@2x.png` for fine screens; `/{zoom}/{x}/{y}.png` for the usual style.
+//! - `/tiles/{zoom}/{x}/{y}.mvt`: the same place as a vector tile, for programs that draw by themselves; `/tiles.json` tells them so.
 //! - `/live`: server-sent events. The first one gives the revision of the world, `{"now": 5}`; the others each change,
 //!   `{"revision": 6, "areas": [[left, top, right, bottom, first zoom, last zoom]]}` in units of `store::Place`. `null` instead
 //!   of areas is everywhere.
@@ -113,7 +114,7 @@ pub async fn tile(shared: Arc<Shared>, call: Call, address: Address) -> Response
     };
     let result = match work(ask).await.and_then(|result| result) {
         Ok(Ok((_asked, told, known))) => match told.await {
-            Ok(Ok(png)) => Ok(tile_answer(&png, known.as_deref())),
+            Ok(Ok(png)) => Ok(tile_answer("image/png", &png, known.as_deref())),
             Ok(Err(e)) => Err(Refusal::new(StatusCode::INTERNAL_SERVER_ERROR, format!("This tile cannot be drawn: {e}"))),
             // the world is being closed
             Err(_) => Err(Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "The server is stopping")),
@@ -124,12 +125,54 @@ pub async fn tile(shared: Arc<Shared>, call: Call, address: Address) -> Response
     api::open_to_sites(result.unwrap_or_else(Answer::from)).map(Body::from)
 }
 
-fn tile_answer(png: &[u8], known: Option<&str>) -> Answer {
+/// The address of a vector tile; None: it is not one.
+fn vector_address(path: &[String]) -> Option<Address> {
+    let [_, zoom, x, file] = path else { return None };
+    address(&[zoom.clone(), x.clone(), format!("{}.png", file.strip_suffix(".mvt")?)]).filter(|address| address.scale == 1 && address.is_in_world())
+}
+
+/// Made for each request: it takes a few milliseconds, and a map program keeps it until it changes.
+pub fn vector_tile(shared: &Shared, call: &Call) -> Result<Answer, Refusal> {
+    if !call.is_reading() {
+        return if call.method == Method::OPTIONS { Ok(api::preflight(call)) } else { Err(Refusal::new(StatusCode::METHOD_NOT_ALLOWED, "Tiles can only be read")) };
+    }
+    let snapshot = shared.world.read()?;
+    reader(shared, call, &snapshot)?;
+    let Address { zoom, x, y, .. } = vector_address(&call.path).ok_or_else(|| Refusal::not_found("There is no such tile"))?;
+    let tile = map::vector_tile(&snapshot, zoom, x, y)?;
+    let is_packed = call.accepts_gzip() && !tile.is_empty();
+    let tile = if is_packed { map::packed(&tile)? } else { tile };
+    let mut answer = tile_answer("application/vnd.mapbox-vector-tile", &tile, call.header(header::IF_NONE_MATCH));
+    if is_packed && answer.status() == StatusCode::OK {
+        answer.headers_mut().insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+    }
+    answer.headers_mut().insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
+    Ok(answer)
+}
+
+/// TileJSON: where the vector tiles are, and what they hold.
+pub fn description(shared: &Shared, call: &Call) -> Result<Answer, Refusal> {
+    let snapshot = shared.world.read()?;
+    reader(shared, call, &snapshot)?;
+    let host = call.host().ok_or_else(|| Refusal::bad_request("The Host header is required"))?;
+    let key = call.key.as_ref().map_or(String::new(), |key| format!("/k/{key}"));
+    let description = json!({
+        "tilejson": "3.0.0",
+        "name": snapshot.settings()?.name,
+        "tiles": [format!("{}://{host}{key}/tiles/{{z}}/{{x}}/{{y}}.mvt", shared.scheme())],
+        "minzoom": 0,
+        "maxzoom": LAST_ZOOM,
+        "vector_layers": map::vector_layers(),
+    });
+    Ok(answer("application/json; charset=utf-8", description.to_string().into_bytes()))
+}
+
+fn tile_answer(content_type: &'static str, png: &[u8], known: Option<&str>) -> Answer {
     let mut hasher = DefaultHasher::new();
     png.hash(&mut hasher);
     let tag = format!("\"{:016x}\"", hasher.finish());
     let is_known = known.is_some_and(|known| known.split(',').any(|known| known.trim().trim_start_matches("W/") == tag));
-    let mut answer = answer("image/png", if is_known { Vec::new() } else { png.to_vec() });
+    let mut answer = answer(content_type, if is_known { Vec::new() } else { png.to_vec() });
     if is_known {
         *answer.status_mut() = StatusCode::NOT_MODIFIED;
         answer.headers_mut().remove(header::CONTENT_TYPE);
@@ -247,13 +290,13 @@ mod tests {
 
     #[test]
     fn a_known_tile_is_not_sent_again() {
-        let first = tile_answer(b"png", None);
+        let first = tile_answer("image/png", b"png", None);
         let tag = first.headers()[header::ETAG].to_str().unwrap().to_string();
         assert_eq!((first.status(), first.body().as_slice()), (StatusCode::OK, &b"png"[..]));
         for known in [tag.clone(), format!("W/{tag}"), format!("\"x\", {tag}")] {
-            let again = tile_answer(b"png", Some(&known));
+            let again = tile_answer("image/png", b"png", Some(&known));
             assert!(again.status() == StatusCode::NOT_MODIFIED && again.body().is_empty() && again.headers()[header::ETAG] == tag);
         }
-        assert_eq!(tile_answer(b"other", Some(&tag)).status(), StatusCode::OK);
+        assert_eq!(tile_answer("image/png", b"other", Some(&tag)).status(), StatusCode::OK);
     }
 }

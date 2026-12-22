@@ -168,3 +168,28 @@ fn what_a_browser_left_is_not_drawn_and_editors_do_not_wait() {
     std::thread::sleep(Duration::from_millis(300));
     assert!(tiles.usage().drawn <= drawn + 1, "nobody wants them");
 }
+
+#[test]
+fn vector_tiles_hold_the_roads() {
+    // only the world is needed
+    let test = start();
+    // node 1 of `start_with` is there at zoom 14
+    let place = store::project(LAT, LON).map(|axis| axis >> 18);
+    let path = format!("/tiles/14/{}/{}.mvt", place[0], place[1]);
+    let reply = test.send("GET", &path, &[], "");
+    assert_eq!((reply.status, reply.header("content-type")), (200, Some("application/vnd.mapbox-vector-tile")));
+    let holds = |body: &[u8], text: &str| body.windows(text.len()).any(|window| window == text.as_bytes());
+    assert!(["roads", "highway", "canal_street"].iter().all(|text| holds(&reply.body, text)));
+    let packed = test.send("GET", &path, &[("Accept-Encoding", "gzip")], "");
+    assert_eq!(packed.header("content-encoding"), Some("gzip"));
+    let tag = reply.header("etag").unwrap();
+    assert_eq!(test.send("GET", &path, &[("If-None-Match", tag)], "").status, 304);
+    assert!(test.send("GET", "/tiles/14/0/0.mvt", &[], "").body.is_empty());
+    for none in ["/tiles/14/x/0.mvt", "/tiles/3/8/0.mvt", "/tiles/3/1.mvt", "/tiles/21/0/0.mvt"] {
+        assert_eq!(test.send("GET", none, &[], "").status, 404, "{none}");
+    }
+    let description = test.send("GET", "/tiles.json", &[], "").json();
+    assert_eq!(description["tiles"][0], format!("{}/tiles/{{z}}/{{x}}/{{y}}.mvt", test.server.address()));
+    assert_eq!(description["vector_layers"][3]["id"], "roads");
+    test.close();
+}

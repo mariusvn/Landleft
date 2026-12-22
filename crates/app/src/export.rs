@@ -46,7 +46,7 @@ pub struct Format {
     pub extension: Option<&'static str>,
 }
 
-pub static KINDS: [Kind; 2] = [tiles::KIND, data::KIND];
+pub static KINDS: [Kind; 3] = [tiles::KIND, tiles::VECTOR_KIND, data::KIND];
 
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub struct Estimate {

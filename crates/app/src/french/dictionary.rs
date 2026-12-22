@@ -58,6 +58,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("one of these", "au choix"),
     // export of the data
     ("OSM data", "Données OSM"),
+    ("Vector tiles", "Tuiles vectorielles"),
     ("PBF with history", "PBF avec historique"),
     ("XML with history", "XML avec historique"),
     ("Replace invented tags by the ones they are similar to", "Remplacer les tags inventés par ceux auxquels ils ressemblent"),

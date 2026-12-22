@@ -392,6 +392,8 @@ pub(crate) fn respond(shared: &Shared, call: &Call) -> Answer {
         ["oauth2", "revoke"] => oauth::revoke(shared, call),
         [".well-known", "oauth-authorization-server"] => oauth::metadata(shared, call),
         [""] => page::page(shared, call),
+        ["tiles"] if call.is_reading() && call.format == request::Format::Json => tiles::description(shared, call).map(api::open_to_sites),
+        ["tiles", .., file] if file.ends_with(".mvt") => tiles::vector_tile(shared, call).map(api::open_to_sites),
         ["presets"] if call.is_reading() => presets::presets(shared, call).map(api::open_to_sites),
         // without its last "/", the page would look for its tiles beside the key
         ["k", _] if call.is_reading() => Ok(page::add_slash(call)),

@@ -2912,6 +2912,7 @@ name = "map"
 version = "0.1.0"
 dependencies = [
  "cosmic-text",
+ "flate2",
  "i18n",
  "kurbo 0.13.2",
  "log",

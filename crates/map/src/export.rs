@@ -2,6 +2,7 @@
 //! never go through what it keeps: a large export would push out what people are looking at.
 
 use crate::archive::{About, Archive, Container, SMALL};
+use crate::vector;
 use crate::{Block, Compression, Fonts, Icons, Painter, Style, BLOCK_TILES, TILE};
 use std::collections::BTreeMap;
 use std::ops::RangeInclusive;
@@ -12,7 +13,8 @@ use store::{Base, Error, Frame, Result, Revision, World};
 
 pub struct TileExport<'a> {
     pub world: &'a World,
-    pub style: &'a Style,
+    /// None: vector tiles.
+    pub style: Option<&'a Style>,
     pub container: Container,
     pub frame: Frame,
     pub first_zoom: u8,
@@ -126,7 +128,7 @@ impl TileExport<'_> {
     /// stops everything with false.
     pub fn write(&self, path: &Path, progress: &mut dyn FnMut(u64) -> bool) -> Result<()> {
         let name = self.world.read()?.settings()?.name;
-        let about = About { name, credit: self.credit.clone(), first_zoom: self.first_zoom, last_zoom: self.last_zoom, frame: self.frame };
+        let about = About { name, credit: self.credit.clone(), first_zoom: self.first_zoom, last_zoom: self.last_zoom, frame: self.frame, is_vector: self.style.is_none() };
         let mut archive = Archive::create(self.container, path, about)?;
         let mut done = 0;
         let blocks = (self.first_zoom..=self.last_zoom).flat_map(|zoom| {
@@ -135,7 +137,10 @@ impl TileExport<'_> {
         });
         self.draw(blocks, &mut |block| {
             for (x, y, png) in &block.tiles {
-                archive.add(block.zoom, *x, *y, png)?;
+                // a vector tile with nothing in it is not there
+                if !png.is_empty() {
+                    archive.add(block.zoom, *x, *y, png)?;
+                }
             }
             done += block.tiles.len() as u64;
             if progress(done) { Ok(()) } else { Err(Error::Cancelled) }
@@ -172,27 +177,31 @@ impl TileExport<'_> {
 
     fn draw_block(&self, painter: &mut Painter, block: Block, revision: Revision, base: Base) -> Result<DrawnBlock> {
         let start = Instant::now();
-        let view = block.view(self.scale);
-        let mut shapes = Vec::new();
-        {
+        let side = block.tiles();
+        let (left, top) = (block.x * side, block.y * side);
+        let shapes = {
             // the date makes the picture the same however long the export lasts; holding one snapshot would let the journal grow
             let snapshot = self.world.read()?;
             if snapshot.settings()?.base != base {
                 return Err(Error::Changed);
             }
-            snapshot.shapes(view.frame(self.style), block.zoom, Some(revision), &mut |shape| {
-                shapes.push(shape);
-                Ok(())
-            })?;
-        }
-        let image = painter.draw(self.style, base, view, &shapes, 1);
+            let frame = self.style.map_or_else(|| vector::frame(block.zoom, left, top, side), |style| block.view(self.scale).frame(style));
+            vector::read(&snapshot, frame, block.zoom, Some(revision))?
+        };
+        let image = self.style.map(|style| painter.draw(style, base, block.view(self.scale), &shapes, 1));
+        let file = |x: u32, y: u32, rank: u32| match &image {
+            Some(image) => Ok(image.tile_png(TILE * self.scale, rank as usize, Compression::Balanced)),
+            None => {
+                let tile = vector::tile(&shapes, block.zoom, x, y);
+                if self.container == Container::Folder || tile.is_empty() { Ok(tile) } else { vector::packed(&tile) }
+            }
+        };
         let [columns, rows] = [0, 1].map(|axis| span(&self.frame, block.zoom, axis));
-        let side = block.tiles();
         let tiles = (0..side * side)
-            .map(|rank| (block.x * side + rank % side, block.y * side + rank / side, rank))
+            .map(|rank| (left + rank % side, top + rank / side, rank))
             .filter(|(x, y, _)| columns.contains(x) && rows.contains(y))
-            .map(|(x, y, rank)| (x, y, image.tile_png(TILE * self.scale, rank as usize, Compression::Balanced)))
-            .collect();
+            .map(|(x, y, rank)| Ok((x, y, file(x, y, rank)?)))
+            .collect::<Result<_>>()?;
         Ok(DrawnBlock { zoom: block.zoom, tiles, seconds: start.elapsed().as_secs_f64() })
     }
 }
@@ -222,7 +231,7 @@ mod tests {
         let style = Style::atlas();
         // from 10° W to 10° E, across the edge of four blocks at zoom 6
         let frame = Frame { min: store::project(100_000_000, -100_000_000), max: store::project(-100_000_000, 100_000_000) };
-        let export = |container, scale| TileExport { world: &world, style: &style, container, frame, first_zoom: 0, last_zoom: 6, scale, cores: 2, credit: Some("© O".into()) };
+        let export = |container, scale| TileExport { world: &world, style: Some(&style), container, frame, first_zoom: 0, last_zoom: 6, scale, cores: 2, credit: Some("© O".into()) };
         assert_eq!(export(Container::Folder, 1).tiles(), 1 + 4 + 4 + 4 + 4 + 4 + 16);
 
         let mut told = 0;
@@ -249,6 +258,24 @@ mod tests {
         export(Container::PmTiles, 2).write(&at("b.pmtiles"), &mut |_| true).unwrap();
         assert_eq!(pixels(&read_pmtiles(&std::fs::read(at("b.pmtiles")).unwrap(), 6, 32, 31).unwrap()).0, 512);
         assert!(matches!(export(Container::PmTiles, 1).write(&at("c.pmtiles"), &mut |_| false), Err(Error::Cancelled)));
+        // the same places as vector tiles, where the sea around has nothing
+        let vectors = |container| TileExport { style: None, ..export(container, 1) };
+        vectors(Container::Folder).write(&at("vectors"), &mut |_| true).unwrap();
+        vectors(Container::MbTiles).write(&at("v.mbtiles"), &mut |_| true).unwrap();
+        vectors(Container::PmTiles).write(&at("v.pmtiles"), &mut |_| true).unwrap();
+        let file = std::fs::read(at("vectors/6/32/31.mvt")).unwrap();
+        assert_eq!(file, vector::vector_tile(&world.read().unwrap(), 6, 32, 31).unwrap());
+        assert!(crate::vector::tests::read_tile(&file).iter().any(|feature| feature.0 == "land") && !at("vectors/6/30").exists());
+        let unpacked = |packed: &[u8]| {
+            let mut tile = Vec::new();
+            std::io::Read::read_to_end(&mut flate2::read::GzDecoder::new(packed), &mut tile).unwrap();
+            tile
+        };
+        let pmtiles = std::fs::read(at("v.pmtiles")).unwrap();
+        assert!(unpacked(&read_pmtiles(&pmtiles, 6, 32, 31).unwrap()) == file && pmtiles[98..100] == [2, 1]);
+        let vectors = rusqlite::Connection::open(at("v.mbtiles")).unwrap();
+        let row: Vec<u8> = vectors.query_row("SELECT tile_data FROM tiles WHERE zoom_level=6 AND tile_column=32 AND tile_row=32", [], |row| row.get(0)).unwrap();
+        assert_eq!(unpacked(&row), file);
         // everything is drawn to estimate so few
         let mut estimates = Vec::new();
         export(Container::Folder, 1).estimate(&mut |estimate| { estimates.push(estimate); true }).unwrap();

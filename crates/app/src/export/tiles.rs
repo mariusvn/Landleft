@@ -1,4 +1,4 @@
-//! Export of tiles: pictures, as the server gives them.
+//! Export of tiles as the server gives them: pictures, or vectors for programs that draw by themselves.
 
 use super::{in_words, Estimate, Format, Kind, Order};
 use crate::app::App;
@@ -11,15 +11,17 @@ use ui::dialog;
 pub const KIND: Kind = Kind {
     word: "tiles",
     label: || tr!("Tiles"),
-    formats: &[
-        Format { label: || tr!("Folder"), extension: None },
-        Format { label: || "MBTiles", extension: Some("mbtiles") },
-        Format { label: || "PMTiles", extension: Some("pmtiles") },
-    ],
+    formats: &FORMATS,
     rows,
     estimate,
     run,
 };
+pub const VECTOR_KIND: Kind = Kind { word: "vector", label: || tr!("Vector tiles"), rows: zoom_row, ..KIND };
+const FORMATS: [Format; 3] = [
+    Format { label: || tr!("Folder"), extension: None },
+    Format { label: || "MBTiles", extension: Some("mbtiles") },
+    Format { label: || "PMTiles", extension: Some("pmtiles") },
+];
 const CONTAINERS: [Container; 3] = [Container::Folder, Container::MbTiles, Container::PmTiles];
 
 fn rows(app: &mut App, ui: &mut Ui) {
@@ -62,7 +64,7 @@ fn export_of(order: &Order) -> Result<TileExport<'_>, String> {
     let choices = &order.choices;
     Ok(TileExport {
         world: &order.world,
-        style: &order.style,
+        style: (choices.kind().word == KIND.word).then_some(&*order.style),
         container: CONTAINERS[choices.format],
         frame: order.frame()?,
         first_zoom: choices.first_zoom,

@@ -193,10 +193,9 @@ personal address holding a key (ROADMAP 2): to try in block A3.
 - **A page at `/`** shows the map to friends who have no editor, and follows the edits by itself.
 - **The landleft window shows these same tiles**, with the code rosm already has for its imagery. What you see is
   exactly what the others get, and there is only one renderer to write.
-- **Vector tiles** at `/tiles/{z}/{x}/{y}.mvt`, for MapLibre, QGIS and other tools. Standard tags follow the
-  **Shortbread 1.0** layers (documented, CC0, free styles exist); invented tags go in an extra layer with all their
-  tags. A MapLibre style is generated from the landleft style for colours, widths and labels; effects MapLibre lacks
-  are simplified there, never in the PNG.
+- **Vector tiles** at `/tiles/{z}/{x}/{y}.mvt`, described by `/tiles.json`, for MapLibre, QGIS and other tools: one layer per
+  subject, with all the tags. An invented tag keeps its own name, in the layer of the one it is similar to. Not built: the names
+  of the Shortbread layers, and a MapLibre style generated from the landleft style.
 
 **Measured** (2026-12-22, `landleft serve`, all of Languedoc, 20 cores of which 10 draw, 35 tiles around the centre of a town,
 nothing kept beforehand):
