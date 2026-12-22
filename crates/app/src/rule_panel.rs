@@ -101,7 +101,7 @@ fn number(ui: &mut Ui, value: &mut f64, range: std::ops::RangeInclusive<f64>, sp
 }
 
 /// A field that gives what was typed once it is left, if it can be read. What cannot stays there, outlined in red.
-fn typed<T>(ui: &mut Ui, id: Id, shown: &str, width: f32, read: impl FnOnce(&str) -> Result<T, String>) -> Option<T> {
+pub fn typed<T>(ui: &mut Ui, id: Id, shown: &str, width: f32, read: impl FnOnce(&str) -> Result<T, String>) -> Option<T> {
     let being_typed = ui.data(|data| data.get_temp::<String>(id));
     let is_typing = being_typed.is_some();
     let mut text = being_typed.unwrap_or_else(|| shown.to_string());

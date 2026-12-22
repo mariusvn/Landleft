@@ -68,4 +68,16 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Only the first {count} are shown", "Seuls les {count} premiers sont affichés"),
     ("Go to Coordinates", "Aller aux coordonnées"),
     ("Latitude then longitude, or the address of a map", "Latitude puis longitude, ou l'adresse d'une carte"),
+    // the Palette
+    ("{count} colours", "{count} couleurs"),
+    ("{count} colour", "{count} couleur"),
+    ("New colour", "Nouvelle couleur"),
+    ("A name is one word", "Un nom est un seul mot"),
+    ("Delete", "Supprimer"),
+    ("It is still used", "Elle est encore utilisée"),
+    ("Typed in rules", "Écrites dans des règles"),
+    ("Give it a name", "Lui donner un nom"),
+    ("{count} rules", "{count} règles"),
+    ("{count} rule", "{count} règle"),
+    ("edited", "modifiée"),
 ];

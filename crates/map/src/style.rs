@@ -425,6 +425,28 @@ rule!(
     icon "icon": Icon,
 );
 
+impl Rule {
+    fn colours_mut(&mut self) -> impl Iterator<Item = &mut Colour> {
+        let plain = [
+            self.fill.as_mut().map(|fill| &mut fill.colour),
+            self.hatch.as_mut().map(|hatch| &mut hatch.colour),
+            self.pattern.as_mut().map(|pattern| &mut pattern.colour),
+            self.line.as_mut().map(|line| &mut line.colour),
+            self.outline.as_mut().map(|outline| &mut outline.colour),
+            self.shadow.as_mut().map(|shadow| &mut shadow.colour),
+            self.centre.as_mut().map(|centre| &mut centre.colour),
+            self.ticks.as_mut().map(|ticks| &mut ticks.colour),
+            self.symbols.as_mut().map(|symbols| &mut symbols.colour),
+            self.arrows.as_mut().map(|arrows| &mut arrows.colour),
+            self.shore.as_mut().map(|shore| &mut shore.colour),
+        ];
+        let label = self.label.as_mut().map(|label| [Some(&mut label.colour), label.halo.as_mut(), None]);
+        let shield = self.shield.as_mut().map(|shield| [Some(&mut shield.colour), Some(&mut shield.fill), shield.outline.as_mut()]);
+        let icon = self.icon.as_mut().map(|icon| [icon.colour.as_mut(), icon.halo.as_mut(), None]);
+        plain.into_iter().chain([label, shield, icon].into_iter().flatten().flatten()).flatten()
+    }
+}
+
 /// Tags about the data, not about the thing, as when shapes are prepared: alone, they draw nothing.
 fn tells_something(key: &str, value: &str) -> bool {
     let about_data = ["FIXME", "attribution", "comment", "converted_by", "created_by", "fixme", "note", "source"].contains(&key.split(':').next().unwrap_or(key));
@@ -600,6 +622,30 @@ impl Style {
         found
     }
 
+    /// How many rules use each colour, the two backgrounds counting as one each.
+    pub fn colour_uses(&self) -> HashMap<Paint, usize> {
+        let mut uses = HashMap::new();
+        for rule in &self.rules {
+            let mut rule = rule.clone();
+            let paints: std::collections::HashSet<Paint> = rule.colours_mut().map(|colour| colour.paint.clone()).collect();
+            paints.into_iter().for_each(|paint| *uses.entry(paint).or_default() += 1);
+        }
+        for ground in [&self.land, &self.ocean] {
+            *uses.entry(ground.paint.clone()).or_default() += 1;
+        }
+        uses
+    }
+
+    /// Puts a colour everywhere another one is used; how much each lets through stays.
+    pub fn repaint(&mut self, from: &Paint, to: &Paint) {
+        let grounds = [&mut self.land, &mut self.ocean];
+        for colour in self.rules.iter_mut().flat_map(Rule::colours_mut).chain(grounds) {
+            if colour.paint == *from {
+                colour.paint = to.clone();
+            }
+        }
+    }
+
     pub fn background(&self, base: Base) -> &Colour {
         match base {
             Base::Land => &self.land,
@@ -737,6 +783,27 @@ mod tests {
         let style = style("group Invented tags\nrule any Any\n  for line *\ngroup Roads\nrule road Road\n  for line highway=*\n  zooms 12-20");
         assert!(style.rules_for(&shape(Geometry::Line, &[("highway", "path")]), 10).is_empty());
         assert_eq!(style.rules_for(&shape(Geometry::Line, &[("canal", "path")]), 10)[0].id, "any");
+    }
+
+    #[test]
+    fn no_use_of_a_colour_is_forgotten() {
+        for (_, mut style) in crate::built_in_styles() {
+            let named: Vec<Paint> = style.palette.iter().map(|swatch| Paint::Named(swatch.name.clone())).collect();
+            let uses = style.colour_uses();
+            for (paint, swatch) in named.iter().zip(style.palette.clone()) {
+                style.repaint(paint, &Paint::Named(format!("new-{}", swatch.name)));
+                assert!(uses.contains_key(paint), "{} has {} for nothing", style.name, swatch.name);
+            }
+            style.palette.iter_mut().for_each(|swatch| swatch.name.insert_str(0, "new-"));
+            // the text tells of every name that is not in the palette
+            assert_eq!(Style::parse(&style.to_string()).1, []);
+        }
+        // every effect there is, each with its colours
+        let all = "background land $a\nbackground ocean $a\ncolour a #111111\ngroup Roads\nrule r R\n  for line x=y\n  fill $a\n  hatch $a\n  pattern dot, colour $a\n  line $a\n  outline $a\n  shadow $a\n  centre $a\n  ticks $a\n  symbols dot, colour $a\n  arrows $a\n  shore $a\n  label name, colour $a, halo $a\n  shield ref, colour $a, fill $a, outline $a\n  icon auto, colour $a, halo $a\n";
+        let mut style = style(all);
+        assert_eq!(style.colour_uses()[&Paint::Named("a".into())], 3);
+        style.repaint(&Paint::Named("a".into()), &Paint::Exact([1, 2, 3]));
+        assert!(!style.to_string().contains("$a"), "{}", style.to_string());
     }
 
     #[test]

@@ -278,8 +278,9 @@ fn footer(app: &mut App, ui: &mut Ui) {
             let (lat, lon) = lat_lon([(min[0] + max[0]) / 2.0, (min[1] + max[1]) / 2.0]);
             let mut view = app.world.as_ref().and_then(|world| world.view).unwrap_or(MapView::whole_world(app.map_rect));
             view.fit([min, max]);
-            // the usual address of a server that is stopped
-            ui.ctx().copy_text(format!("http://127.0.0.1:8080/#{}/{lat:.6}/{lon:.6}", view.level()));
+            // the usual one when it is stopped
+            let address = app.server_address().unwrap_or_else(|| format!("http://127.0.0.1:{}", server::Options::default().port));
+            ui.ctx().copy_text(format!("{}/#{}/{lat:.6}/{lon:.6}", address.trim_end_matches('/'), view.level()));
             app.status = Some((tr!("Link copied").into(), false));
         }
     });
