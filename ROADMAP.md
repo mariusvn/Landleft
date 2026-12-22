@@ -51,14 +51,13 @@ world.
 never with the clock. Object versions, tag counts, changeset counts and areas are in the file from the first version. The tables
 of shapes, styles and dictionary are added by their own blocks (D1, Y1, Y6), before any release: adding a table converts nothing.
 
-Two decisions the mock-ups bring up:
+Two decisions the mock-ups brought up:
 
-- **Font.** Atlas is drawn with Segoe UI, which belongs to Windows and cannot be shipped. The map would differ on macOS and
-  on a rented server. Choose a free font before tuning styles: names change width, therefore place. Proposed: Noto Sans,
-  for the number of scripts it covers.
+- **Font.** Settled: landleft ships Noto Sans and Noto Serif, so that a map looks the same on every computer. Alphabets they
+  lack (Arabic, Hebrew, Chinese...) still come from the system's fonts.
 - **JOSM on a private world.** The dialog proposes a login by password, but JOSM then **downloads without identifying
-  itself** (PLAN 3.2). Proposed: a personal address containing a key, `http://…/k/<key>/api`, given by Connect an Editor.
-  To try with a real JOSM in A3, before drawing the dialog.
+  itself** (PLAN 3.2). The server takes a personal address containing a key, `http://…/k/<key>/api`, which Connect an Editor
+  will give. To try with a real JOSM before drawing the dialog.
 
 ---
 
@@ -71,8 +70,7 @@ Two decisions the mock-ups bring up:
 | F2 | **Casing `ui`**: docked panels, toolbar button, status bar cells, shortcuts file, command palette | 3 | – | 7 | a demo window docks, detaches and reopens its panels |
 | F3 | Frame: menus, toolbar, mode palette, three layouts, status bar, welcome card, French; `--screenshot` and `--script` as in rosm | 2 | F1 F2 | 7 | Welcome and the empty window match the mock-ups |
 
-**Built on 2026-12-22**: F1 on `main`; F2 on Casing's `feature/program-frame`; F3 on `feature/f3-window`, both to be tried and merged. Until
-S1 there is no world to open: what depends on one is greyed out, and its panels say so.
+**Built on 2026-12-22**, and merged. What later blocks bring is greyed out, and its panels say so.
 
 F2 existed in rosm, written for its own `App` type. It is rewritten in Casing for any program. **rosm moves onto it later**, in its
 own time: nothing here waits for that.
@@ -98,7 +96,9 @@ own time: nothing here waits for that.
 **A1 to A4 are built** (2026-12-22), but for the real JOSM session. The real rosm window logged in, downloaded a town, uploaded a new way,
 and a second one found it. To try it: `landleft import town.landleft extract.osm`, then `landleft serve town.landleft`.
 
-Until R1, rosm connects with the `ROSM_SERVER` variable.
+**R1 is built** (2026-12-22), on the branches `feature/private-server` of rosm and Casing: Preferences → Connection → Private
+server. Data stays tied to the world it came from (`Landleft-World`, sent with every answer), so two worlds served in turn at one
+address are never mixed. The button of landleft that calls rosm comes with W1 ("Connect an Editor").
 
 ### Map
 | Id | Block | Size | Needs | Slack | Done when |
@@ -110,10 +110,12 @@ Until R1, rosm connects with the `ROSM_SERVER` variable.
 | D5 | Land and sea, open coastlines | 2 | D1 | 6 | a broken coastline is reported and floods nothing |
 | **D6** | Live: upload → shapes → stale tiles → new image, tag counts | 2 | S3 D3 | **0** | the change shows by itself; after 1,000 random uploads the shapes equal a full rebuild |
 
-**D2, D3 and D6 are built** (2026-12-22). `landleft serve town.landleft` shows the world at `http://127.0.0.1:8080/`, with
+**D1 to D6 are built** (2026-12-22). `landleft serve town.landleft` shows the world at `http://127.0.0.1:8080/`, with
 `--style chart`, `night` or a style file. After 1,000 random uploads over HTTP, coastlines and block edges included, every tile
 served is the one that would be drawn from nothing (`crates/server/tests/live.rs`; twenty other worlds with `--ignored`). Still to
 do for D2: look at the pictures on macOS and Linux.
+
+D5 lists the open coastlines; W3 will show them. An extract whose coast is cut at its edge starts as land: its sea is not filled.
 
 Shapes live in `store`, not in `map`: they change in the same transaction as the objects, so the map can never be out of step
 with the data. `map` only draws them.
@@ -201,7 +203,6 @@ Never drop: D6's comparison with a full rebuild, A4, "a refused upload leaves no
 ---
 
 ## 6. Next three actions
-1. Answer the two decisions of section 2 (font, address with a key). Neither blocks S1.
-2. Try F3, then merge it and Casing's branch.
-3. **S1**: write down the tables and public functions first, have them read, then the code. It is the block all the others
-   stand on.
+1. Try D and R1 together: map in rosm on one screen, see it appear in landleft on the other. Then merge them.
+2. **H1**, the map at any date: next on the critical path. Its data are already in the world file.
+3. **W1**: World, Changesets, Server and Connect an Editor, so that nothing needs the command line any more.

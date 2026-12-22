@@ -6,12 +6,23 @@ whole history of its edits. No Docker, no database to install, no scheduled jobs
 You map with [rosm](https://github.com/mariusvn/ROSM) or JOSM; landleft stores the world and shows it.
 
 > [!WARNING]
-> **Not usable yet.** The window opens, with its panels, layouts and shortcuts, but there is no world to put in it: see
-> [ROADMAP.md](ROADMAP.md) for what exists and what comes next.
+> **Early days.** Worlds can be made, imported, looked at and edited from rosm, but the format of their files may still change
+> without a way to convert them: keep your data elsewhere too. See [ROADMAP.md](ROADMAP.md) for what exists and what comes next.
 
 ![Mock-up of the Style layout: rules on the left, the map, the selected rule on the right](docs/mockups/style.png)
 
 *A mock-up of the planned window, not a screenshot. Map data © OpenStreetMap contributors.*
+
+## Trying it
+Open the window and make a world, or import an `.osm` or `.osm.pbf` file from the File menu. The server is still started from a
+terminal:
+
+```
+landleft serve town.landleft
+```
+
+It gives an address: a browser shows the map there, and an editor works on it (in rosm: Preferences → Connection → Private
+server). `landleft new`, `import` and `password` do the rest; `--network` lets other computers in.
 
 ## Documents
 | File | Holds |
