@@ -4,3 +4,20 @@ version = "0.1.0"
 edition = "2024"
 license = "MIT"
 publish = false
+
+[dependencies]
+i18n = { workspace = true }
+osm = { workspace = true }
+ui = { workspace = true }
+eframe = { version = "0.34", default-features = false, features = ["wgpu", "default_fonts", "accesskit", "persistence", "x11", "wayland"] }
+egui = "0.34"
+egui_extras = { version = "0.34", default-features = false, features = ["svg"] }
+env_logger = "0.11"
+
+# build.rs runs it only when building for Windows, but must compile on every host
+[build-dependencies]
+winresource = "0.1"
+
+# already built for winit
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.52", features = ["Win32_System_Console"] }

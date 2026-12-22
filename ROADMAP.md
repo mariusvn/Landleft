@@ -67,8 +67,11 @@ Two decisions the mock-ups bring up:
 | F2 | **Casing `ui`**: docked panels, toolbar button, status bar cells, shortcuts file, command palette | 3 | – | 7 | a demo window docks, detaches and reopens its panels |
 | F3 | Frame: menus, toolbar, mode palette, three layouts, status bar, welcome card, French; `--screenshot` and `--script` as in rosm | 2 | F1 F2 | 7 | Welcome and the empty window match the mock-ups |
 
-F2 exists in rosm but is written for its own `App` type. It is rewritten in Casing for any program. **rosm moves onto it later**,
-in its own time: nothing here waits for that.
+**Built on 2026-12-22**: F1 on `main`; F2 on Casing's `feature/program-frame`; F3 on `feature/f3-window`, both to be tried and merged. Until
+S1 there is no world to open: what depends on one is greyed out, and its panels say so.
+
+F2 existed in rosm, written for its own `App` type. It is rewritten in Casing for any program. **rosm moves onto it later**, in its
+own time: nothing here waits for that.
 
 ### Data
 | Id | Block | Size | Needs | Slack | Done when |
@@ -181,7 +184,7 @@ Never drop: D6's comparison with a full rebuild, A4, "a refused upload leaves no
 ---
 
 ## 6. Next three actions
-1. Answer the two decisions of section 2 (font, address with a key). Neither blocks F1.
-2. **F1**: the repository.
+1. Answer the two decisions of section 2 (font, address with a key). Neither blocks S1.
+2. Try F3, then merge it and Casing's branch.
 3. **S1**: write down the tables and public functions first, have them read, then the code. It is the block all the others
    stand on.

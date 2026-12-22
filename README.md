@@ -6,7 +6,8 @@ whole history of its edits. No Docker, no database to install, no scheduled jobs
 You map with [rosm](https://github.com/mariusvn/ROSM) or JOSM; landleft stores the world and shows it.
 
 > [!WARNING]
-> **Nothing works yet.** The project is at its first steps: see [ROADMAP.md](ROADMAP.md) for what exists and what comes next.
+> **Not usable yet.** The window opens, with its panels, layouts and shortcuts, but there is no world to put in it: see
+> [ROADMAP.md](ROADMAP.md) for what exists and what comes next.
 
 ![Mock-up of the Style layout: rules on the left, the map, the selected rule on the right](docs/mockups/style.png)
 

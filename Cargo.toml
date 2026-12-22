@@ -6,9 +6,9 @@ exclude = ["trials"]
 
 # Shared with rosm, all pinned to the same commit (CLAUDE.md, "Shared crates")
 [workspace.dependencies]
-i18n = { git = "https://github.com/mariusvn/Casing", rev = "cda4b81acddd274fb787cf49bdf84740b734653b" }
-osm = { git = "https://github.com/mariusvn/Casing", rev = "cda4b81acddd274fb787cf49bdf84740b734653b" }
-ui = { git = "https://github.com/mariusvn/Casing", rev = "cda4b81acddd274fb787cf49bdf84740b734653b" }
+i18n = { git = "https://github.com/mariusvn/Casing", rev = "42217bb51f324a572a9f2d9989db365843cb94c5" }
+osm = { git = "https://github.com/mariusvn/Casing", rev = "42217bb51f324a572a9f2d9989db365843cb94c5" }
+ui = { git = "https://github.com/mariusvn/Casing", rev = "42217bb51f324a572a9f2d9989db365843cb94c5" }
 
 [profile.dev]
 opt-level = 1

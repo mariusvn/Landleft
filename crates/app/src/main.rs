@@ -1,6 +1,94 @@
-/// From the `VERSION` file at the root of the repository.
+// Release builds are a Windows GUI program: no console window opens with them (debug builds keep theirs).
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod action;
+mod app;
+mod french;
+mod panels;
+mod welcome;
+
+use std::path::PathBuf;
+use ui::startup;
+
+/// From the `VERSION` file at the root of the repository (bumped at each release).
 const VERSION: &str = include_str!("../../../VERSION").trim_ascii();
 
-fn main() {
-    println!("landleft {VERSION}");
+#[derive(Default)]
+pub struct Args {
+    /// Draw the window, save a PNG of it and quit (visual checks).
+    screenshot: Option<PathBuf>,
+    /// Synthetic input (see `ui::automation`).
+    script: Option<String>,
+    /// Actions to run at start (names of keymap.txt).
+    exec: Vec<String>,
+    size: Option<[f32; 2]>,
+    /// Show the welcome card in an automated run; it stays off there otherwise.
+    welcome: bool,
+    language: Option<i18n::Language>,
+}
+
+const USAGE: &str = "usage: landleft [--lang en|fr] [--size WxH] [--screenshot out.png] [--script \"click 10 10; key F11\"] [--exec Action,Action] [--welcome]";
+
+fn parse_args(mut words: impl Iterator<Item = String>) -> Result<Args, String> {
+    let mut args = Args::default();
+    while let Some(word) = words.next() {
+        let mut value = || words.next().ok_or(format!("{word}: value expected"));
+        match word.as_str() {
+            "--screenshot" => args.screenshot = Some(value()?.into()),
+            "--script" => args.script = Some(value()?),
+            "--exec" => args.exec = value()?.split(',').map(str::to_string).collect(),
+            "--lang" => args.language = Some(i18n::Language::from_code(&value()?).ok_or("--lang en|fr")?),
+            "--welcome" => args.welcome = true,
+            "--size" => {
+                let size = value()?;
+                let (width, height) = size.split_once('x').ok_or("--size 1600x960")?;
+                args.size = Some([width.parse().map_err(|_| "--size: bad width")?, height.parse().map_err(|_| "--size: bad height")?]);
+            }
+            _ => return Err(format!("unknown option {word}")),
+        }
+    }
+    Ok(args)
+}
+
+fn main() -> eframe::Result {
+    // started from a terminal: print there; started from the Start menu: nothing to attach to
+    #[cfg(all(windows, not(debug_assertions)))]
+    // SAFETY: plain Win32 call without pointers
+    unsafe {
+        windows_sys::Win32::System::Console::AttachConsole(windows_sys::Win32::System::Console::ATTACH_PARENT_PROCESS);
+    }
+    env_logger::init();
+    osm::set_program(osm::Program { name: "landleft", version: VERSION, description: "Your own OpenStreetMap server" });
+    i18n::add_french(french::CATALOGS);
+    let args = parse_args(std::env::args().skip(1)).unwrap_or_else(|e| {
+        eprintln!("landleft: {e}\n{USAGE}");
+        std::process::exit(2);
+    });
+    let automated = args.screenshot.is_some() || args.script.is_some();
+    let settings = if automated { Default::default() } else { startup::saved_settings() };
+    // before any text is drawn, the native loading card included; the first call wins
+    let saved_language = settings.get("language").and_then(|code| i18n::Language::from_code(code));
+    i18n::set_language(args.language.or(saved_language).unwrap_or_default());
+    let window = startup::MainWindow {
+        icon: include_bytes!("../../../assets/landleft-256.png"),
+        logo: welcome::LOGO,
+        size: args.size.unwrap_or([1500.0, 950.0]),
+        min_size: [800.0, 500.0],
+        splash: !automated,
+        automated,
+    };
+    eframe::run_native("landleft", startup::options(window, &settings), Box::new(move |cc| Ok(Box::new(app::App::new(cc, args)))))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_the_command_line() {
+        let parse = |line: &str| parse_args(line.split_whitespace().map(str::to_string));
+        let args = parse("--size 1600x960 --lang fr --exec LayoutStyle,Shortcuts").unwrap();
+        assert_eq!((args.size, args.language, args.exec.len()), (Some([1600.0, 960.0]), Some(i18n::Language::French), 2));
+        assert!(parse("--size 1600").is_err() && parse("--lang xx").is_err() && parse("--screenshot").is_err() && parse("world.landleft").is_err());
+    }
 }

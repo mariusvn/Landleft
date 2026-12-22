@@ -1,0 +1,116 @@
+//! landleft's panels and the three layouts of the window.
+
+use crate::app::App;
+use egui::Ui;
+use i18n::tr;
+use ui::panels::{self, Dock, Fit, PanelHost, PanelId, PanelState, Panels};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Panel {
+    World,
+    Changesets,
+    Problems,
+    Style,
+    Palette,
+    SavedViews,
+    Rule,
+    Object,
+    Timeline,
+}
+
+/// `panel as usize` is its `PanelId`, also in the saved settings: new panels go at the end.
+pub const ALL: [Panel; 9] =
+    [Panel::World, Panel::Changesets, Panel::Problems, Panel::Style, Panel::Palette, Panel::SavedViews, Panel::Rule, Panel::Object, Panel::Timeline];
+
+impl Panel {
+    pub fn title(self) -> &'static str {
+        match self {
+            Panel::World => tr!("World"),
+            Panel::Changesets => tr!("Changesets"),
+            Panel::Problems => tr!("Problems"),
+            Panel::Style => tr!("Style"),
+            Panel::Palette => tr!("Palette"),
+            Panel::SavedViews => tr!("Saved views"),
+            Panel::Rule => tr!("Rule"),
+            Panel::Object => tr!("Object"),
+            Panel::Timeline => tr!("Timeline"),
+        }
+    }
+
+    /// Where it opens, and its height in a column.
+    fn place(self) -> (Dock, f32) {
+        match self {
+            Panel::World => (Dock::Right, 132.0),
+            Panel::Changesets => (Dock::Right, 200.0),
+            Panel::Problems => (Dock::Right, 160.0),
+            Panel::Style => (Dock::Left, 300.0),
+            Panel::Palette => (Dock::Left, 150.0),
+            Panel::SavedViews | Panel::Timeline => (Dock::Bottom, 170.0),
+            Panel::Rule => (Dock::Right, 300.0),
+            Panel::Object => (Dock::Right, 240.0),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Layout {
+    Watch,
+    Style,
+    History,
+}
+
+impl Layout {
+    pub const ALL: [Layout; 3] = [Layout::Watch, Layout::Style, Layout::History];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Layout::Watch => tr!("Watch"),
+            Layout::Style => tr!("Style"),
+            Layout::History => tr!("History"),
+        }
+    }
+
+    /// The panels this layout opens the first time (UI.md, 2.1), with the sizes of the mock-ups.
+    pub fn panels(self) -> Panels {
+        let (open, first_sizes): (&[Panel], _) = match self {
+            Layout::Watch => (&[Panel::World, Panel::Changesets, Panel::Problems], [340.0, 276.0, 186.0]),
+            Layout::Style => (&[Panel::Style, Panel::Rule, Panel::Palette, Panel::SavedViews], [320.0, 276.0, 186.0]),
+            Layout::History => (&[Panel::Changesets, Panel::Object, Panel::Timeline], [340.0, 276.0, 166.0]),
+        };
+        let state = |panel: Panel| PanelState::new(open.contains(&panel), panel.place().0, panel.place().1);
+        Panels::new(ALL.into_iter().map(state).collect(), first_sizes)
+    }
+}
+
+impl PanelHost for App {
+    fn panels(&mut self) -> &mut Panels {
+        &mut self.layouts[self.layout as usize]
+    }
+
+    fn panel_title(&self, panel: PanelId) -> &'static str {
+        ALL[panel].title()
+    }
+
+    fn panel_body(&mut self, ui: &mut Ui, _panel: PanelId) {
+        panels::message(ui, tr!("No world open"));
+    }
+
+    fn panel_fit(&self, panel: PanelId) -> Fit {
+        if matches!(ALL[panel], Panel::Problems | Panel::Style | Panel::Rule | Panel::Object) { Fit::Stretch } else { Fit::Scroll }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn layouts_open_what_ui_md_says() {
+        for (i, panel) in ALL.into_iter().enumerate() {
+            assert_eq!(panel as usize, i);
+            assert!(Layout::ALL.iter().any(|layout| layout.panels().state(i).open), "{panel:?} is in no layout");
+        }
+        assert!(Layout::Style.panels().any(Dock::Left) && Layout::Style.panels().any(Dock::Bottom));
+        assert!(!Layout::Watch.panels().any(Dock::Left) && !Layout::Watch.panels().any(Dock::Bottom));
+    }
+}

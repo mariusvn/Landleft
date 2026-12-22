@@ -1,0 +1,17 @@
+//! landleft's own French texts, one file per area; those of the shared crates are in Casing.
+
+use i18n::Entries;
+
+mod actions;
+mod window;
+
+pub const CATALOGS: &[Entries] = &[actions::ENTRIES, window::ENTRIES];
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn every_ui_string_has_a_french_translation() {
+        let crates_directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        i18n::check::assert_translated(crates_directory, super::CATALOGS);
+    }
+}
