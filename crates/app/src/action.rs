@@ -64,7 +64,15 @@ impl Action {
     pub fn is_built(self) -> bool {
         matches!(
             self,
-            Exit | CommandPalette
+            NewWorld
+                | OpenWorld
+                | Import
+                | CloseWorld
+                | ZoomIn
+                | ZoomOut
+                | ZoomWorld
+                | Exit
+                | CommandPalette
                 | Preferences
                 | HidePanels
                 | LayoutWatch

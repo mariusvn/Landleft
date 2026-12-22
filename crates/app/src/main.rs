@@ -5,7 +5,13 @@ mod action;
 mod app;
 mod command;
 mod french;
+mod job;
+mod map_style;
+mod map_ui;
+mod open_world;
 mod panels;
+mod textures;
+mod view;
 mod welcome;
 
 use std::collections::HashMap;
@@ -17,6 +23,10 @@ const VERSION: &str = include_str!("../../../VERSION").trim_ascii();
 
 #[derive(Default)]
 pub struct Args {
+    /// The world to open.
+    world: Option<PathBuf>,
+    /// Zoom, latitude and longitude to show it at (visual checks).
+    view: Option<[f64; 3]>,
     /// Draw the window, save a PNG of it and quit (visual checks).
     screenshot: Option<PathBuf>,
     /// Synthetic input (see `ui::automation`).
@@ -29,7 +39,7 @@ pub struct Args {
     language: Option<i18n::Language>,
 }
 
-const USAGE: &str = "usage: landleft [--lang en|fr] [--size WxH] [--screenshot out.png] [--script \"click 10 10; key F11\"] [--exec Action,Action] [--welcome]";
+const USAGE: &str = "usage: landleft [world.landleft] [--view zoom/lat/lon] [--lang en|fr] [--size WxH] [--screenshot out.png] [--script \"click 10 10; key F11\"] [--exec Action,Action] [--welcome]";
 
 fn parse_args(mut words: impl Iterator<Item = String>) -> Result<Args, String> {
     let mut args = Args::default();
@@ -40,13 +50,19 @@ fn parse_args(mut words: impl Iterator<Item = String>) -> Result<Args, String> {
             "--script" => args.script = Some(value()?),
             "--exec" => args.exec = value()?.split(',').map(str::to_string).collect(),
             "--lang" => args.language = Some(i18n::Language::from_code(&value()?).ok_or("--lang en|fr")?),
+            "--view" => {
+                let numbers: Vec<f64> = value()?.split('/').filter_map(|number| number.parse().ok()).collect();
+                args.view = Some(numbers.try_into().ok().filter(|view: &[f64; 3]| (0.0..=view::LAST_ZOOM).contains(&view[0])).ok_or("--view 14/43.41/3.7")?);
+            }
             "--welcome" => args.welcome = true,
             "--size" => {
                 let size = value()?;
                 let (width, height) = size.split_once('x').ok_or("--size 1600x960")?;
                 args.size = Some([width.parse().map_err(|_| "--size: bad width")?, height.parse().map_err(|_| "--size: bad height")?]);
             }
-            _ => return Err(format!("unknown option {word}")),
+            option if option.starts_with('-') => return Err(format!("unknown option {option}")),
+            _ if args.world.is_some() => return Err("only one world".into()),
+            _ => args.world = Some(word.into()),
         }
     }
     Ok(args)
@@ -104,6 +120,9 @@ mod tests {
         let parse = |line: &str| parse_args(line.split_whitespace().map(str::to_string));
         let args = parse("--size 1600x960 --lang fr --exec LayoutStyle,Shortcuts").unwrap();
         assert_eq!((args.size, args.language, args.exec.len()), (Some([1600.0, 960.0]), Some(i18n::Language::French), 2));
-        assert!(parse("--size 1600").is_err() && parse("--lang xx").is_err() && parse("--screenshot").is_err() && parse("world.landleft").is_err());
+        assert!(parse("--size 1600").is_err() && parse("--lang xx").is_err() && parse("--screenshot").is_err() && parse("a.landleft b.landleft").is_err() && parse("--word").is_err());
+        let args = parse("w.landleft --view 14.5/43.41/-3.7").unwrap();
+        assert_eq!((args.world, args.view), (Some("w.landleft".into()), Some([14.5, 43.41, -3.7])));
+        assert!(parse("--view 14/43").is_err() && parse("--view 30/0/0").is_err() && parse("--view a/0/0").is_err());
     }
 }

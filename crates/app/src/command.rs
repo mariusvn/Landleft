@@ -7,7 +7,7 @@ use std::io::{BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
-use store::{Base, NewWorld, Step, World};
+use store::{Base, ImportReport, NewWorld, Step, World};
 
 pub const USAGE: &str = "       landleft new <world.landleft> [--name N] [--land] [--owner NAME]
        landleft import <world.landleft> <file.osm|.osm.gz|.osm.bz2|.osm.pbf>
@@ -75,32 +75,60 @@ pub fn run(command: Command) -> ExitCode {
 }
 
 /// Named after its file, and owned by whoever is logged in to the computer, unless told otherwise.
-fn create(path: &Path, name: Option<String>, base: Base, owner: Option<String>) -> Result<World, Box<dyn std::error::Error>> {
+pub fn create(path: &Path, name: Option<String>, base: Base, owner: Option<String>) -> Result<World, Box<dyn std::error::Error>> {
     let name = name.unwrap_or_else(|| path.file_stem().unwrap_or_default().to_string_lossy().into_owned());
     let user = || std::env::var("USERNAME").or_else(|_| std::env::var("USER")).ok().filter(|user| !user.is_empty());
     let owner = owner.or_else(user).unwrap_or_else(|| "owner".into());
     Ok(World::create(path, &NewWorld { name: &name, base, owner: &owner })?)
 }
 
-fn import(path: &Path, file: &Path) -> Outcome {
+/// Imports a file into a world, made if it does not exist; then a failure leaves nothing behind.
+pub fn fill(path: &Path, file: &Path, progress: &mut dyn FnMut(Step, f32) -> bool) -> Result<ImportReport, Box<dyn std::error::Error>> {
     // before a world is made for nothing
     std::fs::File::open(file).map_err(|e| format!("{}: {e}", file.display()))?;
     let is_new = !path.exists();
     let world = if is_new { create(path, None, Base::Ocean, None)? } else { World::open(path)? };
     let owner = world.read()?.users()?.first().map(|user| user.id).ok_or_else(|| tr!("this world has no owner"))?;
+    let mut import = || {
+        let report = world.import(file, owner, progress)?;
+        if is_new {
+            let mut edit = world.write()?;
+            edit.set_base(report.base)?;
+            edit.commit()?;
+        }
+        Ok(report)
+    };
+    let report: store::Result<ImportReport> = import();
+    if report.is_err() && is_new {
+        drop(world);
+        let _ = std::fs::remove_file(path);
+    }
+    Ok(report?)
+}
+
+pub fn step_name(step: Step) -> &'static str {
+    match step {
+        Step::Reading => tr!("Reading"),
+        Step::Writing => tr!("Writing"),
+        Step::Preparing => tr!("Preparing the map"),
+        Step::Finishing => tr!("Finishing"),
+    }
+}
+
+pub fn imported(report: &ImportReport) -> String {
+    let count = |number: u64| i18n::group_digits(number as i64);
+    let imported = report.imported;
+    tr!("{nodes} nodes, {ways} ways and {relations} relations imported", nodes = count(imported.nodes), ways = count(imported.ways), relations = count(imported.relations))
+}
+
+fn import(path: &Path, file: &Path) -> Outcome {
     // progress is for someone who watches, not for a log
     let is_watched = std::io::stdout().is_terminal();
     let mut shown = None;
-    let report = world.import(file, owner, &mut |step, done| {
+    let report = fill(path, file, &mut |step, done| {
         let now = (step, (done * 100.0) as u32);
         if is_watched && shown.replace(now) != Some(now) {
-            let step = match step {
-                Step::Reading => tr!("Reading"),
-                Step::Writing => tr!("Writing"),
-                Step::Preparing => tr!("Preparing the map"),
-                Step::Finishing => tr!("Finishing"),
-            };
-            print!("\r{step} {:3} %    ", now.1);
+            print!("\r{} {:3} %    ", step_name(step), now.1);
             let _ = std::io::stdout().flush();
         }
         true
@@ -108,26 +136,10 @@ fn import(path: &Path, file: &Path) -> Outcome {
     if is_watched {
         println!();
     }
-    let report = match report {
-        Ok(report) => report,
-        Err(e) => {
-            drop(world);
-            if is_new {
-                let _ = std::fs::remove_file(path);
-            }
-            return Err(e.into());
-        }
-    };
-    if is_new {
-        let mut edit = world.write()?;
-        edit.set_base(report.base)?;
-        edit.commit()?;
-    }
-    let count = |number: u64| i18n::group_digits(number as i64);
-    let imported = report.imported;
-    println!("{}", tr!("{nodes} nodes, {ways} ways and {relations} relations imported", nodes = count(imported.nodes), ways = count(imported.ways), relations = count(imported.relations)));
+    let report = report?;
+    println!("{}", imported(&report));
     if report.missing > 0 {
-        println!("{}", tr!("{count} references to objects that are not in the file were left out", count = count(report.missing)));
+        println!("{}", tr!("{count} references to objects that are not in the file were left out", count = i18n::group_digits(report.missing as i64)));
     }
     println!("{}", tr!("If this data comes from OpenStreetMap, its licence (ODbL) also applies to this world."));
     Ok(())

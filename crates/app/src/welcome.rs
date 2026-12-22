@@ -22,14 +22,14 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         label,
         shortcut: app.keymap.text(ctx, action),
         choice: action,
-        unavailable: (!action.is_built()).then(|| tr!("Not available yet")),
+        unavailable: app.unavailable(action),
     };
     let welcome = Welcome {
         starts: vec![start(Action::NewWorld, tr!("New World…")), start(Action::OpenWorld, tr!("Open World…")), start(Action::Import, tr!("Import .osm or .pbf…"))],
         backdrop: Some(backdrop.id()),
         recent_heading: tr!("Recent worlds"),
         no_recent: tr!("No recent worlds"),
-        recent_files: &[],
+        recent_files: &app.recent_worlds,
         recent_icon: icon!("database"),
         hide_extension: true,
         links: &[(tr!("Release notes"), "https://github.com/mariusvn/Landleft/releases"), (tr!("Report a bug"), "https://github.com/mariusvn/Landleft/issues")],
@@ -37,7 +37,8 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
     };
     match splash::show(ctx, &LOGO, Card::Welcome(welcome)) {
         Some(Choice::Start(action)) => app.pending.push(action),
-        Some(Choice::OpenRecent(_) | Choice::Dismiss) => {}
+        Some(Choice::OpenRecent(path)) => app.open_file(ctx, &path),
+        Some(Choice::Dismiss) => {}
         None => return,
     }
     app.welcome = None;

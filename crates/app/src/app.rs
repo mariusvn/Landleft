@@ -1,21 +1,47 @@
 //! The window: menus, toolbar, mode palette, panels, map and status bar.
 
 use crate::action::Action;
+use crate::job::{Done, Job, Task};
+use crate::map_style::MapStyle;
+use crate::open_world::{first_view, LeftViews, OpenWorld};
 use crate::panels::{self, Layout};
-use crate::{welcome, Args};
-use egui::{Align2, Key, RichText, Ui};
+use crate::view::{lat_lon, spot_of, Spot};
+use crate::{map_ui, welcome, Args};
+use egui::{Align2, Key, Pos2, Rect, RichText, Ui};
 use i18n::tr;
+use std::path::{Path, PathBuf};
+use std::thread::JoinHandle;
 use ui::automation::{Screenshot, Script};
 use ui::dialog::{self, ButtonKind, DialogHeader};
 use ui::keymap::{Action as _, Keymap};
 use ui::palette::Palette;
 use ui::panels::Panels;
+use ui::splash::{self, RecentFile};
 use ui::{bars, icons, theme};
 
 /// The modes of the left palette, in order.
 const MODES: [Action; 6] = [Action::ModeInspect, Action::ModeStylePicker, Action::ModeCompare, Action::ModeZoom, Action::ModeMeasure, Action::ModeArea];
 
+/// What `World::import` reads.
+const OSM_EXTENSIONS: [&str; 5] = ["osm", "pbf", "xml", "gz", "bz2"];
+
 pub struct App {
+    pub world: Option<OpenWorld>,
+    /// A world being opened or filled.
+    job: Option<Job>,
+    /// Closed worlds that still finish a picture.
+    closing: Vec<JoinHandle<()>>,
+    pub recent_worlds: Vec<RecentFile>,
+    left_views: LeftViews,
+    map_style: MapStyle,
+    /// Where the map is, or will be, in the window.
+    map_rect: Rect,
+    /// What the pointer is on.
+    pointed: Option<Spot>,
+    /// Where a rectangle to zoom into was started.
+    zoom_box: Option<Pos2>,
+    /// Asked for on the command line, for the first world.
+    asked_view: Option<(Spot, f64)>,
     pub keymap: Keymap<Action>,
     /// Actions asked for during this frame, run at its end.
     pub pending: Vec<Action>,
@@ -52,6 +78,16 @@ impl App {
             })
         });
         let mut app = App {
+            world: None,
+            job: None,
+            closing: Vec::new(),
+            recent_worlds: Vec::new(),
+            left_views: LeftViews::default(),
+            map_style: MapStyle::default(),
+            map_rect: Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 600.0)),
+            pointed: None,
+            zoom_box: None,
+            asked_view: args.view.map(|[zoom, lat, lon]| (spot_of(lat, lon), zoom)),
             // a check must not depend on the user's own keys
             keymap: if automated { Keymap::with_changes(None, "") } else { Keymap::load() },
             pending: Vec::new(),
@@ -85,7 +121,9 @@ impl App {
                 }
             }
         }
-        if args.welcome || (!automated && app.welcome_at_start) {
+        if let Some(path) = &args.world {
+            app.open_file(&cc.egui_ctx, path);
+        } else if args.welcome || (!automated && app.welcome_at_start) {
             app.welcome = Some(welcome::load_backdrop(&cc.egui_ctx));
         }
         app
@@ -98,14 +136,63 @@ impl App {
         let saved_layout = storage.get_string("layout").unwrap_or_default();
         self.layout = Layout::ALL.into_iter().find(|layout| format!("{layout:?}") == saved_layout).unwrap_or(Layout::Watch);
         self.welcome_at_start = storage.get_string("welcome").as_deref() != Some("off");
+        self.recent_worlds = splash::recent_files_from_string(&storage.get_string("recent_worlds").unwrap_or_default());
+        self.left_views = LeftViews::from_setting(&storage.get_string("views").unwrap_or_default());
+        let saved_style = storage.get_string("style").unwrap_or_default();
+        self.map_style = MapStyle::ALL.into_iter().find(|style| format!("{style:?}") == saved_style).unwrap_or_default();
+    }
+
+    /// Why an action cannot be run now.
+    pub fn unavailable(&self, action: Action) -> Option<&'static str> {
+        use Action::*;
+        if !action.is_built() {
+            Some(tr!("Not available yet"))
+        } else if self.job.is_some() && matches!(action, NewWorld | OpenWorld | Import | CloseWorld) {
+            Some(tr!("Another world is being opened"))
+        } else if self.world.is_none() && matches!(action, CloseWorld | ZoomIn | ZoomOut | ZoomWorld) {
+            Some(tr!("Open a world first"))
+        } else {
+            None
+        }
     }
 
     fn run(&mut self, ctx: &egui::Context, action: Action) {
-        if !action.is_built() {
-            self.status = Some((tr!("{action}: not available yet", action = action.label()), false));
+        if let Some(reason) = self.unavailable(action) {
+            self.status = Some((tr!("{action}: {reason}", action = action.label(), reason = reason.to_lowercase()), false));
             return;
         }
+        let zoom = |app: &mut App, steps| {
+            if let Some(view) = app.world.as_mut().and_then(|world| world.view.as_mut()) {
+                view.zoom_by_steps(steps, view.rect.center());
+            }
+        };
         match action {
+            Action::NewWorld => {
+                if let Some(path) = ask_new_world(tr!("New World")) {
+                    self.start(ctx, Task::Create, path);
+                }
+            }
+            Action::OpenWorld => {
+                if let Some(path) = rfd::FileDialog::new().add_filter(tr!("landleft worlds"), &["landleft"]).pick_file() {
+                    self.open_file(ctx, &path);
+                }
+            }
+            Action::Import => {
+                if let Some(file) = rfd::FileDialog::new().add_filter(tr!("OpenStreetMap data"), &OSM_EXTENSIONS).pick_file() {
+                    self.import(ctx, &file);
+                }
+            }
+            Action::CloseWorld => {
+                self.close_world(ctx);
+                self.welcome = Some(welcome::load_backdrop(ctx));
+            }
+            Action::ZoomIn => zoom(self, 1),
+            Action::ZoomOut => zoom(self, -1),
+            Action::ZoomWorld => {
+                if let Some(world) = &mut self.world {
+                    world.show_all();
+                }
+            }
             Action::Exit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             Action::CommandPalette => self.command_palette = Some(Palette::default()),
             Action::Preferences => self.preferences_open = true,
@@ -117,6 +204,91 @@ impl App {
             Action::About => self.about_open = true,
             mode if MODES.contains(&mode) => self.mode = mode,
             _ => unreachable!("{action:?} is said to be built"),
+        }
+    }
+
+    // ---------------- worlds ----------------
+
+    /// A world, or a file to make one from: from a dialog, the command line, the recent ones or dropped on the window.
+    pub fn open_file(&mut self, ctx: &egui::Context, path: &Path) {
+        if let Some(reason) = self.unavailable(Action::OpenWorld) {
+            self.status = Some((reason.into(), false));
+            return;
+        }
+        let extension = path.extension().unwrap_or_default().to_string_lossy().to_lowercase();
+        if OSM_EXTENSIONS.contains(&extension.as_str()) {
+            self.import(ctx, path);
+        } else {
+            // the same world must be one recent world, wherever the program is started from
+            self.start(ctx, Task::Open, std::path::absolute(path).unwrap_or(path.into()));
+        }
+    }
+
+    /// Into the open world if it is empty, else into a new one.
+    fn import(&mut self, ctx: &egui::Context, file: &Path) {
+        let empty = self.world.as_ref().filter(|world| world.content.is_empty).map(|world| world.world.path().to_path_buf());
+        let name = file.file_name().unwrap_or_default().to_string_lossy();
+        if let Some(path) = empty.or_else(|| ask_new_world(name.split('.').next().unwrap_or_default())) {
+            self.start(ctx, Task::Import(file.into()), path);
+        }
+    }
+
+    fn start(&mut self, ctx: &egui::Context, task: Task, path: PathBuf) {
+        self.status = None;
+        // a file is only filled once nobody reads it
+        let is_open = matches!(task, Task::Import(_)) && self.world.as_ref().is_some_and(|world| world.world.path() == path);
+        let closing = if is_open { self.take_world(ctx) } else { None };
+        self.job = Some(Job::start(task, path, closing, self.map_style, ctx));
+    }
+
+    fn take_world(&mut self, ctx: &egui::Context) -> Option<OpenWorld> {
+        let world = self.world.take()?;
+        self.left_views.remember(&world);
+        ctx.send_viewport_cmd(egui::ViewportCommand::Title("landleft".into()));
+        Some(world)
+    }
+
+    fn close_world(&mut self, ctx: &egui::Context) {
+        if let Some(world) = self.take_world(ctx) {
+            self.closing.retain(|closing| !closing.is_finished());
+            self.closing.push(std::thread::spawn(move || drop(world)));
+        }
+    }
+
+    fn receive_world(&mut self, ctx: &egui::Context) {
+        let Some(result) = self.job.as_mut().and_then(|job| job.finished(ctx)) else { return };
+        let Some(job) = self.job.take() else { return };
+        match result {
+            Ok(Done { mut world, message }) => {
+                self.close_world(ctx);
+                let left_at = self.asked_view.take().or_else(|| self.left_views.of(world.world.id()));
+                world.view = Some(first_view(self.map_rect, left_at, world.content.area));
+                // chosen while it was being opened
+                if job.map_style != self.map_style {
+                    world.set_style(self.map_style);
+                }
+                splash::remember(&mut self.recent_worlds, &job.path, splash::unix_now());
+                ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!("landleft — {}", world.name)));
+                self.world = Some(world);
+                self.welcome = None;
+                if let Some(message) = message {
+                    self.status = Some((message, false));
+                }
+            }
+            Err(message) => {
+                // the empty world that was to be filled
+                if job.is_import && self.world.is_none() && job.path.exists() {
+                    self.start(ctx, Task::Open, job.path.clone());
+                }
+                self.status = Some((message, !job.is_cancelled()));
+            }
+        }
+    }
+
+    fn set_map_style(&mut self, style: MapStyle) {
+        self.map_style = style;
+        if let Some(world) = &mut self.world {
+            world.set_style(style);
         }
     }
 
@@ -133,8 +305,9 @@ impl App {
 
     fn menu_choice(&mut self, ui: &mut Ui, action: Action, selected: bool) {
         let shortcut = self.keymap.text(ui.ctx(), action);
-        let line = bars::menu_line(ui, action.icon(), action.label(), shortcut, action.is_built(), selected);
-        if line.on_disabled_hover_text(tr!("Not available yet")).clicked() {
+        let unavailable = self.unavailable(action);
+        let line = bars::menu_line(ui, action.icon(), action.label(), shortcut, unavailable.is_none(), selected);
+        if line.on_disabled_hover_text(unavailable.unwrap_or_default()).clicked() {
             self.pending.push(action);
         }
     }
@@ -157,16 +330,43 @@ impl App {
             ui.spacing_mut().item_spacing.x = 0.0;
             ui.spacing_mut().button_padding = egui::vec2(8.0, 3.0);
             let titles = [
-                ui.menu_button(tr!("File"), |ui| self.menu_groups(ui, &[&[NewWorld, OpenWorld, DuplicateWorld], &[Import, Export, SaveImage], &[CloseWorld], &[Exit]])).response,
+                ui.menu_button(tr!("File"), |ui| self.file_menu(ui)).response,
                 ui.menu_button(tr!("Edit"), |ui| self.menu_groups(ui, &[&[Undo, Redo], &[CopyCoordinates], &[Search, CommandPalette], &[Preferences]])).response,
                 ui.menu_button(tr!("View"), |ui| self.view_menu(ui)).response,
                 ui.menu_button(tr!("World"), |ui| self.menu_groups(ui, &[&[WorldProperties, TagDictionary], &[CheckProblems, ObjectHistory], &[RestorePoints, NewRestorePoint]])).response,
-                ui.menu_button(tr!("Style"), |ui| self.menu_groups(ui, &[&[NewStyle, ImportStyle, ExportStyle], &[PublishStyle, DiscardStyle], &[OpenStyleFile]])).response,
+                ui.menu_button(tr!("Style"), |ui| self.style_menu(ui)).response,
                 ui.menu_button(tr!("Server"), |ui| self.menu_groups(ui, &[&[ToggleServer, OpenToNetwork], &[ConnectEditor], &[Users, ActivityLog]])).response,
                 ui.menu_button(tr!("Help"), |ui| self.menu_groups(ui, &[&[Shortcuts], &[About]])).response,
             ];
             bars::open_menus_on_hover(ui, &titles);
         });
+    }
+
+    fn file_menu(&mut self, ui: &mut Ui) {
+        use Action::*;
+        self.menu_groups(ui, &[&[NewWorld, OpenWorld]]);
+        ui.add_enabled_ui(!self.recent_worlds.is_empty(), |ui| {
+            ui.menu_button((bars::menu_icon(None), tr!("Open Recent")), |ui| {
+                for recent in self.recent_worlds.clone() {
+                    let name = recent.path.file_stem().unwrap_or_default().to_string_lossy();
+                    if bars::menu_line(ui, None, &name, String::new(), true, false).on_hover_text(recent.path.display().to_string()).clicked() {
+                        self.open_file(&ui.ctx().clone(), &recent.path);
+                    }
+                }
+            });
+        });
+        self.menu_groups(ui, &[&[DuplicateWorld], &[Import, Export, SaveImage], &[CloseWorld], &[Exit]]);
+    }
+
+    fn style_menu(&mut self, ui: &mut Ui) {
+        use Action::*;
+        for style in MapStyle::ALL {
+            if bars::menu_line(ui, None, style.label(), String::new(), true, self.map_style == style).clicked() {
+                self.set_map_style(style);
+            }
+        }
+        ui.separator();
+        self.menu_groups(ui, &[&[NewStyle, ImportStyle, ExportStyle], &[PublishStyle, DiscardStyle], &[OpenStyleFile]]);
     }
 
     fn view_menu(&mut self, ui: &mut Ui) {
@@ -194,8 +394,9 @@ impl App {
     fn tool_button(&mut self, ui: &mut Ui, action: Action, pressed: bool) {
         let Some(icon) = action.icon() else { return };
         let tooltip = self.keymap.tooltip(ui.ctx(), action);
-        let tooltip = if action.is_built() { tooltip } else { tr!("{action} (not available yet)", action = tooltip) };
-        if icons::button(ui, 28.0, icon, &tooltip, action.is_built(), pressed).clicked() {
+        let unavailable = self.unavailable(action);
+        let tooltip = if let Some(reason) = unavailable { format!("{tooltip}\n{reason}") } else { tooltip };
+        if icons::button(ui, 28.0, icon, &tooltip, unavailable.is_none(), pressed).clicked() {
             self.pending.push(action);
         }
     }
@@ -219,9 +420,19 @@ impl App {
                     self.show_layout(Layout::ALL[chosen]);
                 }
                 ui.add_space(9.0);
-                ui.add_enabled_ui(false, |ui| {
-                    egui::ComboBox::from_id_salt("style").width(131.0).selected_text(tr!("No style")).show_ui(ui, |_| {}).response.on_disabled_hover_text(tr!("Open a world first"));
+                let mut style = self.map_style;
+                ui.add_enabled_ui(self.world.is_some(), |ui| {
+                    let shown = if self.world.is_some() { style.label() } else { tr!("No style") };
+                    let list = egui::ComboBox::from_id_salt("style").width(131.0).selected_text(shown).show_ui(ui, |ui| {
+                        for choice in MapStyle::ALL {
+                            ui.selectable_value(&mut style, choice, choice.label());
+                        }
+                    });
+                    list.response.on_disabled_hover_text(tr!("Open a world first"));
                 });
+                if style != self.map_style {
+                    self.set_map_style(style);
+                }
             });
         });
     }
@@ -244,36 +455,94 @@ impl App {
 
     fn status_bar(&mut self, ui: &mut Ui) {
         let mut cells = bars::StatusCells::new(ui);
-        for (width, text) in [(92.0, "lat —"), (92.0, "lon —"), (64.0, tr!("zoom —")), (203.0, "")] {
-            cells.cell(ui, width, None, text, theme::STATUS_TEXT, None);
+        let coordinate = |name: &str, degrees: Option<f64>| format!("{name} {}", degrees.map_or("—".into(), |degrees| i18n::format_decimal(degrees, 6)));
+        let pointed = self.pointed.map(lat_lon);
+        let view = self.world.as_ref().and_then(|world| world.view.as_ref());
+        for (width, text) in [(92.0, coordinate("lat", pointed.map(|at| at.0))), (92.0, coordinate("lon", pointed.map(|at| at.1))), (70.0, map_ui::zoom_text(view)), (197.0, String::new())] {
+            cells.cell(ui, width, None, &text, theme::STATUS_TEXT, None);
         }
         cells.cell(ui, 149.0, Some(icons::icon!("cloud-sync")), tr!("Server stopped"), theme::STATUS_TEXT, None);
-        cells.cell(ui, 73.0, None, "", theme::STATUS_TEXT, None);
+        let tiles = match &self.world {
+            None => String::new(),
+            Some(world) if world.drawing == 0 => tr!("Up to date").into(),
+            Some(world) if world.tiles.failure().is_some() => tr!("Not drawn").into(),
+            Some(world) => tr!("Drawing {count}…", count = world.drawing),
+        };
+        cells.cell(ui, 88.0, None, &tiles, theme::STATUS_TEXT, None);
+        if let Some(job) = &self.job {
+            cells.rest(ui, &job.describe(), theme::MENU_TEXT);
+            return;
+        }
+        if let Some(e) = self.world.as_ref().filter(|world| world.drawing > 0).and_then(|world| world.tiles.failure()) {
+            cells.rest(ui, &tr!("The map cannot be drawn: {error}", error = e), theme::ERROR);
+            return;
+        }
         let (message, is_error) = self.status.clone().unwrap_or_default();
         cells.rest(ui, &message, if is_error { theme::ERROR } else { theme::MENU_TEXT });
     }
 
     // ---------------- centre and dialogs ----------------
 
-    /// The place of the map, while there is none: what to do first.
-    fn no_world(&mut self, ui: &mut Ui) {
-        let rect = ui.max_rect();
-        ui.painter().rect_filled(rect, 0.0, theme::MAP_BG);
-        egui::Area::new(ui.id().with("no-world")).order(egui::Order::Middle).constrain_to(rect).pivot(Align2::CENTER_CENTER).fixed_pos(rect.center()).show(ui.ctx(), |ui| {
+    /// The map, or its place while there is none; over it, what to do first.
+    fn centre(&mut self, ui: &mut Ui) {
+        self.map_rect = ui.max_rect();
+        let told = |app: &App| (app.pointed, app.world.as_ref().map(|world| (world.view, world.drawing)));
+        let told_before = told(self);
+        self.pointed = None;
+        match &mut self.world {
+            Some(world) => self.pointed = map_ui::show(world, ui, self.mode == Action::ModeZoom, &mut self.zoom_box),
+            None => {
+                ui.painter().rect_filled(self.map_rect, 0.0, theme::MAP_BG);
+            }
+        }
+        // the status bar was drawn before the map
+        if told(self) != told_before {
+            ui.ctx().request_repaint();
+        }
+        let (text, actions): (_, &[Action]) = match (&self.job, &self.world) {
+            (Some(job), _) if job.is_import => {
+                if self.card(ui, &job.describe(), |ui| dialog::button(ui, tr!("Cancel"), ButtonKind::Plain, !job.is_cancelled()).clicked()) {
+                    job.cancel();
+                }
+                return;
+            }
+            (Some(job), None) => {
+                self.card(ui, &job.describe(), |_| ());
+                return;
+            }
+            (None, None) => (tr!("No world open"), &[Action::NewWorld, Action::OpenWorld]),
+            (None, Some(world)) if world.content.is_empty => (tr!("Nothing here yet"), &[Action::ConnectEditor]),
+            _ => return,
+        };
+        let clicked = self.card(ui, text, |ui| {
+            let mut clicked = None;
+            for (i, &action) in actions.iter().enumerate() {
+                let (kind, unavailable) = (if i == 0 { ButtonKind::Primary } else { ButtonKind::Plain }, self.unavailable(action));
+                if dialog::button(ui, action.label(), kind, unavailable.is_none()).on_disabled_hover_text(unavailable.unwrap_or_default()).clicked() {
+                    clicked = Some(action);
+                }
+            }
+            clicked
+        });
+        self.pending.extend(clicked);
+    }
+
+    /// One line in the middle of the map, and its buttons.
+    fn card<R>(&self, ui: &Ui, text: &str, buttons: impl FnOnce(&mut Ui) -> R) -> R {
+        let rect = self.map_rect;
+        let area = egui::Area::new(ui.id().with("card")).order(egui::Order::Middle).constrain_to(rect).pivot(Align2::CENTER_CENTER).fixed_pos(rect.center());
+        let shown = area.show(ui.ctx(), |ui| {
             let frame = egui::Frame::new().fill(dialog::BG).stroke(egui::Stroke::new(1.0_f32, theme::HOVER_BORDER)).corner_radius(3).inner_margin(egui::Margin { left: 14, right: 8, top: 8, bottom: 8 });
             frame.show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
-                    ui.add(egui::Label::new(tr!("No world open")).extend());
+                    ui.add(egui::Label::new(text).extend());
                     ui.add_space(6.0);
-                    for (action, kind) in [(Action::NewWorld, ButtonKind::Primary), (Action::OpenWorld, ButtonKind::Plain)] {
-                        if dialog::button(ui, action.label(), kind, action.is_built()).on_disabled_hover_text(tr!("Not available yet")).clicked() {
-                            self.pending.push(action);
-                        }
-                    }
-                });
-            });
+                    buttons(ui)
+                })
+            })
         });
+        shown.inner.inner.inner
     }
 
     fn about(&mut self, ctx: &egui::Context) {
@@ -329,9 +598,10 @@ impl App {
 }
 
 impl eframe::App for App {
-    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         ui::startup::begin_frame(&ctx);
+        log::debug!("frame at {:.4} s, the one before took {:.1} ms", ctx.input(|input| input.time), frame.info().cpu_usage.unwrap_or_default() * 1e3);
         let typing = ctx.egui_wants_keyboard_input() || self.command_palette.is_some() || self.about_open || self.preferences_open;
         if !typing && let Some(action) = self.keymap.pressed(&ctx) {
             self.pending.push(action);
@@ -345,11 +615,17 @@ impl eframe::App for App {
             let arrangement = format!("{:?}", self.layout);
             ui::panels::docks(self, ui, &arrangement);
         }
-        egui::CentralPanel::default().frame(egui::Frame::NONE).show_inside(ui, |ui| self.no_world(ui));
+        egui::CentralPanel::default().frame(egui::Frame::NONE).show_inside(ui, |ui| self.centre(ui));
         ui::panels::drop_overlay(self, &ctx);
-        if let Some(action) = ui::palette::show(&ctx, &mut self.command_palette, &self.keymap, |action: Action| (action.icon(), action.is_built())) {
-            self.pending.push(action);
+        // after the map: a world that arrives knows the size it gets
+        self.receive_world(&ctx);
+        if let Some(path) = ctx.input(|input| input.raw.dropped_files.iter().find_map(|file| file.path.clone())) {
+            self.welcome = None;
+            self.open_file(&ctx, &path);
         }
+        let mut palette = self.command_palette.take();
+        self.pending.extend(ui::palette::show(&ctx, &mut palette, &self.keymap, |action: Action| (action.icon(), self.unavailable(action).is_none())));
+        self.command_palette = palette;
         self.keymap.window(&ctx, &mut self.shortcuts_open);
         self.about(&ctx);
         self.preferences(&ctx);
@@ -360,7 +636,8 @@ impl eframe::App for App {
             }
             ctx.request_repaint();
         }
-        let script_done = self.script.as_ref().is_none_or(Script::done);
+        let is_settled = self.job.is_none() && self.world.as_ref().is_none_or(OpenWorld::is_settled);
+        let script_done = self.script.as_ref().is_none_or(Script::done) && is_settled;
         if let Some(screenshot) = &mut self.screenshot {
             // a few frames first: icons load and panels settle
             screenshot.end_frame(&ctx, script_done && ctx.cumulative_frame_nr() > 8);
@@ -368,7 +645,8 @@ impl eframe::App for App {
     }
 
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
-        if let Some(script) = &mut self.script {
+        // it plays on the world of the command line, not while it is being opened
+        if let Some(script) = self.script.as_mut().filter(|_| self.job.is_none()) {
             script.feed(raw);
             ctx.request_repaint();
         }
@@ -380,6 +658,25 @@ impl eframe::App for App {
         }
         storage.set_string("layout", format!("{:?}", self.layout));
         storage.set_string("welcome", if self.welcome_at_start { "on" } else { "off" }.into());
+        storage.set_string("recent_worlds", splash::recent_files_to_string(&self.recent_worlds));
+        if let Some(world) = &self.world {
+            self.left_views.remember(world);
+        }
+        storage.set_string("views", self.left_views.to_setting());
+        storage.set_string("style", format!("{:?}", self.map_style));
         storage.set_string("language", self.language_at_next_start.code().into());
     }
+    /// Worlds are closed before the program ends: each is then a single file.
+    fn on_exit(&mut self) {
+        self.job = None;
+        self.world = None;
+        for closing in self.closing.drain(..) {
+            let _ = closing.join();
+        }
+    }
+}
+
+/// Where to save a new world.
+fn ask_new_world(name: &str) -> Option<PathBuf> {
+    rfd::FileDialog::new().add_filter(tr!("landleft worlds"), &["landleft"]).set_file_name(format!("{name}.landleft")).save_file()
 }

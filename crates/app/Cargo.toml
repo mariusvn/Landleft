@@ -16,6 +16,10 @@ eframe = { version = "0.34", default-features = false, features = ["wgpu", "defa
 egui = "0.34"
 egui_extras = { version = "0.34", default-features = false, features = ["svg"] }
 env_logger = "0.11"
+log = "0.4"
+rfd = "0.16"
+# only to recognise the errors of `store`
+rusqlite = "0.44"
 
 # build.rs runs it only when building for Windows, but must compile on every host
 [build-dependencies]

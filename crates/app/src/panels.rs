@@ -92,7 +92,7 @@ impl PanelHost for App {
     }
 
     fn panel_body(&mut self, ui: &mut Ui, _panel: PanelId) {
-        panels::message(ui, tr!("No world open"));
+        panels::message(ui, if self.world.is_some() { tr!("Not available yet") } else { tr!("No world open") });
     }
 
     fn panel_fit(&self, panel: PanelId) -> Fit {
