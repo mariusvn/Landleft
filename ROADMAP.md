@@ -84,6 +84,8 @@ own time: nothing here waits for that.
 | **S2** | Import `.osm` and `.pbf` | 2 | S1 | **0** | Languedoc in under 2 minutes, memory bounded |
 | S3 | Upload in one transaction: placeholders, versions, conflicts, history | 3 | S1 | 4 | a refused upload leaves no trace |
 
+**S1, S2 and S3 are built** (2026-12-22). Languedoc is imported in about 70 seconds with 500 MB of memory; 10,000 changes take 35 ms.
+
 ### Server
 | Id | Block | Size | Needs | Slack | Done when |
 |---|---|---|---|---|---|
@@ -92,6 +94,9 @@ own time: nothing here waits for that.
 | A3 | Login: password, OAuth for rosm, personal address | 2 | A1 | 6 | JOSM reads and writes a private world |
 | A4 | Compatibility tests with Casing's `api`, then a real JOSM session | 2 | A2 A3 | 5 | the traps listed in PLAN 3.2 each have a test |
 | R1 | **rosm**: choose a private server, its limits, "Connect" from landleft | 1 | – | 17 | one click connects rosm |
+
+**A1 to A4 are built** (2026-12-22), but for the real JOSM session. The real rosm window logged in, downloaded a town, uploaded a new way,
+and a second one found it. To try it: `landleft import town.landleft extract.osm`, then `landleft serve town.landleft`.
 
 Until R1, rosm connects with the `ROSM_SERVER` variable.
 
@@ -104,6 +109,9 @@ Until R1, rosm connects with the `ROSM_SERVER` variable.
 | D4 | Map in the window: tiles kept until replaced, zoom, pan, scale | 2 | F3 D3 | 1 | Languedoc moves without a stutter |
 | D5 | Land and sea, open coastlines | 2 | D1 | 6 | a broken coastline is reported and floods nothing |
 | **D6** | Live: upload → shapes → stale tiles → new image, tag counts | 2 | S3 D3 | **0** | the change shows by itself; after 1,000 random uploads the shapes equal a full rebuild |
+
+Shapes live in `store`, not in `map`: they change in the same transaction as the objects, so the map can never be out of step
+with the data. `map` only draws them.
 
 ### Window
 | Id | Block | Size | Needs | Slack | Mock-up |

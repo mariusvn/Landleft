@@ -365,8 +365,9 @@ Both apps stay on the same egui version (0.34 today) and move together.
 ```
 landleft/
   crates/
-    store/    world file: schema, reads (now or at a date), uploads, history, import and export of .osm / .pbf
-    map/      dictionary, features, land and sea, styles, drawing, PNG and vector tiles, cache, stale areas
+    store/    world file: objects and their history, uploads, import and export, and the shapes made from them (land and
+              sea included): what is drawn follows each upload in the same transaction
+    map/      styles, drawing, labels, PNG and vector tiles, cache, stale areas
     server/   HTTP: API 0.6, login, tiles, presets
     app/      the `landleft` program: window, panels, command line
   trials/     the stage 0 trials, kept until the real code replaces them
