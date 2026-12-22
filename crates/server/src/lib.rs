@@ -21,7 +21,7 @@ mod upload;
 pub use access::Reach;
 pub use activity::{Deed, Visitor};
 pub use changesets::{closed_at, MAX_CHANGES};
-pub use login::{create_key, disconnect, set_password, take_back_key, PasswordError, MIN_PASSWORD};
+pub use login::{create_key, disconnect, needs_no_password, set_password, take_back_key, PasswordError, MIN_PASSWORD};
 
 use axum::body::{to_bytes, Body};
 use axum::extract::{ConnectInfo, Request, State};

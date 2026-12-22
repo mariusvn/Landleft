@@ -1,0 +1,26 @@
+pub const ENTRIES: &[(&str, &str)] = &[
+    ("{path} was created", "{path} a été créé"),
+    ("this world has no owner", "ce monde n'a pas de propriétaire"),
+    ("Reading", "Lecture"),
+    ("Writing", "Écriture"),
+    ("Finishing", "Finition"),
+    ("{nodes} nodes, {ways} ways and {relations} relations imported", "{nodes} nœuds, {ways} chemins et {relations} relations importés"),
+    ("{count} references to objects that are not in the file were left out", "{count} références à des objets absents du fichier ont été retirées"),
+    (
+        "If this data comes from OpenStreetMap, its licence (ODbL) also applies to this world.",
+        "Si ces données viennent d'OpenStreetMap, leur licence (ODbL) s'applique aussi à ce monde.",
+    ),
+    ("{world} is served at {address}", "{world} est servi à l'adresse {address}"),
+    ("For the other computers: {address}", "Pour les autres ordinateurs : {address}"),
+    ("This computer has no network: nobody else can reach it", "Cet ordinateur n'a pas de réseau : personne d'autre ne peut l'atteindre"),
+    (
+        "{name} has no password and can only log in from this computer. To set one: landleft password",
+        "{name} n'a pas de mot de passe et ne peut se connecter que depuis cet ordinateur. Pour en choisir un : landleft password",
+    ),
+    ("Press Ctrl+C to stop", "Ctrl+C pour arrêter"),
+    ("there is no user named {name}", "il n'y a pas d'utilisateur nommé {name}"),
+    ("New password for {name}: ", "Nouveau mot de passe pour {name} : "),
+    ("Once more: ", "Encore une fois : "),
+    ("the two passwords are different", "les deux mots de passe sont différents"),
+    ("Password set. Programs already logged in as {name} must log in again.", "Mot de passe enregistré. Les programmes déjà connectés en tant que {name} doivent se reconnecter."),
+];

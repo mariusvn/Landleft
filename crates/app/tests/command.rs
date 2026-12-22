@@ -1,0 +1,56 @@
+//! The real program, run without its window.
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::process::{Command, Output, Stdio};
+
+fn landleft(words: &[&str], typed: &str) -> Output {
+    let mut program = Command::new(env!("CARGO_BIN_EXE_landleft")).args(words).args(["--lang", "en"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    // refused before it reads: nobody listens any more
+    let _ = program.stdin.take().unwrap().write_all(typed.as_bytes());
+    program.wait_with_output().unwrap()
+}
+
+/// Exit code, standard output, standard error.
+fn run(words: &[&str], typed: &str) -> (i32, String, String) {
+    let output = landleft(words, typed);
+    (output.status.code().unwrap(), String::from_utf8(output.stdout).unwrap(), String::from_utf8(output.stderr).unwrap())
+}
+
+#[test]
+fn a_world_from_its_making_to_its_server() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = |name: &str| directory.path().join(name).to_str().unwrap().to_string();
+    let (world, file) = (path("town.landleft"), path("town.osm"));
+    std::fs::write(&file, "<osm version='0.6'><node id='1' version='1' lat='1' lon='1'/><node id='2' version='1' lat='2' lon='2'/><way id='1' version='1'><nd ref='1'/><nd ref='2'/><nd ref='3'/></way></osm>").unwrap();
+
+    let (code, _, error) = run(&["serve"], "");
+    assert!(code == 2 && error.contains("usage: landleft") && error.contains("landleft serve <world.landleft>"), "{error}");
+    let (code, _, error) = run(&["serve", &world], "");
+    assert!(code == 1 && !error.is_empty() && !std::path::Path::new(&world).exists());
+
+    // a file that cannot be read leaves no world behind
+    std::fs::write(path("broken.osm"), "<osm><node").unwrap();
+    assert_eq!((run(&["import", &world, &path("broken.osm")], "").0, run(&["import", &world, &path("absent.osm")], "").0), (1, 1));
+    assert!(!std::path::Path::new(&world).exists());
+    let (code, text, error) = run(&["import", &world, &file], "");
+    assert!(code == 0 && text.contains("2 nodes, 1 ways and 0 relations imported\n1 references"), "{text} {error}");
+    assert_eq!(run(&["import", &world, &file], "").0, 1, "it is not empty any more");
+
+    let other = path("other.landleft");
+    assert_eq!(run(&["new", &other, "--name", "Bréval", "--land", "--owner", "mvan"], "").0, 0);
+    assert_eq!(run(&["new", &other], "").0, 1, "never overwritten");
+    assert_eq!((run(&["password", &other, "nobody"], "correct horse\n").0, run(&["password", &other, "mvan"], "short\n").0), (1, 1));
+    assert_eq!(run(&["password", &other, "mvan"], "correct horse\n").0, 0);
+
+    let mut server = Command::new(env!("CARGO_BIN_EXE_landleft")).args(["serve", &other, "--port", "0", "--lang", "en"]).stdout(Stdio::piped()).spawn().unwrap();
+    let mut line = String::new();
+    BufReader::new(server.stdout.take().unwrap()).read_line(&mut line).unwrap();
+    let address = line.trim().strip_prefix("Bréval is served at http://").unwrap_or_else(|| panic!("{line}")).to_string();
+    let mut stream = std::net::TcpStream::connect(&address).unwrap();
+    stream.write_all(format!("GET /api/0.6/user/1 HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n").as_bytes()).unwrap();
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).unwrap();
+    server.kill().unwrap();
+    server.wait().unwrap();
+    assert!(answer.starts_with("HTTP/1.1 200 OK") && answer.contains("display_name=\"mvan\""), "{answer}");
+}

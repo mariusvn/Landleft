@@ -3,10 +3,12 @@
 
 mod action;
 mod app;
+mod command;
 mod french;
 mod panels;
 mod welcome;
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use ui::startup;
 
@@ -50,7 +52,7 @@ fn parse_args(mut words: impl Iterator<Item = String>) -> Result<Args, String> {
     Ok(args)
 }
 
-fn main() -> eframe::Result {
+fn main() -> std::process::ExitCode {
     // started from a terminal: print there; started from the Start menu: nothing to attach to
     #[cfg(all(windows, not(debug_assertions)))]
     // SAFETY: plain Win32 call without pointers
@@ -60,15 +62,22 @@ fn main() -> eframe::Result {
     env_logger::init();
     osm::set_program(osm::Program { name: "landleft", version: VERSION, description: "Your own OpenStreetMap server" });
     i18n::add_french(french::CATALOGS);
-    let args = parse_args(std::env::args().skip(1)).unwrap_or_else(|e| {
-        eprintln!("landleft: {e}\n{USAGE}");
+    let refuse = |e: String| -> ! {
+        eprintln!("landleft: {e}\n{USAGE}\n{}", command::USAGE);
         std::process::exit(2);
-    });
+    };
+    let words: Vec<String> = std::env::args().skip(1).collect();
+    let saved_language = |settings: &HashMap<String, String>| settings.get("language").and_then(|code| i18n::Language::from_code(code));
+    if let Some(parsed) = command::parse(&words) {
+        let (command, language) = parsed.unwrap_or_else(|e| refuse(e));
+        i18n::set_language(language.or_else(|| saved_language(&startup::saved_settings())).unwrap_or_default());
+        return command::run(command);
+    }
+    let args = parse_args(words.into_iter()).unwrap_or_else(|e| refuse(e));
     let automated = args.screenshot.is_some() || args.script.is_some();
     let settings = if automated { Default::default() } else { startup::saved_settings() };
     // before any text is drawn, the native loading card included; the first call wins
-    let saved_language = settings.get("language").and_then(|code| i18n::Language::from_code(code));
-    i18n::set_language(args.language.or(saved_language).unwrap_or_default());
+    i18n::set_language(args.language.or(saved_language(&settings)).unwrap_or_default());
     let window = startup::MainWindow {
         icon: include_bytes!("../../../assets/landleft-256.png"),
         logo: welcome::LOGO,
@@ -77,7 +86,13 @@ fn main() -> eframe::Result {
         splash: !automated,
         automated,
     };
-    eframe::run_native("landleft", startup::options(window, &settings), Box::new(move |cc| Ok(Box::new(app::App::new(cc, args)))))
+    match eframe::run_native("landleft", startup::options(window, &settings), Box::new(move |cc| Ok(Box::new(app::App::new(cc, args))))) {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("landleft: {e}");
+            std::process::ExitCode::FAILURE
+        }
+    }
 }
 
 #[cfg(test)]

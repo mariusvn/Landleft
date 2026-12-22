@@ -104,9 +104,8 @@ pub fn take_back_key(world: &World, key: &str) -> store::Result<()> {
 /// Logs out every program of this user and takes back their personal addresses. The password stays.
 pub fn disconnect(world: &World, user: i64) -> store::Result<()> {
     let mut edit = world.write()?;
-    if let Some(user) = edit.user(user)? {
-        // setting a password takes every token back
-        edit.set_password(user.id, user.password.as_deref())?;
+    for (hash, _purpose, _created) in edit.tokens_of(user)? {
+        edit.remove_token(&hash)?;
     }
     edit.commit()
 }

@@ -3,11 +3,12 @@
 use i18n::Entries;
 
 mod actions;
+mod command;
 mod server;
 mod store;
 mod window;
 
-pub const CATALOGS: &[Entries] = &[actions::ENTRIES, window::ENTRIES, store::ENTRIES, server::ENTRIES];
+pub const CATALOGS: &[Entries] = &[actions::ENTRIES, window::ENTRIES, store::ENTRIES, server::ENTRIES, command::ENTRIES];
 
 #[cfg(test)]
 mod tests {

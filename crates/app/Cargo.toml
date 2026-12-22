@@ -9,6 +9,8 @@ publish = false
 i18n = { workspace = true }
 osm = { workspace = true }
 ui = { workspace = true }
+server = { path = "../server" }
+store = { path = "../store" }
 eframe = { version = "0.34", default-features = false, features = ["wgpu", "default_fonts", "accesskit", "persistence", "x11", "wayland"] }
 egui = "0.34"
 egui_extras = { version = "0.34", default-features = false, features = ["svg"] }
@@ -20,4 +22,7 @@ winresource = "0.1"
 
 # already built for winit
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.52", features = ["Win32_System_Console"] }
+windows-sys = { version = "0.52", features = ["Win32_Foundation", "Win32_System_Console"] }
+
+[dev-dependencies]
+tempfile = "3"
