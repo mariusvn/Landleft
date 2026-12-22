@@ -47,6 +47,14 @@ fn not_authenticated() -> Refusal {
 /// The user a request speaks for; None when it names nobody. A wrong name, password, token or key is always refused, even
 /// where nobody is needed: the program must know that it is not logged in.
 pub fn identify(shared: &Shared, call: &Call, db: &Db) -> Result<Option<User>, Refusal> {
+    let user = find_user(shared, call, db)?;
+    if let Some(user) = &user {
+        let _ = call.user.set(user.name.clone());
+    }
+    Ok(user)
+}
+
+fn find_user(shared: &Shared, call: &Call, db: &Db) -> Result<Option<User>, Refusal> {
     let of_token = |secret: &str, is_right_kind: fn(&str) -> bool| -> Result<Option<User>, Refusal> {
         Ok(db.token(&login::hash_secret(secret))?.filter(|token| is_right_kind(&token.purpose) && !token.user.disabled).map(|token| token.user))
     };

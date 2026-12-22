@@ -1,4 +1,4 @@
-//! Users: who may read and change the world.
+//! Users: who may read and change the world; and what opens the Activity Log.
 
 use crate::action::Action;
 use crate::app::App;
@@ -14,9 +14,15 @@ use ui::icons::icon;
 use ui::theme;
 
 pub const TOOL: Tool = Tool {
-    actions: &[Action::Users],
-    run: |app, _, _| app.tools.users.open = true,
-    frame: |app, ctx| app.users_window(ctx),
+    actions: &[Action::Users, Action::ActivityLog],
+    run: |app, _, action| match action {
+        Action::Users => app.tools.users.open = true,
+        _ => app.tools.users.is_log_open = !app.tools.users.is_log_open,
+    },
+    frame: |app, ctx| {
+        app.users_window(ctx);
+        app.activity_log(ctx);
+    },
     // a change that has begun ends by itself
     on_world: |app, _| app.tools.users = State::default(),
     is_busy: |app| app.tools.users.change.is_some(),
@@ -26,6 +32,7 @@ pub const TOOL: Tool = Tool {
 #[derive(Default)]
 pub struct State {
     pub open: bool,
+    pub is_log_open: bool,
     /// In `store::Db::users`.
     selected: usize,
     form: Option<Form>,
@@ -60,7 +67,7 @@ fn cells(user: &User, now: store::Millis) -> [Cell; 3] {
     let visit = match user.last_visit {
         None => tr!("Never").to_string(),
         Some(at) if now - at < NOW => tr!("Now").to_string(),
-        Some(at) => crate::timeline::date_text(at),
+        Some(at) => crate::timeline::short_date_text(at),
     };
     [&user.name, &role, &visit].map(|text| Cell { absent: user.disabled, ..Cell::plain(text) })
 }
@@ -80,6 +87,10 @@ fn edit(world: &World, change: impl FnOnce(&mut Edit) -> store::Result<()>) -> R
 }
 
 impl State {
+    pub fn is_form_open(&self) -> bool {
+        self.form.is_some()
+    }
+
     fn start(&mut self, world: &Arc<World>, ctx: &Context, change: impl FnOnce(&World) -> Result<(), String> + Send + 'static) {
         let (world, ctx) = (world.clone(), ctx.clone());
         self.error = None;
@@ -94,7 +105,6 @@ impl State {
 
 impl App {
     /// To set a first password, for instance before others can reach the server.
-    #[allow(dead_code)] // until G2
     pub fn ask_password(&mut self, user: &User) {
         self.tools.users.form = Some(Form { user: Some(user.clone()), ..Default::default() });
     }

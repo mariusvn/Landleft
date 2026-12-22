@@ -2,8 +2,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod action;
+mod activity_log;
 mod app;
 mod claim;
+mod closing;
 mod command;
 mod compare;
 mod connect;
@@ -17,6 +19,7 @@ mod job;
 mod map_image;
 mod map_ui;
 mod measure;
+mod network;
 mod new_world;
 mod object;
 mod object_panel;
@@ -39,6 +42,7 @@ mod textures;
 mod tile_grid;
 mod timeline;
 mod tool;
+mod tray;
 mod users;
 mod view;
 mod welcome;

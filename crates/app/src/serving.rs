@@ -2,8 +2,10 @@
 
 use crate::action::Action;
 use crate::app::App;
+use crate::closing::{self, WhenClosed};
 use crate::connect::{self, ConnectDialog};
 use crate::job::Task;
+use crate::network::{without_password, Network};
 use crate::reading::Reading;
 use crate::timeline::time_text;
 use crate::tool::Tool;
@@ -21,16 +23,25 @@ const CONNECTED: Millis = 15 * 60 * 1000;
 const USUAL_PORT: u16 = 8080;
 
 pub const TOOL: Tool = Tool {
-    actions: &[Action::ServerSettings, Action::ToggleServer, Action::ConnectEditor],
+    actions: &[Action::ServerSettings, Action::ToggleServer, Action::OpenToNetwork, Action::ConnectEditor],
     run: |app, ctx, action| match action {
         Action::ServerSettings => app.tools.serving.is_dialog_open = true,
         Action::ToggleServer if app.tools.serving.is_on() => app.tools.serving.stop(),
         Action::ToggleServer => app.start_server(ctx),
+        Action::OpenToNetwork => {
+            let (is_open, reading) = (app.is_open_to_network(), app.chosen_reach().1);
+            app.choose_reach(ctx, if is_open { Reach::ThisComputer } else { Reach::Network }, reading);
+            // chosen, unless a password is missing
+            if app.chosen_reach().0 == Reach::Network {
+                app.start_server(ctx);
+            }
+        }
         _ => app.open_connect_dialog(),
     },
     frame: |app, ctx| app.serving_frame(ctx),
     on_world: |app, ctx| {
         app.tools.serving.connect = None;
+        app.tools.serving.network.forget_questions();
         let comes_back = app.world.is_some() && std::mem::take(&mut app.tools.serving.comes_back);
         if comes_back || app.world.is_some() && app.tools.serving.starts_with_world {
             app.start_server(ctx);
@@ -41,20 +52,27 @@ pub const TOOL: Tool = Tool {
         dialog::label(ui, tr!("Server"));
         ui.checkbox(&mut app.tools.serving.starts_with_world, tr!("Start it with the world"));
         ui.end_row();
+        app.closing_preference(ui);
     },
     restore: |app, storage| {
         app.tools.serving.port = storage.get_string("server_port").and_then(|port| port.parse().ok()).unwrap_or(USUAL_PORT);
         app.tools.serving.starts_with_world = storage.get_string("server_at_start").as_deref() == Some("on");
+        app.tools.serving.network = Network::from_setting(&storage.get_string("server_network").unwrap_or_default());
+        app.tools.serving.closing.when_closed = WhenClosed::from_setting(&storage.get_string("server_when_closed").unwrap_or_default());
     },
     save: |app, storage| {
         storage.set_string("server_port", app.tools.serving.port.to_string());
         storage.set_string("server_at_start", if app.tools.serving.starts_with_world { "on" } else { "off" }.into());
+        storage.set_string("server_network", app.tools.serving.network.to_setting());
+        storage.set_string("server_when_closed", app.tools.serving.closing.when_closed.to_setting());
     },
     ..Tool::NONE
 };
 
 enum Started {
     Running(Server),
+    /// For this computer only, though it was to be open to the network: an owner has no password.
+    NotOpened(Server),
     PortUsed { port: u16, next: Option<u16> },
 }
 
@@ -78,7 +96,9 @@ pub struct State {
     is_dialog_open: bool,
     /// The port that is used, and the next free one.
     port_used: Option<(u16, Option<u16>)>,
-    leaving: Option<Leaving>,
+    pub leaving: Option<Leaving>,
+    pub network: Network,
+    pub closing: closing::State,
     pub connect: Option<ConnectDialog>,
 }
 
@@ -94,6 +114,8 @@ impl Default for State {
             is_dialog_open: false,
             port_used: None,
             leaving: None,
+            network: Network::default(),
+            closing: closing::State::default(),
             connect: None,
         }
     }
@@ -107,13 +129,17 @@ impl State {
 
     /// For whoever closes its world: the server is to be dropped before.
     pub fn take_server(&mut self) -> Option<Server> {
-        if let Some(Ok(Started::Running(server))) = std::mem::take(&mut self.starting).wait() {
+        if let Some(Ok(Started::Running(server) | Started::NotOpened(server))) = std::mem::take(&mut self.starting).wait() {
             return Some(server);
         }
         self.server.take().map(|running| running.0)
     }
 
-    fn stop(&mut self) {
+    pub fn is_starting(&self) -> bool {
+        self.starting.is_running()
+    }
+
+    pub fn stop(&mut self) {
         let Some(server) = self.take_server() else { return };
         self.wait_for_stop();
         self.stopping = Some(std::thread::spawn(move || server.stop()));
@@ -130,7 +156,7 @@ impl State {
     }
 
     /// Programs seen lately, but for browsers that only look at the map.
-    fn editors(&self) -> Vec<Visitor> {
+    pub fn editors(&self) -> Vec<Visitor> {
         self.visitors().into_iter().filter(|visitor| visitor.last_deed != Deed::LookedAtMap && store::now() - visitor.at < CONNECTED).collect()
     }
 }
@@ -164,20 +190,31 @@ impl App {
 
     pub fn start_server(&mut self, ctx: &Context) {
         let Some(world) = self.world.as_ref().filter(|_| !self.tools.serving.is_on()) else { return };
+        let (asked, open_reading) = self.chosen_reach();
         let (world, tiles, port, stopping) = (world.world.clone(), world.tiles.clone(), self.tools.serving.port, self.tools.serving.stopping.take());
         self.tools.serving.starting = Reading::start(ctx, move || {
             // it may still hold the port
             if let Some(stopping) = stopping {
                 let _ = stopping.join();
             }
-            let settings = world.read().and_then(|snapshot| snapshot.settings()).map_err(|e| e.to_string())?;
-            let options = Options { port, reach: Reach::ThisComputer, limits: Limits::of(&settings), ..Default::default() };
+            let (settings, users) = world.read().and_then(|snapshot| Ok((snapshot.settings()?, snapshot.users()?))).map_err(|e| e.to_string())?;
+            let is_refused = asked == Reach::Network && without_password(&users).is_some();
+            let reach = if is_refused { Reach::ThisComputer } else { asked };
+            let options = Options { port, reach, open_reading: open_reading && reach == Reach::Network, limits: Limits::of(&settings) };
             match Server::start_with(world, options, Extras { tiles: Some(tiles), ..Default::default() }) {
-                Ok(server) => Ok(Started::Running(server)),
+                Ok(server) => Ok(if is_refused { Started::NotOpened(server) } else { Started::Running(server) }),
                 Err(StartError::PortInUse(port)) => Ok(Started::PortUsed { port, next: server::next_free_port(options) }),
                 Err(e) => Err(e.to_string()),
             }
         });
+    }
+
+    /// For what only counts when it starts.
+    pub fn restart_server(&mut self, ctx: &Context) {
+        if self.tools.serving.is_on() {
+            self.tools.serving.stop();
+            self.start_server(ctx);
+        }
     }
 
     /// Whether nobody is connected; else asks first, and does it later.
@@ -202,13 +239,19 @@ impl App {
     fn serving_frame(&mut self, ctx: &Context) {
         match self.tools.serving.starting.finished() {
             Some(Ok(Started::Running(server))) => self.tools.serving.server = Some((server, store::now())),
+            Some(Ok(Started::NotOpened(server))) => {
+                self.tools.serving.server = Some((server, store::now()));
+                if let Some(world) = &self.world {
+                    self.tools.serving.network.close(world.world.id());
+                }
+                self.status = Some((tr!("An owner has no password: only this computer can reach the server").into(), true));
+            }
             Some(Ok(Started::PortUsed { port, next })) => self.tools.serving.port_used = Some((port, next)),
             Some(Err(e)) => self.status = Some((tr!("The server cannot start: {error}", error = e), true)),
             None => {}
         }
-        if ctx.input(|input| input.viewport().close_requested()) && self.may_leave(Leaving::CloseWindow).is_err() {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-        }
+        self.follow_closing(ctx);
+        self.network_frame(ctx);
         self.server_dialog(ctx);
         connect::show(self, ctx);
         self.port_dialog(ctx);
@@ -279,16 +322,14 @@ impl App {
             }
         });
         ui.end_row();
-        if let Some((server, _)) = &self.tools.serving.server {
-            connect::value_to_copy(ui, tr!("Address"), &server.address());
+        if let Some(address) = self.server_address() {
+            connect::value_to_copy(ui, tr!("Address"), &address);
         } else {
             dialog::label(ui, tr!("Port"));
             ui.add_enabled(!self.tools.serving.starting.is_running(), egui::DragValue::new(&mut self.tools.serving.port).range(1..=u16::MAX).speed(0.2));
             ui.end_row();
         }
-        dialog::label(ui, tr!("Who can reach it"));
-        ui.label(tr!("This computer"));
-        ui.end_row();
+        self.network_rows(ui);
     }
 
     fn port_dialog(&mut self, ctx: &Context) {
@@ -324,21 +365,47 @@ impl App {
             return;
         }
         let names = names_of(&self.tools.serving.editors());
-        let title = if names.len() > 1 { tr!("{count} people are connected", count = names.len()) } else { tr!("Someone is connected").into() };
-        let (stops, x_clicked) = dialog::modal(ctx, "leaving", 510.0, DialogHeader::new(&title), |ui| {
+        let title = match names.len() {
+            0 => tr!("The server is running").into(),
+            1 => tr!("Someone is connected").into(),
+            count => tr!("{count} people are connected", count = count),
+        };
+        // only the window can be closed without the world
+        let may_keep = matches!(self.tools.serving.leaving, Some(Leaving::CloseWindow)) && self.tools.serving.closing.may_hide();
+        let (choice, x_clicked) = dialog::modal(ctx, "leaving", 510.0, DialogHeader::new(&title), |ui| {
             dialog::body(ui, |ui| {
                 let world = self.world.as_ref().map_or("", |world| &world.name);
-                ui.label(tr!("Working on {world}: {names}. If the server stops, their next upload will fail.", world = world, names = listed(&names)));
+                ui.label(if names.is_empty() {
+                    tr!("If it stops, nobody can reach {world} until landleft is opened again.", world = world)
+                } else {
+                    tr!("Working on {world}: {names}. If the server stops, their next upload will fail.", world = world, names = listed(&names))
+                });
+                if may_keep {
+                    dialog::hint(ui, tr!("It can keep serving without its window, from the notification area."));
+                    ui.checkbox(&mut self.tools.serving.closing.is_remembered, tr!("Remember my choice"));
+                }
             });
             dialog::footer(ui, |ui| {
-                let cancelled = dialog::button(ui, tr!("Cancel"), ButtonKind::Plain, true).clicked().then_some(false);
-                cancelled.or(dialog::button(ui, tr!("Stop the Server"), ButtonKind::Danger, true).clicked().then_some(true))
+                let cancelled = dialog::button(ui, tr!("Cancel"), ButtonKind::Plain, true).clicked().then_some(WhenClosed::Ask);
+                let kept = (may_keep && dialog::button(ui, tr!("Keep Serving"), ButtonKind::Primary, true).clicked()).then_some(WhenClosed::Keep);
+                let stop = |ui: &mut Ui| dialog::button(ui, tr!("Stop the Server"), ButtonKind::Danger, true).clicked().then_some(WhenClosed::Stop);
+                let stopped = if may_keep { ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), stop).inner } else { stop(ui) };
+                cancelled.or(kept).or(stopped)
             })
         });
-        if stops.is_none() && !x_clicked && !ctx.input(|input| input.key_pressed(Key::Escape)) {
+        if choice.is_none() && !x_clicked && !ctx.input(|input| input.key_pressed(Key::Escape)) {
             return;
         }
-        let Some(leaving) = self.tools.serving.leaving.take().filter(|_| stops == Some(true)) else { return };
+        let Some(leaving) = self.tools.serving.leaving.take() else { return };
+        let Some(choice @ (WhenClosed::Stop | WhenClosed::Keep)) = choice else { return };
+        if may_keep && std::mem::take(&mut self.tools.serving.closing.is_remembered) {
+            self.tools.serving.closing.when_closed = choice;
+        }
+        if choice == WhenClosed::Keep {
+            // what went wrong is said in the status bar
+            self.hide_window(ctx);
+            return;
+        }
         self.tools.serving.stop();
         match leaving {
             Leaving::CloseWindow => ctx.send_viewport_cmd(egui::ViewportCommand::Close),

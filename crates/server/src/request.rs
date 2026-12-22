@@ -7,6 +7,7 @@ use flate2::read::{MultiGzDecoder, ZlibDecoder};
 use std::borrow::Cow;
 use std::io::Read;
 use std::net::IpAddr;
+use std::sync::{Arc, OnceLock};
 use store::Kind;
 
 /// Largest upload, uncompressed too: cgimap's. 10,000 changes are 2 MB, or 20 MB of long ways.
@@ -31,6 +32,8 @@ pub struct Call {
     pub headers: HeaderMap,
     pub body: Bytes,
     pub peer: IpAddr,
+    /// The name of whoever sent it, once known.
+    pub user: Arc<OnceLock<String>>,
 }
 
 fn pairs(encoded: &[u8]) -> Vec<(String, String)> {
@@ -58,7 +61,7 @@ impl Call {
         }
         let format = asked.unwrap_or_else(|| accepted_format(text_of(&head.headers, header::ACCEPT).unwrap_or_default()));
         let query = pairs(head.uri.query().unwrap_or_default().as_bytes());
-        Call { method: head.method.clone(), path, key, format, query, headers: head.headers.clone(), body: Bytes::new(), peer: peer.to_canonical() }
+        Call { method: head.method.clone(), path, key, format, query, headers: head.headers.clone(), body: Bytes::new(), peer: peer.to_canonical(), user: Arc::default() }
     }
 
     pub fn is_reading(&self) -> bool {

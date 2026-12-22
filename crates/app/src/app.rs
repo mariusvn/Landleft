@@ -196,7 +196,10 @@ impl App {
                     world.show_all();
                 }
             }
-            Action::Exit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Action::Exit => {
+                self.tools.serving.closing.is_exit = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
             Action::CommandPalette => self.command_palette = Some(Palette::default()),
             Action::Preferences => self.preferences_open = true,
             Action::HidePanels => self.panels_hidden = !self.panels_hidden,
@@ -313,6 +316,7 @@ impl App {
             Action::ToggleServer => tr!("Start the Server"),
             _ => action.label(),
         };
+        let selected = selected || action == Action::OpenToNetwork && self.is_open_to_network();
         let line = bars::menu_line(ui, action.icon(), label, shortcut, unavailable.is_none(), selected);
         if line.on_disabled_hover_text(unavailable.unwrap_or_default()).clicked() {
             self.pending.push(action);
@@ -455,7 +459,7 @@ impl App {
             cells.cell(ui, width, None, &text, theme::STATUS_TEXT, None);
         }
         let opens_dialog = self.world.is_some().then_some(tr!("Address, and who is connected"));
-        if cells.cell(ui, 149.0, Some(icons::icon!("cloud-sync")), &self.server_cell_text(), theme::STATUS_TEXT, opens_dialog).clicked() {
+        if cells.cell(ui, 149.0, Some(icons::icon!("cloud-sync")), &self.server_cell_text(), if self.is_open_to_network() { theme::WARN } else { theme::STATUS_TEXT }, opens_dialog).clicked() {
             self.pending.push(Action::ServerSettings);
         }
         let tiles = match &self.world {
@@ -615,6 +619,11 @@ impl App {
 }
 
 impl eframe::App for App {
+    /// Before each frame, and also while the window is hidden.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.follow_tray(ctx);
+    }
+
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         ui::startup::begin_frame(&ctx);

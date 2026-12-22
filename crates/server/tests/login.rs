@@ -283,3 +283,28 @@ fn visits_are_written_once_in_a_while() {
     assert_eq!(last_visit(), Some(first));
     assert_eq!(Options::default().reach, Reach::ThisComputer, "open to others only when asked");
 }
+
+#[test]
+fn requests_are_logged_without_their_secrets() {
+    let (test, _tiles) = start_with_map(Options::default(), |_| ());
+    let alice = test.add("alice", Role::Editor, Some(PASSWORD));
+    let key = server::create_key(&test.world, alice).unwrap();
+    let agent = |name: &'static str| ("User-Agent", name);
+    test.send("GET", "/api/0.6/user/details?token=secret", &[agent("JOSM/1.5 (x)"), ("Authorization", &basic("alice", PASSWORD))], "");
+    test.send("GET", &format!("/k/{key}"), &[agent("curl")], "");
+    test.send("GET", &format!("/k/{key}/api/capabilities"), &[agent("curl")], "");
+    test.send("GET", "/api/0.6/user/details", &[agent("curl"), ("Authorization", &basic("alice", "wrong password"))], "");
+    for x in 0..3 {
+        test.send("GET", &format!("/tiles/atlas/3/{x}/0.png"), &[agent("QGIS")], "");
+    }
+    let requests = test.server.requests();
+    let told: Vec<_> = requests.iter().map(|request| (request.program.as_str(), request.user.as_deref(), request.path.as_str(), request.status, request.count)).collect();
+    assert_eq!(
+        told,
+        [("QGIS", None, "tiles", 200, 3), ("curl", None, "/api/0.6/user/details", 401, 1), ("curl", Some("alice"), "/api/capabilities", 200, 1), ("curl", None, "/k/…", 308, 1), ("JOSM", Some("alice"), "/api/0.6/user/details", 200, 1)]
+    );
+    for _ in 0..1000 {
+        test.send("GET", "/api/capabilities", &[], "");
+    }
+    assert_eq!(test.server.requests().len(), 1000);
+}

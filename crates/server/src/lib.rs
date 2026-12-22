@@ -23,7 +23,7 @@ mod time;
 mod upload;
 
 pub use access::Reach;
-pub use activity::{Deed, Visitor};
+pub use activity::{Deed, Logged, Visitor, MOST_REQUESTS};
 pub use changesets::{closed_at, MAX_CHANGES};
 pub use secure::Certificate;
 pub use upload::Uploaded;
@@ -246,6 +246,11 @@ impl Server {
         self.shared.activity.visitors()
     }
 
+    /// The last requests, the latest first.
+    pub fn requests(&self) -> Vec<Logged> {
+        self.shared.activity.requests()
+    }
+
     /// Serves until Ctrl+C, then stops.
     pub fn run_until_interrupted(self) -> std::io::Result<()> {
         match &self.runtime {
@@ -313,7 +318,9 @@ async fn work<T: Send + 'static>(task: impl FnOnce() -> T + Send + 'static) -> R
 async fn serve(State(shared): State<Arc<Shared>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, request: Request) -> Response<Body> {
     let (head, body) = request.into_parts();
     let call = Call::new(&head, peer.ip());
+    let received = activity::Received::new(&call);
     let mut answer = answer(shared.clone(), call, body).await;
+    shared.activity.log(received, answer.status().as_u16());
     let headers = answer.headers_mut();
     // a page of another site must not get the world by loading it as something else
     headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));

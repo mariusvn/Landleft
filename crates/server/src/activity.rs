@@ -1,14 +1,18 @@
-//! Who uses the server: kept in memory, for the window to show.
+//! Who uses the server, and the last requests: kept in memory, for the window to show.
 
 use crate::request::Call;
 use i18n::tr;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::net::IpAddr;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use store::{Millis, User};
 
 /// Programs remembered; the one unseen for longest leaves first.
 const REMEMBERED: usize = 100;
+/// Requests remembered.
+pub const MOST_REQUESTS: usize = 1000;
+/// Tiles are counted together with those asked for up to this many requests before.
+const NEAR: usize = 50;
 
 /// What a program last did, as the window tells it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -49,8 +53,59 @@ pub struct Visitor {
     pub at: Millis,
 }
 
+/// A request as the Activity Log shows it, or several for tiles that follow each other.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Logged {
+    /// Of the last one.
+    pub at: Millis,
+    pub user: Option<String>,
+    pub program: String,
+    pub address: IpAddr,
+    pub method: String,
+    /// Without what follows "?", which may hold secrets, and without the key of a personal address.
+    pub path: String,
+    pub status: u16,
+    pub count: usize,
+}
+
+/// What is known of a request before it is answered.
+pub struct Received {
+    user: Arc<OnceLock<String>>,
+    logged: Logged,
+    is_tile: bool,
+}
+
+impl Received {
+    pub fn new(call: &Call) -> Received {
+        let path = if call.path[0] == "k" { "k/…".to_string() } else { call.path.join("/") };
+        let is_tile = crate::tiles::address(&call.path).is_some();
+        let logged = Logged {
+            at: 0,
+            user: None,
+            program: program_of(call),
+            address: call.peer,
+            method: shorten(call.method.as_str(), 10),
+            path: if is_tile { tr!("tiles").into() } else { format!("/{}", shorten(&path, 200)) },
+            status: 0,
+            count: 1,
+        };
+        Received { user: call.user.clone(), logged, is_tile }
+    }
+}
+
+fn shorten(text: &str, most: usize) -> String {
+    text.chars().filter(|c| !c.is_control()).take(most).collect()
+}
+
+fn program_of(call: &Call) -> String {
+    let agent = call.header(axum::http::header::USER_AGENT).unwrap_or_default();
+    shorten(agent.split(['/', ' ']).next().unwrap_or_default(), 60)
+}
+
 #[derive(Default)]
 pub struct Activity {
+    /// The latest first.
+    requests: Mutex<VecDeque<Logged>>,
     visitors: Mutex<Vec<Visitor>>,
     /// When each user's visit was last written in the world file.
     written: Mutex<HashMap<i64, Millis>>,
@@ -58,11 +113,9 @@ pub struct Activity {
 
 impl Activity {
     pub fn record(&self, call: &Call, user: Option<&User>, deed: Deed) {
-        let shorten = |text: &str| text.chars().filter(|c| !c.is_control()).take(60).collect::<String>();
-        let agent = call.header(axum::http::header::USER_AGENT).unwrap_or_default();
         let mut visitor = Visitor {
             user: user.map(|user| user.name.clone()),
-            program: shorten(agent.split(['/', ' ']).next().unwrap_or_default()),
+            program: program_of(call),
             address: call.peer,
             last_deed: deed,
             at: store::now(),
@@ -77,6 +130,23 @@ impl Activity {
         }
         visitors.insert(0, visitor);
         visitors.truncate(REMEMBERED);
+    }
+
+    pub fn log(&self, received: Received, status: u16) {
+        let mut logged = Logged { at: store::now(), user: received.user.get().cloned(), status, ..received.logged };
+        let mut requests = self.requests.lock().unwrap_or_else(PoisonError::into_inner);
+        if received.is_tile {
+            let is_same = |known: &Logged| (&known.user, &known.program, known.address, &known.path, known.status) == (&logged.user, &logged.program, logged.address, &logged.path, status);
+            if let Some(known) = requests.iter().take(NEAR).position(is_same).and_then(|at| requests.remove(at)) {
+                logged.count += known.count;
+            }
+        }
+        requests.push_front(logged);
+        requests.truncate(MOST_REQUESTS);
+    }
+
+    pub fn requests(&self) -> Vec<Logged> {
+        self.requests.lock().unwrap_or_else(PoisonError::into_inner).iter().cloned().collect()
     }
 
     pub fn visitors(&self) -> Vec<Visitor> {
