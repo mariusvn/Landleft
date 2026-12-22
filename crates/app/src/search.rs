@@ -121,12 +121,13 @@ fn frame(app: &mut App, ctx: &Context) {
     }
     let last = open.hits.len().checked_sub(1);
     let moved = match open.selected {
-        None if down || (enter && open.selected.is_none()) => last.map(|_| 0),
+        None if down || enter => last.map(|_| 0),
         Some(selected) if down => last.map(|last| (selected + 1).min(last)),
         Some(selected) if up => Some(selected.saturating_sub(1)),
         selected => selected,
     };
-    let clicked = show(app, ctx, &mut open, moved != open.selected);
+    let is_moved = moved != open.selected;
+    let clicked = show(app, ctx, &mut open, is_moved);
     let chosen = clicked.or(moved);
     if let Some(chosen) = chosen.filter(|_| chosen != open.selected) {
         app.show_hit(&open.hits[chosen]);
@@ -158,7 +159,12 @@ fn search(open: &mut Open, world: Arc<store::World>, names: Arc<Mutex<Names>>, c
     };
     open.is_cancelled = Arc::default();
     let is_cancelled = open.is_cancelled.clone();
-    open.reading = Reading::start(ctx, move || find::find(&world, &mut names.lock().unwrap_or_else(PoisonError::into_inner), &query, centre, &is_cancelled));
+    open.reading = Reading::start(ctx, move || {
+        let start = std::time::Instant::now();
+        let found = find::find(&world, &mut names.lock().unwrap_or_else(PoisonError::into_inner), &query, centre, &is_cancelled);
+        log::debug!("{query:?}: {:?} found in {:.1?}", found.as_ref().map(Vec::len), start.elapsed());
+        found
+    });
 }
 
 /// The field and what was found, on the left of the map. Returns the line clicked.
@@ -182,7 +188,7 @@ fn show(app: &App, ctx: &Context, open: &mut Open, scrolls: bool) -> Option<usiz
             }
             ui.separator();
             let height = (app.map_rect.height() - 110.0).max(72.0);
-            egui::ScrollArea::vertical().auto_shrink([false, true]).max_height(height).show(ui, |ui| {
+            egui::ScrollArea::vertical().auto_shrink([false, true]).max_height(height).min_scrolled_height(height).show(ui, |ui| {
                 for (i, hit) in open.hits.iter().enumerate() {
                     let row = match hit {
                         Hit::Place(spot, _) => {

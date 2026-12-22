@@ -101,7 +101,7 @@ fn on_map(app: &mut App, ui: &mut Ui, response: &Response, view: &MapView) {
         app.tools.object_panel.name_read_at = pointed;
     }
     if let Some(details) = &app.tools.object_panel.details {
-        details.outline.draw(&ui.painter_at(view.rect), view, theme::ACCENT);
+        details.outline.draw(&ui.painter_at(view.rect), view, crate::outline::SELECTED);
     }
 }
 

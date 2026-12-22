@@ -5,6 +5,11 @@ use egui::{Color32, Painter, Pos2, Shape, Stroke};
 use std::collections::HashSet;
 use store::{Data, Db, Kind, Revision};
 
+/// Of the selected object.
+pub const SELECTED: Color32 = Color32::from_rgb(0x1f, 0x62, 0xd0);
+const EDGE: Stroke = Stroke { width: 7.0, color: Color32::from_rgba_premultiplied(220, 220, 220, 220) };
+const LINE_WIDTH: f32 = 3.0;
+
 #[derive(Clone, PartialEq, Default, Debug)]
 pub struct Outline {
     pub lines: Vec<Vec<Spot>>,
@@ -58,15 +63,15 @@ impl Outline {
     pub fn draw(&self, painter: &Painter, view: &MapView, colour: Color32) {
         let pixels_per_point = painter.ctx().pixels_per_point();
         let lines: Vec<Vec<Pos2>> = self.lines.iter().flat_map(|line| visible_parts(line, view, pixels_per_point)).collect();
-        for stroke in [Stroke::new(5.0_f32, Color32::from_white_alpha(170)), Stroke::new(2.5_f32, colour)] {
+        for stroke in [EDGE, Stroke::new(LINE_WIDTH, colour)] {
             painter.extend(lines.iter().map(|line| Shape::line(line.clone(), stroke)));
         }
         for &spot in &self.points {
             let [x, y] = view.to_points(spot, pixels_per_point);
             let at = Pos2::new(x as f32, y as f32);
             if view.rect.expand(8.0).contains(at) {
-                painter.circle_stroke(at, 6.0, Stroke::new(5.0_f32, Color32::from_white_alpha(170)));
-                painter.circle_stroke(at, 6.0, Stroke::new(2.5_f32, colour));
+                painter.circle_stroke(at, 7.0, EDGE);
+                painter.circle_stroke(at, 7.0, Stroke::new(LINE_WIDTH, colour));
             }
         }
     }
