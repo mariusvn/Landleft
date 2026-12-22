@@ -22,3 +22,6 @@ image-webp = "0.2"
 osmpbf = "0.3"
 [profile.release]
 debug = false
+
+# its own workspace, also in a git worktree inside another checkout
+[workspace]
