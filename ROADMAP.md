@@ -98,7 +98,7 @@ and a second one found it. To try it: `landleft import town.landleft extract.osm
 
 **R1 is built** and merged (2026-12-22): Preferences → Connection → Private
 server. Data stays tied to the world it came from (`Landleft-World`, sent with every answer), so two worlds served in turn at one
-address are never mixed. The button of landleft that calls rosm comes with W1 ("Connect an Editor").
+address are never mixed. The button of landleft that calls rosm is Server → Connect an Editor.
 
 ### Map
 | Id | Block | Size | Needs | Slack | Done when |
@@ -115,7 +115,7 @@ address are never mixed. The button of landleft that calls rosm comes with W1 ("
 served is the one that would be drawn from nothing (`crates/server/tests/live.rs`; twenty other worlds with `--ignored`). Still to
 do for D2: look at the pictures on macOS and Linux.
 
-D5 lists the open coastlines; W3 will show them. An extract whose coast is cut at its edge starts as land: its sea is not filled.
+D5 lists the open coastlines, and W3 shows them. An extract whose coast is cut at its edge starts as land: its sea is not filled.
 
 Shapes live in `store`, not in `map`: they change in the same transaction as the objects, so the map can never be out of step
 with the data. `map` only draws them.
@@ -155,10 +155,8 @@ with the data. `map` only draws them.
 | G3 | Command line, HTTPS | 2 | A4 E1 | 3 | – |
 | **L1** | Installers, help, last corrections with real users | 3 | all but Y5 Y7 Y8 E3 E4 | **0** | all |
 
-**H1 is built** (2026-12-22), with the first part of H2: in the History layout, the Timeline panel goes from changeset to changeset
-or to a dragged date, and the map follows. Where nothing changed since, the present pictures are used again. On Languedoc, after
-10,000 nodes moved: a past block takes 0.15 to 0.36 s at zooms 9 to 16, no more than a present one, and coming back is immediate.
-Still to do in H2: the versions of an object, restore points on the axis, zooming into a long history.
+**H1 is built** (2026-12-22). On Languedoc, after 10,000 nodes moved: a past block takes 0.15 to 0.36 s at zooms 9 to 16, no more
+than a present one, and coming back is immediate.
 
 ---
 
@@ -179,8 +177,8 @@ M1 before M2, although storing uploads would be useful sooner: M1 carries five o
 **M2 is the turning point**: from there landleft replaces the Docker stack and can be used every day, bugs included. It should be
 used for real mapping from that day, on a copy of the world.
 
-### What remains, on five tracks
-Settled on 2026-12-22 for everything but L1. The critical path is Y1 → Y2 → Y7 → Y8: Y7 and Y8 both change how the map is drawn.
+### The five tracks
+How everything but L1 was built, on 2026-12-22. The critical path is Y1 → Y2 → Y7 → Y8: Y7 and Y8 both change how the map is drawn.
 
 | Track | Blocks, in order | Waits for |
 |---|---|---|
@@ -216,4 +214,10 @@ Never drop: D6's comparison with a full rebuild, A4, "a refused upload leaves no
 ---
 
 ## 6. Next
-The five tracks above, then L1.
+**Every block but L1 is built** (2026-12-22). The real rosm was connected from the window, and opened the object chosen on the map.
+
+**L1**, then: installers, help, corrections with real users. Known to be missing or untried:
+- icons from an SVG file, in a style: the world file has no place for them yet;
+- a server open to a network has no limit on the number of connections, nor on slow ones;
+- a change of the dictionary that touches many objects makes uploads wait (13 to 28 s on Languedoc) and cannot be cancelled;
+- the real JOSM; PMTiles and vector tiles in other programs; the window on macOS and Linux.

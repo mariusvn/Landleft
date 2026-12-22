@@ -272,7 +272,8 @@ impl App {
         let (answer, x_clicked) = dialog::modal(ctx, "undo", 510.0, header, |ui| {
             dialog::body(ui, |ui| dialog.body(ui));
             dialog::footer(ui, |ui| {
-                let cancelled = dialog::button(ui, tr!("Cancel"), ButtonKind::Plain, !is_saving).clicked().then_some(false);
+                // in French, "Cancel" and "Undo" are one word
+                let cancelled = dialog::button(ui, tr!("Change Nothing"), ButtonKind::Plain, !is_saving).clicked().then_some(false);
                 let can_apply = !is_saving && dialog.plan.as_ref().is_some_and(|plan| !plan.changes.is_empty());
                 let label = if is_undo { tr!("Undo Changeset") } else { tr!("Bring It Back") };
                 cancelled.or(dialog::button(ui, label, ButtonKind::Primary, can_apply).clicked().then_some(true))

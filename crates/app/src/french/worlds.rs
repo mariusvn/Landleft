@@ -36,6 +36,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Undo This Changeset…", "Annuler ce changeset…"),
     ("Click a changeset first", "Cliquez d'abord un changeset"),
     ("Undo Changeset", "Annuler le changeset"),
+    ("Change Nothing", "Ne rien changer"),
     ("Undo changeset {id}: {comment}", "Annulation du changeset {id} : {comment}"),
     ("The changeset is undone", "Le changeset est annulé"),
     ("The world has just changed. Look again at what will be undone.", "Le monde vient de changer. Regardez à nouveau ce qui sera annulé."),

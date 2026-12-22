@@ -63,6 +63,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Flat", "Plates"),
     ("Font", "Police"),
     ("Halo", "Halo"),
+    ("Halo width", "Largeur du halo"),
     ("Hatching", "Hachures"),
     ("Icon", "Icône"),
     ("In heights of its letters; 0: a single line", "En hauteurs de ses lettres ; 0 : une seule ligne"),
