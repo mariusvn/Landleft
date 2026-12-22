@@ -359,7 +359,12 @@ impl App {
 
     fn view_menu(&mut self, ui: &mut Ui) {
         use Action::*;
-        self.menu_groups(ui, &[&[ZoomIn, ZoomOut, ZoomWorld, GoToCoordinates], &[FollowEdits]]);
+        self.menu_groups(ui, &[&[ZoomIn, ZoomOut, ZoomWorld, GoToCoordinates]]);
+        ui.separator();
+        self.menu_choice(ui, FollowEdits, self.tools.follow.is_on);
+        ui.menu_button((bars::menu_icon(None), tr!("Overlays")), |ui| {
+            ui.checkbox(&mut self.tools.tile_grid.is_shown, tr!("Tile grid"));
+        });
         ui.separator();
         ui.menu_button((bars::menu_icon(None), tr!("Mode")), |ui| {
             for mode in MODES {
@@ -399,7 +404,7 @@ impl App {
                     bars::group_separator(ui);
                 }
                 for &action in group {
-                    self.tool_button(ui, action, false);
+                    self.tool_button(ui, action, action == FollowEdits && self.tools.follow.is_on);
                 }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

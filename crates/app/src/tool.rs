@@ -65,8 +65,9 @@ impl Tool {
 }
 
 /// In the order in which they draw over the map.
-pub static ALL: [Tool; 19] = [
+pub static ALL: [Tool; 21] = [
     crate::timeline::TOOL,
+    crate::tile_grid::TOOL,
     crate::styling::TOOL,
     crate::rule_panel::TOOL,
     crate::compare::TOOL,
@@ -78,6 +79,7 @@ pub static ALL: [Tool; 19] = [
     crate::object_panel::TOOL,
     crate::search::TOOL,
     crate::follow::TOOL,
+    crate::editor::TOOL,
     crate::measure::TOOL,
     crate::palette_panel::TOOL,
     crate::problems::TOOL,
@@ -93,6 +95,7 @@ pub struct States {
     pub timeline: crate::timeline::State,
     /// Shared by the Style and the Rule panels.
     pub samples: crate::samples::Samples,
+    pub tile_grid: crate::tile_grid::State,
     pub styling: crate::styling::State,
     pub rule_panel: crate::rule_panel::State,
     pub compare: crate::compare::State,
@@ -104,6 +107,7 @@ pub struct States {
     pub object_panel: crate::object_panel::State,
     pub search: crate::search::State,
     pub follow: crate::follow::State,
+    pub editor: crate::editor::State,
     pub measure: crate::measure::State,
     pub palette_panel: crate::palette_panel::State,
     pub problems: crate::problems::State,

@@ -2,10 +2,12 @@
 
 use crate::action::Action;
 use crate::app::App;
+use crate::editor::Editor;
 use crate::object::{self, title, Details, Extent, Version, Wanted};
 use crate::panels::{Layout, Panel};
 use crate::pick::{self, Found};
 use crate::reading::Reading;
+use crate::search::kind_icon;
 use crate::tool::Tool;
 use crate::view::{lat_lon, MapView, Spot};
 use crate::{measure, timeline};
@@ -13,7 +15,7 @@ use egui::{pos2, vec2, PointerButton, Response, Sense, Stroke, Ui};
 use i18n::tr;
 use store::{Kind, Revision};
 use ui::dialog::{self, ButtonKind};
-use ui::icons::icon;
+use ui::icons::{self, icon};
 use ui::panels::{body_font, fit_text, list_row, message};
 use ui::theme;
 
@@ -41,6 +43,8 @@ pub struct State {
     pub selected: Option<(Kind, i64)>,
     /// Of the selected object, or of the one before while it is being read.
     pub details: Option<Details>,
+    /// The map is to show the object being read.
+    goes_there: bool,
     details_reading: Reading<store::Result<Details>>,
     /// What was read last, even if it failed.
     read_for: Option<Wanted>,
@@ -60,6 +64,12 @@ impl App {
         self.layouts[self.layout as usize].show(Panel::Object as usize);
     }
 
+    /// The same, and the map goes there as soon as it is known where.
+    pub fn show_object(&mut self, kind: Kind, id: i64) {
+        self.select_object(kind, id);
+        self.tools.object_panel.goes_there = true;
+    }
+
     /// Shows this rectangle of the world, given by its north-west and south-east corners.
     pub fn go_to(&mut self, corners: [Spot; 2]) {
         if let Some(view) = self.world.as_mut().and_then(|world| world.view.as_mut()) {
@@ -69,12 +79,9 @@ impl App {
 
     /// Looks for the objects under a spot, on another thread.
     fn read_objects_at(&self, ctx: &egui::Context, view: MapView, spot: Spot) -> Reading<store::Result<Vec<Found>>> {
-        let Some(world) = &self.world else { return Reading::default() };
-        let (file, tiles, past) = (world.world.clone(), world.tiles.clone(), world.past);
-        Reading::start(ctx, move || {
-            let style = tiles.styles().first().and_then(|(address, _)| tiles.style(address)).unwrap_or_default();
-            pick::objects_at(&*file.read()?, &style, &view, spot, past)
-        })
+        let (Some(world), Some(style)) = (&self.world, self.style().cloned()) else { return Reading::default() };
+        let (file, past) = (world.world.clone(), world.past);
+        Reading::start(ctx, move || pick::objects_at(&*file.read()?, &style, &view, spot, past))
     }
 }
 
@@ -116,13 +123,21 @@ fn frame(app: &mut App, ctx: &egui::Context) {
         Some(Err(e)) => app.status = Some((e.to_string(), true)),
         None => {}
     }
-    let Some(world) = &app.world else { return };
     let state = &mut app.tools.object_panel;
     match state.details_reading.finished() {
         Some(Ok(details)) => state.details = Some(details),
         Some(Err(e)) => app.status = Some((e.to_string(), true)),
         None => {}
     }
+    let read = state.details.as_ref().filter(|details| state.goes_there && Some((details.wanted.kind, details.wanted.id)) == state.selected);
+    if let Some(corners) = read.map(|details| details.outline.corners()) {
+        state.goes_there = false;
+        if let Some(corners) = corners {
+            app.go_to(corners);
+        }
+    }
+    let Some(world) = &app.world else { return };
+    let state = &mut app.tools.object_panel;
     let known = world.content.uploads.last().map_or(0, |upload| upload.0);
     let wanted = state.selected.map(|(kind, id)| Wanted { kind, id, at: world.past, known });
     if wanted.is_none() {
@@ -143,7 +158,7 @@ fn panel(app: &mut App, ui: &mut Ui) {
     let Some(details) = &app.tools.object_panel.details else {
         return message(ui, tr!("Click an object on the map"));
     };
-    let (mut selected, mut wanted_date) = (None, None);
+    let (mut selected, mut wanted_date, mut rule) = (None, None, None);
     match (&details.object, &details.changed) {
         (Some(object), Some(changed)) => {
             tag_table(ui, &object.tags);
@@ -164,7 +179,7 @@ fn panel(app: &mut App, ui: &mut Ui) {
                 Some(Extent::Area(square_metres)) => field(ui, tr!("Surface area"), &measure::area_text(square_metres), theme::TEXT),
                 None => {}
             }
-            field(ui, tr!("Drawn by"), &drawn_by(app, details), theme::TEXT);
+            drawn_by(app, ui, details, &mut rule);
             ui.add_space(4.0);
         }
         _ => message(ui, tr!("Not there yet at this date")),
@@ -172,7 +187,7 @@ fn panel(app: &mut App, ui: &mut Ui) {
     if !details.parents.is_empty() {
         section(ui, tr!("Belongs to"), &details.parents.len().to_string(), |ui| {
             for parent in &details.parents {
-                let icon = if parent.kind == Kind::Way { icon!("way") } else { icon!("relation") };
+                let icon = kind_icon(parent.kind);
                 let number = title(parent.kind, parent.id);
                 let note = if parent.role.is_empty() { &number } else { &parent.role };
                 if list_row(ui, false, Some(icon), &parent.name, note).on_hover_text(&number).clicked() {
@@ -196,6 +211,9 @@ fn panel(app: &mut App, ui: &mut Ui) {
     if let Some((kind, id)) = selected {
         app.select_object(kind, id);
     }
+    if let Some(id) = rule {
+        app.select_rule(&id);
+    }
     if let Some(revision) = wanted_date {
         app.show_past(revision);
     }
@@ -217,16 +235,42 @@ fn version_row(ui: &mut Ui, version: &Version, is_shown: bool) -> Response {
     response.on_hover_text(format!("{made}\n{}", version.changes.join("\n")))
 }
 
-/// The rules that draw it at the zoom of the map, by name.
-fn drawn_by(app: &App, details: &Details) -> String {
-    let (Some(world), Some(shape)) = (&app.world, &details.shape) else { return tr!("nothing").into() };
+/// The rules that draw it at the zoom of the map; a click opens one.
+fn drawn_by(app: &App, ui: &mut Ui, details: &Details, clicked: &mut Option<String>) {
+    let (Some(world), Some(style)) = (&app.world, app.style()) else { return };
     let level = world.view.map_or(store::LAST_ZOOM, |view| view.level());
-    let style = world.tiles.styles().first().and_then(|(address, _)| world.tiles.style(address)).unwrap_or_default();
-    let names: Vec<&str> = style.rules_for(shape, level).into_iter().map(|rule| rule.name.as_str()).collect();
-    if names.is_empty() { tr!("nothing at this zoom").into() } else { names.join(", ") }
+    let rules = details.shape.as_ref().map(|shape| style.rules_for(shape, level)).unwrap_or_default();
+    if rules.is_empty() {
+        let text = if details.shape.is_some() { tr!("nothing at this zoom") } else { tr!("nothing") };
+        return field(ui, tr!("Drawn by"), text, theme::TEXT);
+    }
+    for (i, rule) in rules.into_iter().enumerate() {
+        let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::click());
+        if i == 0 {
+            fit_text(ui, pos2(rect.left() + 8.0, rect.center().y), tr!("Drawn by"), body_font(), theme::WEAK, 86.0);
+        }
+        // those built in for what the style does not know cannot be changed
+        let is_in_style = style.rules().iter().any(|own| own.id == rule.id);
+        let text = fit_text(ui, pos2(rect.left() + 100.0, rect.center().y), &rule.name, body_font(), if is_in_style { theme::LINK } else { theme::TEXT }, rect.width() - 108.0);
+        if is_in_style {
+            if response.hovered() {
+                ui.painter().hline(text.x_range(), text.bottom(), Stroke::new(1.0_f32, theme::LINK));
+            }
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Link, true, &rule.name));
+            if response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                *clicked = Some(rule.id.clone());
+            }
+        }
+    }
 }
 
 fn footer(app: &mut App, ui: &mut Ui) {
+    let selected = app.tools.object_panel.selected;
+    for (editor, label) in [(Editor::Rosm, tr!("Edit in rosm")), (Editor::Josm, tr!("Edit in JOSM"))] {
+        if dialog::button(ui, label, ButtonKind::Plain, selected.is_some()).clicked() {
+            app.edit_in(&ui.ctx().clone(), editor, selected);
+        }
+    }
     let corners = app.tools.object_panel.details.as_ref().and_then(|details| details.outline.corners());
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         let link = dialog::button(ui, tr!("Copy Link"), ButtonKind::Plain, corners.is_some()).on_hover_text(tr!("The address of this place on the server's map"));
@@ -284,7 +328,7 @@ pub fn section(ui: &mut Ui, name: &str, note: &str, add: impl FnOnce(&mut Ui)) {
     }
     ui.painter().hline(rect.x_range(), rect.top() + 0.5, Stroke::new(1.0_f32, theme::BORDER));
     let caret = if is_open { icon!("chevron-down") } else { icon!("chevron-right") };
-    ui::icons::paint(ui, caret, pos2(rect.left() + 11.0, rect.center().y), 12.0, theme::WEAK);
+    icons::paint(ui, caret, pos2(rect.left() + 11.0, rect.center().y), 12.0, theme::WEAK);
     fit_text(ui, pos2(rect.left() + 21.0, rect.center().y), name, body_font(), theme::TEXT, rect.width() - 80.0);
     ui.painter().text(rect.right_center() - vec2(8.0, 0.0), egui::Align2::RIGHT_CENTER, note, body_font(), theme::WEAK);
     response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::CollapsingHeader, true, is_open, name));

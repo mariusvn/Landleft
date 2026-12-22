@@ -152,6 +152,32 @@ fn lookups_totals_and_tag_counts_follow() {
 }
 
 #[test]
+fn objects_are_found_by_their_tags() {
+    let test = new_world();
+    let shop = Object { tags: tags(&[("shop", "bakery"), ("name", "Au bon pain")]), ..node(5_000_000_000, 1, 0, 0) };
+    let gone = Object { tags: tags(&[("shop", "bakery")]), ..node(7, 1, 0, 0) };
+    // the bytes of the key inside a value
+    let trap = Object { tags: tags(&[("note", "\u{4}shop\u{6}bakery")]), ..node(8, 1, 0, 0) };
+    upload(&test.world, &[shop, gone.clone(), trap, way(3, 1, &[7, 8], &[("shop", "yes")])]);
+    upload(&test.world, &[deleted(&gone)]);
+    let find = |key: &str, value: Option<&str>| {
+        let found = std::sync::Mutex::new(vec![]);
+        test.world
+            .tagged(key, value, &|kind, id, _| {
+                found.lock().unwrap().push((kind, id));
+                true
+            })
+            .unwrap();
+        let mut found = found.into_inner().unwrap();
+        found.sort();
+        found
+    };
+    assert_eq!(find("shop", None), [(Kind::Node, 5_000_000_000), (Kind::Way, 3)]);
+    assert_eq!(find("shop", Some("bakery")), [(Kind::Node, 5_000_000_000)]);
+    assert_eq!(find("bakery", None), []);
+}
+
+#[test]
 fn a_changeset_knows_what_it_touched() {
     let test = new_world();
     let (created, _) = upload(&test.world, &[node(1, 1, 100, 100), node(2, 1, 300, 200), node(3, 1, 900, 900), way(7, 1, &[1, 2], &[]), way(8, 1, &[2, 3], &[])]);

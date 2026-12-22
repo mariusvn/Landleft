@@ -26,6 +26,12 @@ impl<T: Send + 'static> Reading<T> {
         Reading { result: Some(result), thread: Some(thread) }
     }
 
+    /// For what does not read the world: nobody waits for it when it is dropped.
+    pub fn left_alone(mut self) -> Reading<T> {
+        self.thread = None;
+        self
+    }
+
     pub fn is_running(&self) -> bool {
         self.result.is_some()
     }

@@ -55,6 +55,14 @@ impl Reader<'_> {
     }
 }
 
+/// The bytes of a tag, or only of its key, as they are inside those of `from_tags`.
+pub fn from_tag(key: &str, value: Option<&str>) -> Vec<u8> {
+    let mut out = Vec::new();
+    put_text(&mut out, key);
+    value.inspect(|value| put_text(&mut out, value));
+    out
+}
+
 /// None when there are no tags: most nodes then cost nothing.
 pub fn from_tags(tags: &[(String, String)]) -> Option<Vec<u8>> {
     if tags.is_empty() {

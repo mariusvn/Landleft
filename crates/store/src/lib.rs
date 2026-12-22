@@ -17,6 +17,7 @@ mod query;
 mod restore;
 mod saved_view;
 mod schema;
+mod search;
 mod shape;
 mod sort;
 mod square;

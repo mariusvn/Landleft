@@ -1,8 +1,251 @@
-//! Search.
+//! Search, Go to Coordinates, Copy Coordinates.
 
+use crate::action::Action;
+use crate::app::App;
+use crate::find::{self, Hit, Names, Query, MOST_HITS};
+use crate::reading::Reading;
 use crate::tool::Tool;
+use crate::view::{lat_lon, Spot};
+use egui::{Context, Key, Modifiers, Ui};
+use i18n::tr;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use store::Kind;
+use ui::dialog::{self, ButtonKind, DialogHeader};
+use ui::icons::{self, icon};
+use ui::panels::{list_row, message};
+use ui::theme;
 
-pub const TOOL: Tool = Tool { ..Tool::NONE };
+pub const TOOL: Tool = Tool {
+    actions: &[Action::Search, Action::GoToCoordinates, Action::CopyCoordinates],
+    run,
+    frame,
+    on_world: |app, _| app.tools.search = State::default(),
+    is_busy: |app| app.tools.search.open.as_ref().is_some_and(|open| open.reading.is_running() || open.found_for != open.query()),
+    ..Tool::NONE
+};
+
+const WIDTH: f32 = 340.0;
 
 #[derive(Default)]
-pub struct State {}
+pub struct State {
+    open: Option<Open>,
+    /// Read at the first search.
+    names: Arc<Mutex<Names>>,
+    /// What is typed in Go to Coordinates.
+    coordinates: Option<String>,
+}
+
+/// The view, and the selected object.
+type Start = (Option<(Spot, f64)>, Option<(Kind, i64)>);
+
+struct Open {
+    text: String,
+    /// Where Escape comes back.
+    start: Start,
+    reading: Reading<store::Result<Vec<Hit>>>,
+    is_cancelled: Arc<AtomicBool>,
+    /// What `hits` answers, or what is being read.
+    found_for: Option<Query>,
+    hits: Vec<Hit>,
+    selected: Option<usize>,
+}
+
+impl Open {
+    fn query(&self) -> Option<Query> {
+        Query::parse(&self.text)
+    }
+}
+
+/// A search that nobody waits for any more stops by itself.
+impl Drop for Open {
+    fn drop(&mut self) {
+        self.is_cancelled.store(true, Ordering::Relaxed);
+    }
+}
+
+fn run(app: &mut App, ctx: &Context, action: Action) {
+    let place = app.world.as_ref().and_then(|world| world.view).map(|view| (view.center, view.zoom));
+    match action {
+        Action::Search => {
+            let start = (place, app.tools.object_panel.selected);
+            app.tools.search.open.get_or_insert_with(|| Open { text: String::new(), start, reading: Reading::default(), is_cancelled: Arc::default(), found_for: None, hits: vec![], selected: None });
+        }
+        Action::GoToCoordinates => app.tools.search.coordinates = Some(String::new()),
+        _ => {
+            if let Some(spot) = app.pointed.or(place.map(|place| place.0)) {
+                let (lat, lon) = lat_lon(spot);
+                let text = format!("{lat:.6}, {lon:.6}");
+                app.status = Some((tr!("Copied: {text}", text = text), false));
+                ctx.copy_text(text);
+            }
+        }
+    }
+}
+
+impl App {
+    /// Puts a spot in the middle of the map; None: at the present zoom.
+    fn look_at(&mut self, spot: Spot, zoom: Option<f64>) {
+        if let Some(view) = self.world.as_mut().and_then(|world| world.view.as_mut()) {
+            view.center = spot;
+            view.zoom = zoom.unwrap_or(view.zoom);
+        }
+    }
+
+    fn show_hit(&mut self, hit: &Hit) {
+        match *hit {
+            Hit::Place(spot, zoom) => self.look_at(spot, zoom),
+            Hit::Object { kind, id, .. } => self.show_object(kind, id),
+        }
+    }
+}
+
+fn frame(app: &mut App, ctx: &Context) {
+    go_to_coordinates(app, ctx);
+    // out of the way of what a result does to the program
+    let Some(mut open) = app.tools.search.open.take() else { return };
+    let keys = [Key::ArrowDown, Key::ArrowUp, Key::Enter, Key::Escape];
+    let [down, up, enter, escape] = keys.map(|key| ctx.input_mut(|input| input.consume_key(Modifiers::NONE, key)));
+    if escape {
+        if let Some((spot, zoom)) = open.start.0 {
+            app.look_at(spot, Some(zoom));
+        }
+        app.tools.object_panel.selected = open.start.1;
+        return;
+    }
+    if let Some(world) = &app.world {
+        search(&mut open, world.world.clone(), app.tools.search.names.clone(), world.view.map_or([0.5; 2], |view| view.center), ctx);
+    }
+    if let Some(Err(e)) = open.reading.finished().map(|found| found.map(|hits| (open.hits, open.selected) = (hits, None))) {
+        app.status = Some((e.to_string(), true));
+    }
+    let last = open.hits.len().checked_sub(1);
+    let moved = match open.selected {
+        None if down || (enter && open.selected.is_none()) => last.map(|_| 0),
+        Some(selected) if down => last.map(|last| (selected + 1).min(last)),
+        Some(selected) if up => Some(selected.saturating_sub(1)),
+        selected => selected,
+    };
+    let clicked = show(app, ctx, &mut open, moved != open.selected);
+    let chosen = clicked.or(moved);
+    if let Some(chosen) = chosen.filter(|_| chosen != open.selected) {
+        app.show_hit(&open.hits[chosen]);
+    }
+    open.selected = chosen;
+    let is_closed = enter && chosen.is_some();
+    if !is_closed && app.world.is_some() {
+        app.tools.search.open = Some(open);
+    }
+}
+
+/// Starts looking for what is typed, once the thread that looked for something else is done.
+fn search(open: &mut Open, world: Arc<store::World>, names: Arc<Mutex<Names>>, centre: Spot, ctx: &Context) {
+    let query = open.query();
+    if query == open.found_for {
+        return;
+    }
+    if open.reading.is_running() {
+        // the names, once read, serve every search
+        if !matches!(open.found_for, Some(Query::Name(_))) {
+            open.is_cancelled.store(true, Ordering::Relaxed);
+        }
+        return;
+    }
+    open.found_for = query.clone();
+    let Some(query) = query else {
+        (open.hits, open.selected) = (vec![], None);
+        return;
+    };
+    open.is_cancelled = Arc::default();
+    let is_cancelled = open.is_cancelled.clone();
+    open.reading = Reading::start(ctx, move || find::find(&world, &mut names.lock().unwrap_or_else(PoisonError::into_inner), &query, centre, &is_cancelled));
+}
+
+/// The field and what was found, on the left of the map. Returns the line clicked.
+fn show(app: &App, ctx: &Context, open: &mut Open, scrolls: bool) -> Option<usize> {
+    let mut clicked = None;
+    let area = egui::Area::new("search".into()).order(egui::Order::Foreground).fixed_pos(app.map_rect.min + egui::vec2(10.0, 10.0));
+    area.show(ctx, |ui| {
+        dialog::frame().show(ui, |ui| {
+            ui.set_width(WIDTH);
+            ui.spacing_mut().item_spacing.y = 0.0;
+            egui::Frame::new().inner_margin(egui::Margin::symmetric(10, 8)).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let (icon_rect, _) = ui.allocate_exact_size(egui::vec2(16.0, 22.0), egui::Sense::hover());
+                    icons::paint(ui, icon!("search"), icon_rect.center(), 16.0, theme::WEAK);
+                    let field = egui::TextEdit::singleline(&mut open.text).hint_text(tr!("Name, coordinates, way 123, key=value")).frame(egui::Frame::NONE).desired_width(f32::INFINITY);
+                    ui.add(field).request_focus();
+                });
+            });
+            if open.found_for.is_none() {
+                return;
+            }
+            ui.separator();
+            let height = (app.map_rect.height() - 110.0).max(72.0);
+            egui::ScrollArea::vertical().auto_shrink([false, true]).max_height(height).show(ui, |ui| {
+                for (i, hit) in open.hits.iter().enumerate() {
+                    let row = match hit {
+                        Hit::Place(spot, _) => {
+                            let (lat, lon) = lat_lon(*spot);
+                            list_row(ui, open.selected == Some(i), Some(icon!("pin")), &format!("{lat:.6}, {lon:.6}"), tr!("Go there"))
+                        }
+                        Hit::Object { kind, name, note, .. } => list_row(ui, open.selected == Some(i), Some(kind_icon(*kind)), name, note),
+                    };
+                    if row.clicked() {
+                        clicked = Some(i);
+                    }
+                    if scrolls && open.selected == Some(i) {
+                        row.scroll_to_me(None);
+                    }
+                }
+                footer(ui, open);
+            });
+        });
+    });
+    clicked
+}
+
+fn footer(ui: &mut Ui, open: &Open) {
+    if open.reading.is_running() {
+        message(ui, tr!("Searching…"));
+    } else if open.hits.is_empty() {
+        message(ui, tr!("Nothing found"));
+    } else if open.hits.len() == MOST_HITS {
+        message(ui, &tr!("Only the first {count} are shown", count = MOST_HITS));
+    }
+}
+
+pub fn kind_icon(kind: Kind) -> egui::ImageSource<'static> {
+    match kind {
+        Kind::Node => icon!("poi"),
+        Kind::Way => icon!("way"),
+        Kind::Relation => icon!("relation"),
+    }
+}
+
+fn go_to_coordinates(app: &mut App, ctx: &Context) {
+    let Some(mut text) = app.tools.search.coordinates.take() else { return };
+    let place = find::place(text.trim());
+    let (clicked, x_clicked) = dialog::modal(ctx, "coordinates", 340.0, DialogHeader::new(tr!("Go to Coordinates")), |ui| {
+        dialog::body(ui, |ui| {
+            let field = ui.add(egui::TextEdit::singleline(&mut text).hint_text("43.413029, 3.713465").desired_width(f32::INFINITY));
+            field.request_focus();
+            if place.is_none() && !text.trim().is_empty() {
+                dialog::mark_invalid(ui, &field);
+            }
+            dialog::hint(ui, tr!("Latitude then longitude, or the address of a map"));
+        });
+        dialog::footer(ui, |ui| {
+            let cancelled = dialog::button(ui, tr!("Cancel"), ButtonKind::Plain, true).clicked();
+            (cancelled, dialog::button(ui, tr!("Go There"), ButtonKind::Primary, place.is_some()).clicked())
+        })
+    });
+    let (cancelled, accepted) = clicked;
+    if cancelled || x_clicked || ctx.input(|input| input.key_pressed(Key::Escape)) {
+        return;
+    }
+    match place.filter(|_| accepted || ctx.input(|input| input.key_pressed(Key::Enter))) {
+        Some((spot, zoom)) => app.look_at(spot, zoom),
+        None => app.tools.search.coordinates = Some(text),
+    }
+}
