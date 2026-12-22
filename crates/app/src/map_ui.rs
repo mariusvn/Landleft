@@ -34,6 +34,9 @@ pub fn show(world: &mut OpenWorld, ui: &mut Ui, is_zoom_mode: bool, zoom_box: &m
     if world.content.is_imported {
         credit(&painter, rect);
     }
+    if world.past.is_some() {
+        painter.rect_stroke(rect, 0.0, Stroke::new(2.0_f32, theme::WARN), StrokeKind::Inside);
+    }
     if response.hovered() {
         let is_panning = [PointerButton::Primary, PointerButton::Secondary, PointerButton::Middle].into_iter().any(|button| response.dragged_by(button)) && zoom_box.is_none();
         ui.ctx().set_cursor_icon(if is_panning { egui::CursorIcon::Grabbing } else if is_zoom_mode { egui::CursorIcon::ZoomIn } else { egui::CursorIcon::Default });

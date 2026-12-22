@@ -185,6 +185,11 @@ impl Db {
         Ok(self.first("SELECT id FROM revision WHERE at<=? ORDER BY at DESC, id DESC LIMIT 1", [at], |row| Ok(row.get(0)?))?.unwrap_or(0))
     }
 
+    /// All the uploads, the oldest first, with their time, which never goes back.
+    pub fn revisions(&self) -> Result<Vec<(Revision, Millis)>> {
+        self.rows("SELECT id, at FROM revision ORDER BY id", [], |row| Ok((row.get(0)?, row.get(1)?)))
+    }
+
     pub fn revision_info(&self, revision: Revision) -> Result<RevisionInfo> {
         self.first(
             "SELECT r.at, r.changeset, c.user, u.name FROM revision r JOIN changeset c ON c.id = r.changeset JOIN user u ON u.id = c.user WHERE r.id=?",

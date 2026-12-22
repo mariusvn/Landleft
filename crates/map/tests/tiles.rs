@@ -74,6 +74,57 @@ fn an_upload_shows() {
     wait_for(&news, || tiles.picture(block, 2).is_some());
 }
 
+/// The picture of each moment is kept while it is the present, then compared with what is drawn of it later.
+#[test]
+fn the_window_shows_the_world_as_it_was() {
+    let directory = tempfile::tempdir().unwrap();
+    let world = new_world(directory.path());
+    let tiles = tiles(&world, TileLimits { file: Some(directory.path().join("tiles.sqlite")), ..Default::default() });
+    let (told, news) = channel();
+    tiles.on_picture(move || told.send(()).unwrap_or_default());
+    // around (0, 0): four blocks that meet there, and one that is far
+    let blocks: Vec<Block> = [(32767, 32767), (32768, 32767), (32767, 32768), (32768, 32768), (100, 100)].map(|(x, y)| Block::of_tile(16, x, y).0).into();
+    let see = || {
+        tiles.want(&blocks, 1);
+        wait_for(&news, || blocks.iter().all(|&block| tiles.picture(block, 1).is_some_and(|picture| picture.is_current)));
+        blocks.iter().map(|&block| tiles.picture(block, 1).unwrap().image.rgba.clone()).collect::<Vec<_>>()
+    };
+    let mut moments = vec![(0, see())];
+    // the third is on the corner of the four blocks
+    for (id, (lat, lon)) in [(100_000, 100_000), (100_000, -200_000), (-30_000, -30_000), (-200_000, 100_000)].into_iter().enumerate() {
+        build(&world, id as i64 + 1, lat, lon);
+        tiles.world_changed().unwrap();
+        moments.push((world.read().unwrap().revision, see()));
+    }
+    assert!(moments.windows(2).all(|pair| pair[0].1 != pair[1].1));
+    let far = tiles.picture(blocks[4], 1).unwrap().number;
+    let present = tiles.png(16, 32771, 32765, 1).unwrap();
+    for (revision, seen) in moments.iter().rev().chain(&moments) {
+        tiles.show_at(Some(*revision)).unwrap();
+        assert!(see() == *seen, "revision {revision}");
+    }
+    // nothing ever changed there: its picture serves every date; and the server only knows the present
+    assert_eq!(tiles.picture(blocks[4], 1).unwrap().number, far);
+    assert_eq!(tiles.png(16, 32771, 32765, 1).unwrap(), present);
+
+    // an upload while the past is shown, also where the past was the same as the present until now
+    let (revision, seen) = &moments[2];
+    tiles.show_at(Some(*revision)).unwrap();
+    see();
+    build(&world, 9, 100_000, 180_000);
+    let far_tile = tiles.png(16, 100, 100, 1).unwrap();
+    tiles.world_changed().unwrap();
+    assert!(see() == *seen);
+    assert_ne!(tiles.png(16, 32771, 32765, 1).unwrap(), present);
+    assert_eq!(tiles.png(16, 100, 100, 1).unwrap(), far_tile);
+    tiles.set_style(Style::night());
+    assert!(see() != *seen);
+    tiles.set_style(Style::atlas());
+    assert!(see() == *seen);
+    tiles.show_at(None).unwrap();
+    assert!(see() != moments[4].1);
+}
+
 #[test]
 fn a_block_is_drawn_once_and_only_if_wanted() {
     let directory = tempfile::tempdir().unwrap();

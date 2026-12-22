@@ -106,6 +106,17 @@ struct Key {
     look: usize,
     block: Block,
     scale: u32,
+    /// The world as it was at this revision; None: as it is now. Only for the window.
+    at: Option<Revision>,
+}
+
+/// The date the window shows, if it is not today.
+struct Past {
+    revision: Revision,
+    /// What changed since. Everywhere else the present pictures are right.
+    areas: Vec<Redrawn>,
+    /// Whether these areas touch a block: asked at each frame, and slow to find.
+    touched: HashMap<Block, bool>,
 }
 
 struct Drawn {
@@ -135,6 +146,7 @@ struct State {
     waiters: VecDeque<Waiter>,
     /// Of the window, the most urgent first.
     wanted: Vec<Key>,
+    past: Option<Past>,
     failed: HashMap<Key, Instant>,
     /// Why the last block that was tried could not be drawn.
     failure: Option<Arc<store::Error>>,
@@ -160,6 +172,22 @@ impl State {
 
     fn is_current(&self, key: &Key) -> bool {
         self.pictures.get(key).is_some_and(|drawn| drawn.picture.is_current)
+    }
+
+    /// What the window shows of a block, at the date it shows.
+    fn window_key(&mut self, block: Block, scale: u32) -> Key {
+        let style = &self.looks[0].style;
+        let at = self.past.as_mut().and_then(|past| {
+            let areas = &past.areas;
+            past.touched.entry(block).or_insert_with(|| touches(areas, block, style)).then_some(past.revision)
+        });
+        Key { look: 0, block, scale, at }
+    }
+
+    /// Goes to another date, or stays at the same one after a change of the world or of the style.
+    fn set_past(&mut self, past: Option<(Revision, Vec<Redrawn>)>) {
+        self.past = past.map(|(revision, areas)| Past { revision, areas, touched: HashMap::new() });
+        self.wanted = std::mem::take(&mut self.wanted).into_iter().map(|key| self.window_key(key.block, key.scale)).collect();
     }
 
     fn next_for_server(&self) -> Option<Key> {
@@ -312,6 +340,7 @@ impl Tiles {
             drawing: HashMap::new(),
             waiters: VecDeque::new(),
             wanted: Vec::new(),
+            past: None,
             failed: HashMap::new(),
             failure: None,
             was_for_window: false,
@@ -366,7 +395,7 @@ impl Tiles {
     fn ask(&self, look: usize, zoom: u8, x: u32, y: u32, scale: u32, call: impl FnOnce(Png) + Send + 'static) -> Asked {
         let shared = &self.shared;
         let (block, rank) = Block::of_tile(zoom, x, y);
-        let key = Key { look, block, scale };
+        let key = Key { look, block, scale, at: None };
         let there = |number| Asked { shared: Weak::new(), number };
         let (moment, seen) = {
             let mut state = lock(&shared.state);
@@ -405,7 +434,8 @@ impl Tiles {
         let mut state = lock(&self.shared.state);
         self.shared.look_soon(&mut state);
         let used = state.number();
-        let drawn = state.pictures.get_mut(&Key { look: 0, block, scale })?;
+        let key = state.window_key(block, scale);
+        let drawn = state.pictures.get_mut(&key)?;
         drawn.used = used;
         Some(drawn.picture.clone())
     }
@@ -417,9 +447,30 @@ impl Tiles {
     /// be drawn is tried again after a pause, or as soon as the world changes.
     pub fn want(&self, blocks: &[Block], scale: u32) {
         let mut state = lock(&self.shared.state);
-        state.wanted = blocks.iter().map(|&block| Key { look: 0, block, scale }).collect();
+        state.wanted = blocks.iter().map(|&block| state.window_key(block, scale)).collect();
         self.shared.look_soon(&mut state);
         self.shared.wake(&mut state);
+    }
+
+    /// The window now shows the world as it was at a revision; None: as it is. The server goes on giving the present.
+    pub fn show_at(&self, revision: Option<Revision>) -> store::Result<()> {
+        loop {
+            let (now, past) = {
+                let snapshot = self.shared.world.read()?;
+                let past = revision.map(|revision| Ok::<_, store::Error>((revision, snapshot.redrawn_since(revision)?))).transpose()?;
+                (snapshot.revision, past)
+            };
+            let mut state = lock(&self.shared.state);
+            // an upload arrived meanwhile: what it changed is missing here
+            if state.moment.revision > now {
+                continue;
+            }
+            state.set_past(past);
+            self.shared.wake(&mut state);
+            break;
+        }
+        self.shared.tell_window();
+        Ok(())
     }
 
     /// Why a block could not be drawn (the file of the world is damaged, the disk is gone…), until one is again.
@@ -485,6 +536,9 @@ impl Tiles {
             waiter.key.look = look;
         }
         state.failed.clear();
+        // another style may reach further
+        let past = state.past.take().map(|past| (past.revision, past.areas));
+        state.set_past(past);
         let revision = state.moment.revision;
         self.shared.wake(&mut state);
         drop(state);
@@ -573,7 +627,8 @@ impl Shared {
             }
         }
         let State { looks, pictures, drawing, .. } = &mut *state;
-        let is_touched = |key: &Key| is_other_base || touches(&areas, key.block, &looks[key.look].style);
+        // the past does not change, but for the base, which was always what it is now
+        let is_touched = |key: &Key| is_other_base || key.at.is_none() && touches(&areas, key.block, &looks[key.look].style);
         for (key, drawn) in pictures.iter_mut() {
             drawn.picture.is_current &= drawn.revision >= now.revision && !is_other_base || !is_touched(key);
         }
@@ -587,6 +642,10 @@ impl Shared {
             state.moment = now;
         }
         let revision = state.moment.revision;
+        // shortcut: the list grows with each upload received while a past date is shown; ask `redrawn_since` again if that is long
+        if let Some(past) = state.past.take() {
+            state.set_past(Some((past.revision, [past.areas, areas.clone()].concat())));
+        }
         state.failed.clear();
         self.wake(&mut state);
         drop(state);
@@ -657,7 +716,7 @@ impl Shared {
     #[allow(clippy::too_many_arguments)]
     fn make(&self, painter: &mut Painter, look: &Look, key: Key, moment: Moment, base: Base, cores: usize, is_for_window: bool) -> store::Result<Made> {
         // the server has looked there already
-        if let (Some(disk), true) = (&self.disk, is_for_window) {
+        if let (Some(disk), true, None) = (&self.disk, is_for_window, key.at) {
             let place = disk::Place { look: &look.kept, block: key.block, scale: key.scale };
             let found = disk.find(place, &moment, None).unwrap_or_else(|e| {
                 log::warn!("tiles kept on the disk: {e}");
@@ -672,14 +731,14 @@ impl Shared {
         let (moment, base_now) = (Moment::now(&snapshot)?, snapshot.settings()?.base);
         let view = key.block.view(key.scale);
         let mut shapes = Vec::new();
-        snapshot.shapes(view.frame(&look.style), key.block.zoom, None, &mut |shape| {
+        snapshot.shapes(view.frame(&look.style), key.block.zoom, key.at, &mut |shape| {
             shapes.push(shape);
             Ok(())
         })?;
         drop(snapshot);
         let image = painter.draw(&look.style, base_now, view, &shapes, cores);
         // `look` is known to the disk with the other base
-        Ok(Made { image, moment, is_kept: self.disk.is_none() || base_now != base, is_drawn: true })
+        Ok(Made { image, moment, is_kept: self.disk.is_none() || base_now != base || key.at.is_some(), is_drawn: true })
     }
 
     fn deliver(self: &Arc<Self>, key: Key, look: &Look, made: store::Result<Made>) {

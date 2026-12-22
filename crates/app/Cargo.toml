@@ -16,6 +16,7 @@ eframe = { version = "0.34", default-features = false, features = ["wgpu", "defa
 egui = "0.34"
 egui_extras = { version = "0.34", default-features = false, features = ["svg"] }
 env_logger = "0.11"
+jiff = "1"
 log = "0.4"
 rfd = "0.16"
 # only to recognise the errors of `store`

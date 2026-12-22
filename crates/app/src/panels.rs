@@ -91,7 +91,10 @@ impl PanelHost for App {
         ALL[panel].title()
     }
 
-    fn panel_body(&mut self, ui: &mut Ui, _panel: PanelId) {
+    fn panel_body(&mut self, ui: &mut Ui, panel: PanelId) {
+        if self.world.is_some() && ALL[panel] == Panel::Timeline {
+            return self.timeline(ui);
+        }
         panels::message(ui, if self.world.is_some() { tr!("Not available yet") } else { tr!("No world open") });
     }
 

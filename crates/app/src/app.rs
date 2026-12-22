@@ -61,7 +61,7 @@ pub struct App {
     pub welcome: Option<egui::TextureHandle>,
     pub welcome_at_start: bool,
     /// Last message of the status bar, and whether it is an error.
-    status: Option<(String, bool)>,
+    pub status: Option<(String, bool)>,
     script: Option<Script>,
     screenshot: Option<Screenshot>,
 }
@@ -469,6 +469,13 @@ impl App {
             Some(world) => tr!("Drawing {count}…", count = world.drawing),
         };
         cells.cell(ui, 88.0, None, &tiles, theme::STATUS_TEXT, None);
+        let past = self.world.as_ref().and_then(|world| world.content.uploads.iter().find(|upload| Some(upload.0) == world.past));
+        if let Some(&(_, at)) = past {
+            cells.cell(ui, 210.0, None, &tr!("Viewing {date}", date = crate::timeline::date_text(at)), theme::WARN, None);
+            if cells.cell(ui, 130.0, None, tr!("Back to Now"), theme::MENU_TEXT, Some(tr!("Shows the map as it is"))).clicked() {
+                self.show_past(None);
+            }
+        }
         if let Some(job) = &self.job {
             cells.rest(ui, &job.describe(), theme::MENU_TEXT);
             return;

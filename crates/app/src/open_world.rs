@@ -7,10 +7,10 @@ use egui::Color32;
 use map::{Block, Fonts, Icons, Style, TileLimits, Tiles};
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
-use store::{Area, Base, ChangesetFilter, World};
+use store::{Area, Base, ChangesetFilter, Millis, Revision, World};
 
 /// What its changesets say of a world.
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug)]
 pub struct Content {
     pub is_empty: bool,
     /// Around everything that was ever changed, but for a few far places.
@@ -18,6 +18,8 @@ pub struct Content {
     /// Filled from a file, which most often comes from OpenStreetMap: it must be credited.
     /// shortcut: known by the comment `World::import` writes; until the world file says where its data come from.
     pub is_imported: bool,
+    /// The oldest first.
+    pub uploads: Vec<(Revision, Millis)>,
 }
 
 impl Content {
@@ -33,6 +35,7 @@ impl Content {
         })?;
         let whole = changesets.iter().filter_map(|changeset| changeset.area).reduce(Area::union).map(view::corners);
         Ok(Content {
+            uploads: snapshot.revisions()?,
             is_empty: snapshot.counts()?.nodes == 0,
             area: whole.map(|whole| without_far_places(whole, places)),
             is_imported: changesets.iter().any(|changeset| changeset.tags.iter().any(|(key, value)| key == "comment" && value.starts_with("Import of "))),
@@ -70,6 +73,8 @@ pub struct OpenWorld {
     pub content: Content,
     /// What an upload made of it, until the window takes it.
     new_content: Arc<Mutex<Option<Content>>>,
+    /// The upload after which the map is shown; None: as it is now.
+    pub past: Option<Revision>,
     /// Under the pictures, where nothing is drawn yet.
     pub background: Color32,
     pub textures: Textures,
@@ -117,9 +122,15 @@ impl OpenWorld {
             let ctx = ctx.clone();
             tiles.on_picture(move || ctx.request_repaint());
             let (name, base) = (settings.name, settings.base);
-            Ok(OpenWorld { tiles, world, name, base, content, new_content, background, textures: Textures::default(), wanted: (vec![], 0), drawing: 0, is_sending: true, view: None })
+            Ok(OpenWorld { tiles, world, name, base, content, new_content, past: None, background, textures: Textures::default(), wanted: (vec![], 0), drawing: 0, is_sending: true, view: None })
         };
         open().map_err(|e| in_words(e, path))
+    }
+
+    pub fn show_past(&mut self, revision: Option<Revision>) -> store::Result<()> {
+        self.tiles.show_at(revision)?;
+        self.past = revision;
+        Ok(())
     }
 
     /// To be called at each frame.
@@ -263,14 +274,15 @@ mod tests {
         std::fs::write(&file, "<osm version='0.6'><node id='1' version='1' lat='1' lon='1'/><node id='2' version='1' lat='2' lon='3'/></osm>").unwrap();
 
         let mut world = open(&path).unwrap();
-        assert_eq!((world.name.as_str(), world.content), ("Bréval", Content { is_empty: true, area: None, is_imported: false }));
+        assert_eq!((world.name.as_str(), &world.content), ("Bréval", &Content { is_empty: true, area: None, is_imported: false, uploads: vec![] }));
         world.view = Some(MapView::whole_world(Rect::from_min_size(Pos2::ZERO, Vec2::new(1224.0, 846.0))));
         world.world.import(&file, 1, &mut |_, _| true).unwrap();
         world.tiles.world_changed().unwrap();
         world.follow_changes();
         world.show_all();
         let area = Area { min_lat: 10_000_000, min_lon: 10_000_000, max_lat: 20_000_000, max_lon: 30_000_000 };
-        assert_eq!(world.content, Content { is_empty: false, area: Some(view::corners(area)), is_imported: true });
+        assert_eq!(world.content.uploads.len(), 1);
+        assert_eq!(world.content, Content { is_empty: false, area: Some(view::corners(area)), is_imported: true, uploads: world.content.uploads.clone() });
         assert!(world.view.unwrap().zoom > 7.0);
         drop(world);
         let left: Vec<_> = std::fs::read_dir(directory.path()).unwrap().map(|entry| entry.unwrap().file_name()).collect();

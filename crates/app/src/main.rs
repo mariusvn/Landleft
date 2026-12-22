@@ -11,6 +11,7 @@ mod map_ui;
 mod open_world;
 mod panels;
 mod textures;
+mod timeline;
 mod view;
 mod welcome;
 

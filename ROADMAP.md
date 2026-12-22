@@ -155,6 +155,11 @@ with the data. `map` only draws them.
 | G3 | Command line, HTTPS | 2 | A4 E1 | 3 | – |
 | **L1** | Installers, help, last corrections with real users | 3 | all but Y5 Y7 Y8 E3 E4 | **0** | all |
 
+**H1 is built** (2026-12-22), with the first part of H2: in the History layout, the Timeline panel goes from changeset to changeset
+or to a dragged date, and the map follows. Where nothing changed since, the present pictures are used again. On Languedoc, after
+10,000 nodes moved: a past block takes 0.15 to 0.36 s at zooms 9 to 16, no more than a present one, and coming back is immediate.
+Still to do in H2: the versions of an object, restore points on the axis, zooming into a long history.
+
 ---
 
 ## 4. The order
@@ -203,6 +208,6 @@ Never drop: D6's comparison with a full rebuild, A4, "a refused upload leaves no
 ---
 
 ## 6. Next three actions
-1. Try D and R1 together: map in rosm on one screen, see it appear in landleft on the other. Then merge them.
-2. **H1**, the map at any date: next on the critical path. Its data are already in the world file.
-3. **W1**: World, Changesets, Server and Connect an Editor, so that nothing needs the command line any more.
+1. Try the Timeline, then merge it.
+2. **W1**: World, Changesets, Server and Connect an Editor, so that nothing needs the command line any more.
+3. **W2**, then the rest of **H2**: the versions of an object.
