@@ -4,7 +4,7 @@ use crate::shape::{meaning, Geometry, Place};
 use crate::types::{Kind, Member, Tag, Tags};
 use crate::{Error, Result};
 
-fn put(out: &mut Vec<u8>, mut value: u64) {
+pub fn put(out: &mut Vec<u8>, mut value: u64) {
     while value >= 128 {
         out.push(value as u8 | 128);
         value >>= 7;

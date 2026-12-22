@@ -3,15 +3,16 @@
 use crate::access::{self, Action};
 use crate::activity::Deed;
 use crate::changesets::{MAX_CHANGES, MAX_CHANGESETS};
-use crate::document::{content_type, escaped, json_answer, xml_answer, Document, Output};
+use crate::document::{content_type, json_answer, xml_answer, Document, Output};
 use crate::parse::title;
 use crate::request::{Answer, Call, Format, Refusal};
-use crate::{changesets, time, upload, Limits, Shared};
+use crate::{changesets, upload, Limits, Shared};
 use axum::http::{header, HeaderValue, Method, StatusCode};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::fmt::Write;
-use store::{Action as StoreAction, Area, Data, Db, Edit, Error, Kind, Millis, Object, User, DEGREE, MAX_MEMBERS, MAX_WAY_NODES};
+use store::xml::escaped;
+use store::{time, Action as StoreAction, Area, Data, Db, Edit, Error, Kind, Millis, Object, User, DEGREE, MAX_MEMBERS, MAX_WAY_NODES};
 
 /// The last visit written in the world file is precise to this much, so that reading a map does not write each time.
 const VISIT_PRECISION: Millis = 10 * 60 * 1000;

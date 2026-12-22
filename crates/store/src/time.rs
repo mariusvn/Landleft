@@ -1,6 +1,6 @@
 //! Dates as the API writes them: `2026-12-22T10:00:00Z`.
 
-use store::Millis;
+use crate::types::Millis;
 
 const DAY: i64 = 86_400;
 

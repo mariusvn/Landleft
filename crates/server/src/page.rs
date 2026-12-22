@@ -2,7 +2,6 @@
 
 use crate::access::{self, Action};
 use crate::activity::Deed;
-use crate::document::escaped;
 use crate::request::{answer, Answer, Call, Refusal};
 use crate::Shared;
 use axum::http::{header, HeaderValue, StatusCode};
@@ -10,6 +9,7 @@ use base64::prelude::*;
 use i18n::tr;
 use sha2::{Digest, Sha256};
 use std::sync::LazyLock;
+use store::xml::escaped;
 use store::{Db, Frame, Geometry};
 
 /// Git may give these files the line ends of Windows; browsers undo them before they check that a text is the one announced.

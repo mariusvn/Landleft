@@ -56,6 +56,13 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("metres", "mètres"),
     ("yes or no", "oui ou non"),
     ("one of these", "au choix"),
+    // export of the data
+    ("OSM data", "Données OSM"),
+    ("PBF with history", "PBF avec historique"),
+    ("XML with history", "XML avec historique"),
+    ("Replace invented tags by the ones they are similar to", "Remplacer les tags inventés par ceux auxquels ils ressemblent"),
+    ("Orient coastlines for OSM tools, with the land on the left", "Orienter les côtes pour les outils OSM, la terre à gauche"),
+    ("{count} objects exported", "{count} objets exportés"),
     // OpenStreetMap's usual tags (store/osm_tags.rs)
     ("River", "Rivière"),
     ("Canal", "Canal"),

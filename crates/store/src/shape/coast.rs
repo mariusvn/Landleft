@@ -15,13 +15,14 @@
 
 use super::prepare::{self, Coast, Prepared};
 use super::redrawn::Redrawn;
-use super::rings::{join, loose_ends};
+use super::rings::{chain, join, loose_ends};
 use super::{band, Frame, Geometry, Place, LAST_ZOOM};
 use crate::query::Db;
 use crate::types::*;
+use crate::world::Base;
 use crate::{blob, Result};
 use rayon::prelude::*;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// `shape.kind` of land and sea, where the kinds of objects are 0 to 2. `object` is the lowest way of the ring.
 pub const COAST: i64 = 3;
@@ -128,6 +129,25 @@ impl Db {
             open.push(OpenCoast { ends, distance });
         }
         Ok(open)
+    }
+
+    /// The ways of closed coasts that do not have the land on their left, as OpenStreetMap wants it.
+    pub(crate) fn coasts_to_reverse(&self) -> Result<HashSet<i64>> {
+        let ways = self.rows("SELECT way, first, last FROM coast_way WHERE ring IS NOT NULL", [], |row| Ok((row.get(0)?, [row.get(1)?, row.get(2)?])))?;
+        let is_ocean = self.settings()?.base == Base::Ocean;
+        let mut wrong = HashSet::new();
+        for ring in rings_of(&ways.into_iter().collect()) {
+            // one that goes around nothing has no depth
+            let Some(Known { depth, .. }) = self.known_ring(ring[0].0, false)? else { continue };
+            let is_land = (depth % 2 == 0) == is_ocean;
+            let places = self.coast_places(&ring)?;
+            let places = chain(places.iter().map(|(way, backwards)| (&way[..], *backwards)));
+            let twice: i128 = places.iter().zip(places.iter().cycle().skip(1)).map(|(a, b)| a[0] as i128 * b[1] as i128 - b[0] as i128 * a[1] as i128).sum();
+            // rows go down: a negative surface turns to the left, around the land
+            let is_right = (twice < 0) == is_land;
+            wrong.extend(ring.into_iter().filter(|&(_, backwards)| backwards == is_right).map(|way| way.0));
+        }
+        Ok(wrong)
     }
 
     /// Land and sea after an upload, once the shapes of the ways themselves are written.

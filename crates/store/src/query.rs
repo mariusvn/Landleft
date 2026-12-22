@@ -74,10 +74,10 @@ pub fn counted_value(value: &str) -> &str {
 }
 
 /// Columns of a current object: id, version, revision, visible, tags, then its data.
-const COLUMNS: [&str; 3] =
+pub(crate) const COLUMNS: [&str; 3] =
     ["id, version, revision, visible, tags, lat, lon FROM node", "id, version, revision, visible, tags, nodes FROM way", "id, version, revision, visible, tags, members FROM relation"];
 
-fn current_object(kind: Kind, row: &Row) -> Result<Object> {
+pub(crate) fn current_object(kind: Kind, row: &Row) -> Result<Object> {
     let data = match kind {
         Kind::Node => Data::Node { lat: row.get(5)?, lon: row.get(6)? },
         Kind::Way => Data::Way(blob::to_ids(row.get_ref(5)?.as_blob().map_err(rusqlite::Error::from)?)?),
@@ -107,9 +107,9 @@ fn data_from_blob(kind: Kind, data: &[u8]) -> Result<Data> {
     })
 }
 
-const OLD_COLUMNS: &str = "id, version, revision, visible, tags, data FROM old_version";
+pub(crate) const OLD_COLUMNS: &str = "id, version, revision, visible, tags, data FROM old_version";
 
-fn old_object(kind: Kind, row: &Row) -> Result<Object> {
+pub(crate) fn old_object(kind: Kind, row: &Row) -> Result<Object> {
     let tags = blob::to_tags(row.get_ref(4)?.as_blob_or_null().map_err(rusqlite::Error::from)?)?;
     let data = data_from_blob(kind, row.get_ref(5)?.as_blob().map_err(rusqlite::Error::from)?)?;
     Ok(Object { id: row.get(0)?, version: row.get(1)?, revision: row.get(2)?, visible: row.get(3)?, tags, data })

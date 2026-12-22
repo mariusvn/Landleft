@@ -3,6 +3,7 @@
 //! A kind of export is one file, a `Kind` in `KINDS`: its formats, its own rows in the dialog, its estimate and its run. The
 //! dialog and the command line both give it an `Order`.
 
+mod data;
 mod task;
 mod tiles;
 
@@ -45,7 +46,7 @@ pub struct Format {
     pub extension: Option<&'static str>,
 }
 
-pub static KINDS: [Kind; 1] = [tiles::KIND];
+pub static KINDS: [Kind; 2] = [tiles::KIND, data::KIND];
 
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub struct Estimate {
@@ -73,11 +74,15 @@ pub struct Choices {
     pub last_zoom: u8,
     /// 2: twice as many pixels, for fine screens.
     pub scale: u32,
+    /// Of OSM data: invented tags become the ones they are similar to.
+    pub is_translated: bool,
+    /// Of OSM data: coastlines get the land on their left.
+    pub is_coast_oriented: bool,
 }
 
 impl Default for Choices {
     fn default() -> Choices {
-        Choices { kind: 0, format: 0, place: Place::World, first_zoom: 0, last_zoom: 14, scale: 1 }
+        Choices { kind: 0, format: 0, place: Place::World, first_zoom: 0, last_zoom: 14, scale: 1, is_translated: false, is_coast_oriented: false }
     }
 }
 
@@ -91,15 +96,16 @@ impl Choices {
     }
 
     fn to_setting(&self) -> String {
-        format!("{} {} {} {} {} {}", self.kind, self.format, self.place as u8, self.first_zoom, self.last_zoom, self.scale)
+        let numbers = [self.kind as u32, self.format as u32, self.place as u32, self.first_zoom.into(), self.last_zoom.into(), self.scale, self.is_translated.into(), self.is_coast_oriented.into()];
+        numbers.map(|number| number.to_string()).join(" ")
     }
 
     fn from_setting(setting: &str) -> Option<Choices> {
         let numbers: Vec<u8> = setting.split(' ').map(str::parse).collect::<Result<_, _>>().ok()?;
-        let &[kind, format, place, first_zoom, last_zoom, scale] = &numbers[..] else { return None };
+        let &[kind, format, place, first_zoom, last_zoom, scale, is_translated, is_coast_oriented] = &numbers[..] else { return None };
         // a rectangle is not remembered
         let place = if place == Place::Visible as u8 { Place::Visible } else { Place::World };
-        let choices = Choices { kind: kind.into(), format: format.into(), place, first_zoom, last_zoom, scale: scale.into() };
+        let choices = Choices { kind: kind.into(), format: format.into(), place, first_zoom, last_zoom, scale: scale.into(), is_translated: is_translated == 1, is_coast_oriented: is_coast_oriented == 1 };
         let is_known = KINDS.get(choices.kind).is_some_and(|kind| choices.format < kind.formats.len());
         (is_known && first_zoom <= last_zoom && last_zoom <= store::LAST_ZOOM && matches!(scale, 1 | 2)).then_some(choices)
     }
@@ -582,9 +588,9 @@ pub mod tests {
 
     #[test]
     fn choices_are_remembered() {
-        let choices = Choices { format: 1, place: Place::Visible, first_zoom: 3, last_zoom: 12, scale: 2, ..Default::default() };
+        let choices = Choices { format: 1, place: Place::Visible, first_zoom: 3, last_zoom: 12, scale: 2, is_coast_oriented: true, ..Default::default() };
         assert_eq!(Choices::from_setting(&choices.to_setting()), Some(choices));
-        for wrong in ["", "0 0 0 3 2 1", "9 0 0 0 2 1", "0 9 0 0 2 1", "0 0 0 0 99 1", "0 0 0 0 2 3", "0 0 0 0 2"] {
+        for wrong in ["", "0 0 0 3 2 1 0 0", "9 0 0 0 2 1 0 0", "0 9 0 0 2 1 0 0", "0 0 0 0 99 1 0 0", "0 0 0 0 2 3 0 0", "0 0 0 0 2 1"] {
             assert_eq!(Choices::from_setting(wrong), None, "{wrong}");
         }
         let mut state = State { path: "a.b/v1.2".into(), ..Default::default() };

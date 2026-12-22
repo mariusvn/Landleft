@@ -9,8 +9,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use store::{World};
 
-pub const USAGE: &str = "       landleft export <world.landleft> <folder|file.mbtiles|file.pmtiles|...> [--what <kind>] [--zoom 0-14] [--fine]
-                       [--area west,south,east,north] [--style <atlas|chart|night|file.style>] [--estimate]";
+pub const USAGE: &str = "       landleft export <world.landleft> <folder|file.mbtiles|file.pmtiles|file.osm.pbf|file.osm|...> [--what <kind>] [--zoom 0-14] [--fine]
+                       [--area west,south,east,north] [--style <atlas|chart|night|file.style>] [--estimate]
+                       data with every past version: file.osh.pbf|file.osh; data for OpenStreetMap's programs: [--osm-tags] [--orient-coasts]";
 
 #[derive(Clone, PartialEq, Debug)]
 pub struct Export {
@@ -40,6 +41,7 @@ pub fn parse(mut words: Words) -> Result<Command, String> {
     let zooms = words.value("--zoom")?.map(|text| zooms(&text).ok_or(format!("--zoom 0-14, up to {}", store::LAST_ZOOM))).transpose()?;
     let area = words.value("--area")?.map(|text| area(&text).ok_or("--area west,south,east,north, in degrees")).transpose()?;
     let (style, is_fine, is_estimate) = (words.value("--style")?, words.flag("--fine"), words.flag("--estimate"));
+    let (is_translated, is_coast_oriented) = (words.flag("--osm-tags"), words.flag("--orient-coasts"));
     let [world, path] = words.exactly()?;
     let known = || KINDS.iter().map(|kind| kind.word).collect::<Vec<_>>().join("|");
     if what.as_ref().is_some_and(|what| !KINDS.iter().any(|kind| kind.word == *what)) {
@@ -51,7 +53,7 @@ pub fn parse(mut words: Words) -> Result<Command, String> {
     let (kind, format, _) = fitting.into_iter().next().ok_or(format!("{path}: no export has this ending"))?;
     let usual = Choices::default();
     let (first_zoom, last_zoom) = zooms.unwrap_or((usual.first_zoom, usual.last_zoom));
-    let choices = Choices { kind, format, place: Place::World, first_zoom, last_zoom, scale: if is_fine { 2 } else { 1 }};
+    let choices = Choices { kind, format, place: Place::World, first_zoom, last_zoom, scale: if is_fine { 2 } else { 1 }, is_translated, is_coast_oriented};
     Ok(Command::Export(Export { world: world.into(), path: path.into(), choices, area, style, is_estimate }))
 }
 

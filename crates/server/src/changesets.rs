@@ -1,11 +1,13 @@
 //! Changesets: when they close, and what editors read and write of them.
 
 use crate::api::{bbox, begin};
-use crate::document::{escaped, json_answer, write_xml_tags, xml_answer, Degrees, Document};
+use crate::document::{json_answer, xml_answer, Document};
 use crate::request::{answer, Answer, Call, Format, Refusal};
-use crate::{parse, time, Shared};
+use crate::{parse, Shared};
 use serde_json::{json, Value};
 use std::fmt::Write;
+use store::xml::{escaped, write_tags, Degrees};
+use store::time;
 use store::{Changeset, ChangesetFilter, Db, Edit, Error, Millis, User, DEGREE};
 
 /// Changes a changeset may hold.
@@ -184,7 +186,7 @@ fn write_xml(text: &mut String, changeset: &Changeset, with_discussion: bool) {
         " comments_count=\"0\" changes_count=\"{}\" created_count=\"{created}\" modified_count=\"{modified}\" deleted_count=\"{deleted}\">",
         created + modified + deleted
     );
-    write_xml_tags(text, &changeset.tags);
+    write_tags(text, &changeset.tags);
     if with_discussion {
         text.push_str("<discussion/>\n");
     }

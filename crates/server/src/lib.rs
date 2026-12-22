@@ -21,7 +21,6 @@ mod presets;
 mod request;
 mod secure;
 mod tiles;
-mod time;
 mod upload;
 
 pub use access::Reach;

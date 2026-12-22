@@ -2,12 +2,13 @@
 //! `/presets.xml`, or `/presets.xml?lang=fr`. Names are in the language asked for, and in all of them as JOSM writes them.
 
 use crate::access::{self, Action};
-use crate::document::{content_type, escaped, Output};
+use crate::document::{content_type, Output};
 use crate::request::{Answer, Call, Format, Refusal};
 use crate::Shared;
 use axum::http::header;
 use i18n::Language;
 use std::fmt::Write;
+use store::xml::escaped;
 use store::{all_fields, DictionaryEntry, FieldKind, Geometry};
 
 pub fn presets(shared: &Shared, call: &Call) -> Result<Answer, Refusal> {

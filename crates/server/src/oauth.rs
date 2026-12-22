@@ -2,7 +2,6 @@
 //! user's computer and can keep no secret, so what protects the code is its verifier (RFC 7636) and the exact address it
 //! is sent to.
 
-use crate::document::escaped;
 use crate::login::{self, LoginError, PROGRAM_PURPOSE};
 use crate::request::{answer, value, Answer, Call, Refusal};
 use crate::Shared;
@@ -14,6 +13,7 @@ use sha2::{Digest, Sha256};
 use std::net::IpAddr;
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
+use store::xml::escaped;
 use store::User;
 
 struct Client {
