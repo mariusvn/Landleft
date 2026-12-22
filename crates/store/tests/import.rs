@@ -248,6 +248,34 @@ fn what_cannot_be_imported_leaves_no_trace() {
 }
 
 #[test]
+fn readers_and_writers_do_not_wait_after_an_import() {
+    let xml = b"<osm version='0.6'><node id='5' version='2' lat='1' lon='2'/></osm>";
+    let journal = |test: &Test| rusqlite::Connection::open(test.world.path()).unwrap().pragma_query_value(None, "journal_mode", |row| row.get::<_, String>(0)).unwrap();
+    for snapshot_open in [false, true] {
+        let test = new_world();
+        // an idle reader must not count as someone reading
+        drop(test.world.read().unwrap());
+        let before = snapshot_open.then(|| test.world.read().unwrap());
+        test.import("one.osm", xml).unwrap();
+        assert_eq!(before.map_or(0, |before| before.counts().unwrap().nodes), 0);
+        assert_eq!(journal(&test), "wal");
+        let during = test.world.read().unwrap();
+        let mut edit = test.world.write().unwrap();
+        edit.rename_world("later").unwrap();
+        edit.commit().unwrap();
+        assert_eq!((during.settings().unwrap().name.as_str(), during.counts().unwrap().nodes), ("Bréval", 1));
+    }
+    // an import cut short by a power failure leaves the other journal: opening puts it right
+    let test = new_world();
+    let path = test.world.path().to_path_buf();
+    let Test { directory: _directory, world } = test;
+    drop(world);
+    rusqlite::Connection::open(&path).unwrap().pragma_update_and_check(None, "journal_mode", "delete", |_| Ok(())).unwrap();
+    let test = Test { directory: tempfile::tempdir().unwrap(), world: World::open(&path).unwrap() };
+    assert_eq!(journal(&test), "wal");
+}
+
+#[test]
 fn cancelling_leaves_no_trace() {
     let test = new_world();
     let before = test.dump();
@@ -265,7 +293,8 @@ fn cancelling_leaves_no_trace() {
         });
         assert!(matches!(result, Err(Error::Cancelled)), "{stop:?}");
         assert_eq!(test.dump(), before);
-        assert!(std::fs::read(test.world.path()).unwrap() == bytes, "not even in the file");
+        // the first 100 bytes count the times the journal was changed
+        assert!(std::fs::read(test.world.path()).unwrap()[100..] == bytes[100..], "not even in the file");
         let left = std::fs::read_dir(test.directory.path()).unwrap().count();
         assert!(left <= 4, "the world, its two journals and the file to import, no temporary file: {left}");
     }

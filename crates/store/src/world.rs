@@ -10,6 +10,15 @@ use std::time::Duration;
 
 /// Read connections kept ready between two requests.
 const IDLE_READERS: usize = 8;
+const BUSY_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How SQLite can undo what was not committed.
+pub(crate) enum Journal {
+    /// New pages are written apart, then copied: readers and the writer do not wait for each other. The normal one.
+    Wal,
+    /// Old pages are put aside: filling an empty file costs almost nothing more than the file, but nobody reads meanwhile.
+    Rollback,
+}
 
 /// What covers the world before anything is drawn.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -55,7 +64,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 fn connect(path: &Path, flags: OpenFlags, cache_kib: u32) -> Result<Db> {
     let connection = Connection::open_with_flags(path, flags | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
     // another program (an import from the command line) may be writing
-    connection.busy_timeout(Duration::from_secs(10))?;
+    connection.busy_timeout(BUSY_TIMEOUT)?;
     connection.set_prepared_statement_cache_capacity(64);
     // FULL: an upload the editor was told about survives a power cut
     connection.execute_batch(&format!("PRAGMA synchronous=FULL; PRAGMA cache_size=-{cache_kib};"))?;
@@ -108,7 +117,33 @@ impl World {
         if header("user_version")? > schema::VERSION {
             return Err(Error::TooNew(path.into()));
         }
-        Ok(World { path: path.into(), writer: Mutex::new(db), readers: Mutex::new(Vec::new()) })
+        let world = World { path: path.into(), writer: Mutex::new(db), readers: Mutex::new(Vec::new()) };
+        // an import that was cut short leaves the other journal
+        world.set_journal(Journal::Wal)?;
+        Ok(world)
+    }
+
+    /// Returns false, and changes nothing, while a snapshot is open.
+    pub(crate) fn set_journal(&self, journal: Journal) -> Result<bool> {
+        let writer = lock(&self.writer);
+        // SQLite wants to be alone, idle readers included
+        lock(&self.readers).clear();
+        let name = match journal {
+            Journal::Wal => "wal",
+            Journal::Rollback => "delete",
+        };
+        writer.0.busy_timeout(Duration::ZERO)?;
+        let set = writer.0.pragma_update_and_check(None, "journal_mode", name, |row| row.get::<_, String>(0));
+        if matches!(journal, Journal::Wal) {
+            // gives the room of a large journal back; if someone is still reading, SQLite does it later
+            let _ = writer.0.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)");
+        }
+        writer.0.busy_timeout(BUSY_TIMEOUT)?;
+        match set {
+            Ok(now) => Ok(now == name),
+            Err(e) if e.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy) => Ok(false),
+            Err(e) => Err(e.into()),
+        }
     }
 
     pub fn path(&self) -> &Path {

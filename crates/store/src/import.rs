@@ -13,7 +13,7 @@ mod read;
 use crate::edit::Edit;
 use crate::query::{counted_value, Counts};
 use crate::types::*;
-use crate::world::World;
+use crate::world::{Journal, World};
 use crate::{blob, schema, square, Error, Result};
 use i18n::tr;
 use pairs::Pairs;
@@ -48,15 +48,15 @@ impl World {
     /// changeset of `user`. All or nothing. `progress` gets the step and how much of it is done, from 0 to 1; when it returns
     /// false, the import stops and leaves no trace.
     ///
-    /// Negative ids, those of objects that were never uploaded, follow the largest id of the file. Until the end, everything
-    /// is in the journal of the world, which needs as much room on the disk as the world itself.
+    /// Negative ids, those of objects that were never uploaded, follow the largest id of the file.
+    ///
+    /// The world cannot be read during an import: `World::read` waits, then fails. If a snapshot is already open, the import
+    /// works all the same, about twice slower and with twice the room on the disk.
     pub fn import(&self, file: &Path, user: i64, progress: &mut dyn FnMut(Step, f32) -> bool) -> Result<ImportReport> {
+        self.set_journal(Journal::Rollback)?;
         let report = Import::run(self, file, user, &mut |step, done| if progress(step, done) { Ok(()) } else { Err(Error::Cancelled) });
-        // gives the room of the journal back; if someone is still reading the world, SQLite does it later
-        if let Ok(edit) = self.write() {
-            let _ = edit.0.execute_batch("ROLLBACK; PRAGMA wal_checkpoint(TRUNCATE);");
-        }
-        report
+        let restored = self.set_journal(Journal::Wal);
+        report.and_then(|report| restored.map(|_| report))
     }
 }
 
