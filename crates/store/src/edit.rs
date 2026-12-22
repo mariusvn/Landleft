@@ -11,7 +11,7 @@ pub struct Edit<'w> {
     db: MutexGuard<'w, Db>,
     upload: Option<Upload>,
     /// To add to `tag_use` at the end: an upload often repeats the same few tags.
-    tag_uses: HashMap<(String, String), i64>,
+    pub(crate) tag_uses: HashMap<(String, String), i64>,
     /// To add to the totals of visible nodes, ways and relations.
     totals: [i64; 3],
 }
@@ -129,7 +129,8 @@ impl<'w> Edit<'w> {
                 (area.min_lat, area.min_lon, area.max_lat, area.max_lon, upload.changeset),
             )?;
         }
-        self.update_shapes(upload.revision, upload.touched)
+        let redrawn = self.update_shapes(upload.revision, upload.touched)?;
+        self.save_redrawn(upload.revision, redrawn)
     }
 
     /// A number no object of this kind ever had.

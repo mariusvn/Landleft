@@ -4,6 +4,7 @@
 //! - Each request is answered by one ordinary function (`respond`) on a thread that may block, with one `store::Snapshot`.
 //! - What editors expect to the letter comes from openstreetmap-website and cgimap. Its texts stay in English: editors
 //!   recognise some of them. Only the login page is translated.
+//! - `/presets.xml` tells editors the world's own tags.
 //! - With `Extras::tiles`, it also shows the map: tiles, and a page for browsers. Those are waited for without a thread.
 //! - Keys, tokens and passwords never reach a log or `Server::visitors`.
 
@@ -16,6 +17,7 @@ mod login;
 mod oauth;
 mod page;
 mod parse;
+mod presets;
 mod request;
 mod secure;
 mod tiles;
@@ -389,6 +391,7 @@ pub(crate) fn respond(shared: &Shared, call: &Call) -> Answer {
         ["oauth2", "revoke"] => oauth::revoke(shared, call),
         [".well-known", "oauth-authorization-server"] => oauth::metadata(shared, call),
         [""] => page::page(shared, call),
+        ["presets"] if call.is_reading() => presets::presets(shared, call).map(api::open_to_sites),
         // without its last "/", the page would look for its tiles beside the key
         ["k", _] if call.is_reading() => Ok(page::add_slash(call)),
         ["api", ref path @ ..] => Ok(api::respond(shared, call, path)),

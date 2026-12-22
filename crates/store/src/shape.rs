@@ -6,6 +6,7 @@
 mod coast;
 mod cut;
 mod follow;
+pub(crate) mod meaning;
 mod prepare;
 mod redrawn;
 mod rings;
@@ -16,6 +17,7 @@ mod rebuild_tests;
 
 pub use coast::OpenCoast;
 pub use cut::is_cut;
+pub(crate) use redrawn::merge;
 pub use redrawn::Redrawn;
 pub use rings::OpenRing;
 
@@ -57,6 +59,8 @@ pub struct Shape {
     pub id: i64,
     pub geometry: Geometry,
     pub tags: Tags,
+    /// By key of an invented tag, the one it is drawn like when a style does not know it (see dictionary.rs).
+    pub models: Vec<(String, Tag)>,
     /// One place for a point, one list for a line, outer and inner rings together for an area.
     pub parts: Vec<Vec<Place>>,
 }
@@ -138,15 +142,15 @@ impl Db {
         let base = self.settings()?.base;
         let mut coasts: Vec<(u8, Shape)> = Vec::new();
         let mut show = |kind: i64, id: i64, data: &[u8]| {
-            let blob::Drawn { geometry, depth, tags, parts, .. } = blob::to_shape(data)?;
+            let blob::Drawn { geometry, depth, tags, models, parts, .. } = blob::to_shape(data)?;
             if matches!(kind, coast::COAST | coast::KEPT) {
                 let is_land = (depth % 2 == 0) == (base == Base::Ocean);
                 let tags = vec![("natural".into(), if is_land { "land" } else { "sea" }.into())];
-                coasts.push((depth, Shape { kind: Kind::Way, id, geometry, tags, parts }));
+                coasts.push((depth, Shape { kind: Kind::Way, id, geometry, tags, models: Vec::new(), parts }));
                 return Ok(());
             }
             let kind = *Kind::ALL.get(kind as usize).ok_or_else(|| Error::Damaged("kind of a shape".into()))?;
-            visit(Shape { kind, id, geometry, tags, parts })
+            visit(Shape { kind, id, geometry, tags, models, parts })
         };
         // CROSS JOIN: SQLite keeps this order, the tree first
         let mut statement = self.0.prepare_cached(&format!("SELECT s.kind, s.object, s.data FROM shape_box b CROSS JOIN shape s ON s.id=b.id WHERE {TOUCHES} AND s.revision<=?6"))?;
@@ -178,8 +182,8 @@ impl Db {
                 None => return Ok(None),
             },
         };
-        let blob::Drawn { geometry, tags, parts, .. } = blob::to_shape(&data)?;
-        Ok(Some(Shape { kind, id, geometry, tags, parts }))
+        let blob::Drawn { geometry, tags, models, parts, .. } = blob::to_shape(&data)?;
+        Ok(Some(Shape { kind, id, geometry, tags, models, parts }))
     }
 
     /// The blob of an ended shape, which may only say how it differs from the one that replaced it in `until`, which may

@@ -31,8 +31,9 @@ impl Db {
         Ok(places)
     }
 
-    /// `touched`: the objects an upload wrote, as they were before it.
-    pub(crate) fn update_shapes(&self, revision: Revision, touched: HashMap<(Kind, i64), Option<Object>>) -> Result<()> {
+    /// `touched`: the objects an upload wrote, as they were before it. Returns where the drawing changed, for `save_redrawn`.
+    pub(crate) fn update_shapes(&self, revision: Revision, touched: HashMap<(Kind, i64), Option<Object>>) -> Result<Vec<Redrawn>> {
+        let meanings = self.meanings()?;
         let mut redrawn = Vec::new();
         // nodes that were somewhere and are now elsewhere
         let mut moved: HashMap<i64, (Place, Place)> = HashMap::new();
@@ -56,7 +57,7 @@ impl Db {
                         }
                     }
                     if [&before, &now].into_iter().flatten().any(|object| !object.tags.is_empty()) {
-                        let shapes = now.as_ref().zip(new).map(|(object, place)| prepare::of_node(&object.tags, place));
+                        let shapes = now.as_ref().zip(new).map(|(object, place)| prepare::of_node(&object.tags, place, &meanings));
                         self.replace_shapes(revision, kind, id, shapes.unwrap_or_default(), &mut redrawn)?;
                     }
                 }
@@ -118,7 +119,7 @@ impl Db {
                 }
             }
             let tags = prepare::way_tags(tags, lowest);
-            let shapes = if tags.is_empty() { Vec::new() } else { prepare::of_way(&tags, &nodes, self.places(&nodes)?) };
+            let shapes = if tags.is_empty() { Vec::new() } else { prepare::of_way(&tags, &nodes, self.places(&nodes)?, &meanings) };
             self.replace_shapes(revision, Kind::Way, id, shapes, &mut redrawn)?;
         }
         self.update_coasts(revision, coasts, &mut redrawn)?;
@@ -131,10 +132,10 @@ impl Db {
                         None => None,
                     };
                     match known {
-                        Some(rings) => prepare::of_relation(&tags, rings, true),
+                        Some(rings) => prepare::of_relation(&tags, rings, true, &meanings),
                         None => {
                             let all = self.assemble(&members)?;
-                            prepare::of_relation(&tags, all.rings, all.is_whole)
+                            prepare::of_relation(&tags, all.rings, all.is_whole, &meanings)
                         }
                     }
                 }
@@ -142,7 +143,7 @@ impl Db {
             };
             self.replace_shapes(revision, Kind::Relation, id, shapes, &mut redrawn)?;
         }
-        self.save_redrawn(revision, redrawn)
+        Ok(redrawn)
     }
 
     /// The rings of an area as last drawn, but for nodes of its border that moved from a place to another. It saves reading

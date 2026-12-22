@@ -1,6 +1,7 @@
 //! The shapes of a whole world at once, after an import. Uploads would give the same ones, by asking for each node of each
 //! way; here the places of the nodes come sorted by way, and the shapes are written sorted by place.
 
+use super::meaning::Meanings;
 use super::prepare::{self, Prepared};
 use super::redrawn::Redrawn;
 use super::rings::{self, BorderWay};
@@ -121,7 +122,7 @@ struct PreparedWay {
 }
 
 impl Way {
-    fn prepare(&self) -> Result<PreparedWay> {
+    fn prepare(&self, meanings: &Meanings) -> Result<PreparedWay> {
         let tags = prepare::way_tags(blob::to_tags(self.tags.as_deref())?, self.level);
         if tags.is_empty() && !self.is_border {
             return Ok(PreparedWay { id: self.id, shapes: Vec::new(), border: None, coast: None });
@@ -137,7 +138,7 @@ impl Way {
             _ => None,
         };
         let border = (self.is_border || coast.is_some()).then(|| nodes.iter().zip(&places).flat_map(|(node, place)| [node.to_le_bytes(), ((place[0] as u64) << 32 | place[1] as u64).to_le_bytes()]).flatten().collect());
-        let shapes = prepare::of_way(&tags, &nodes, places);
+        let shapes = prepare::of_way(&tags, &nodes, places, meanings);
         Ok(PreparedWay { id: self.id, shapes: shapes.into_iter().map(|shape| Row::new(Kind::Way as u8, self.id, shape)).collect(), border, coast })
     }
 }
@@ -151,6 +152,7 @@ fn border_way(is_inner: bool, data: &[u8]) -> BorderWay {
 /// Fills the tables of shapes and coasts, empty and without `SHAPE_OBJECT_INDEX`, which it makes. `located`: every node of every
 /// visible way. `progress` goes from 0 to 1.
 pub fn build(db: &Db, revision: Revision, located: Sorter<Located>, directory: &Path, progress: &mut dyn FnMut(f32) -> Result<()>) -> Result<()> {
+    let meanings = db.meanings()?;
     let mut rows = Sorter::new(directory);
     // (way, level or `NO_LEVEL`) for the borders of areas
     const NO_LEVEL: i64 = i64::MAX;
@@ -196,7 +198,7 @@ pub fn build(db: &Db, revision: Revision, located: Sorter<Located>, directory: &
                 batch.push(way);
             }
             if nodes >= BATCH || is_last {
-                for prepared in batch.par_iter().map(Way::prepare).collect::<Result<Vec<_>>>()? {
+                for prepared in batch.par_iter().map(|way| way.prepare(&meanings)).collect::<Result<Vec<_>>>()? {
                     let PreparedWay { id, shapes, border, coast } = prepared;
                     shapes.into_iter().try_for_each(|shape| rows.push(shape))?;
                     if let Some(border) = border {
@@ -241,7 +243,7 @@ pub fn build(db: &Db, revision: Revision, located: Sorter<Located>, directory: &
         if size >= BATCH || is_last {
             let prepare = |(id, tags, ways): &(i64, Tags, Vec<BorderWay>)| {
                 let all = rings::assemble(ways);
-                prepare::of_relation(tags, all.rings, all.is_whole).into_iter().map(|shape| Row::new(Kind::Relation as u8, *id, shape)).collect::<Vec<_>>()
+                prepare::of_relation(tags, all.rings, all.is_whole, &meanings).into_iter().map(|shape| Row::new(Kind::Relation as u8, *id, shape)).collect::<Vec<_>>()
             };
             batch.par_iter().map(prepare).collect::<Vec<_>>().into_iter().flatten().try_for_each(|shape| rows.push(shape))?;
             batch.clear();
@@ -285,7 +287,7 @@ pub fn build(db: &Db, revision: Revision, located: Sorter<Located>, directory: &
     let mut found = nodes.query([])?;
     while let Some(row) = found.next()? {
         let (id, tags) = (row.get(0)?, blob::to_tags(Some(row.get_ref(3)?.as_blob().map_err(rusqlite::Error::from)?))?);
-        prepare::of_node(&tags, project(row.get(1)?, row.get(2)?)).into_iter().try_for_each(|shape| rows.push(Row::new(Kind::Node as u8, id, shape)))?;
+        prepare::of_node(&tags, project(row.get(1)?, row.get(2)?), &meanings).into_iter().try_for_each(|shape| rows.push(Row::new(Kind::Node as u8, id, shape)))?;
     }
     drop(found);
     progress(0.6)?;

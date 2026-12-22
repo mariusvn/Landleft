@@ -40,7 +40,7 @@ pub fn draw_sample(painter: &mut Painter, style: &Style, rule: &Rule, zoom: u8, 
         Geometry::Line => &[(-0.2, 0.75), (0.15, 0.68), (0.4, 0.55), (0.6, 0.45), (0.85, 0.32), (1.2, 0.25)],
         Geometry::Area => &[(0.25, -0.5), (0.3, 0.1), (0.42, 0.4), (0.38, 0.7), (0.5, 1.0), (0.55, 1.5), (1.5, 1.5), (1.5, -0.5), (0.25, -0.5)],
     };
-    let shape = Shape { kind: Kind::Way, id: 1, geometry: rule.geometry, tags, parts: vec![part.iter().copied().map(place).collect()] };
+    let shape = Shape { kind: Kind::Way, id: 1, geometry: rule.geometry, tags, models: Vec::new(), parts: vec![part.iter().copied().map(place).collect()] };
     let base = if shape.tag("natural") == Some("land") { Base::Ocean } else { Base::Land };
     let mut alone = style.clone();
     *alone.rules_mut() = vec![rule];

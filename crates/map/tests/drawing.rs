@@ -19,7 +19,7 @@ fn style(text: &str) -> Style {
 fn shape(id: i64, geometry: Geometry, tags: &[(&str, &str)], parts: &[&[(i64, i64)]]) -> Shape {
     let place = |&(x, y): &(i64, i64)| [((VIEW.left as i64 + x) * UNITS) as u32, ((VIEW.top as i64 + y) * UNITS) as u32];
     let tags = tags.iter().map(|tag| (tag.0.to_string(), tag.1.to_string())).collect();
-    Shape { kind: Kind::Way, id, geometry, tags, parts: parts.iter().map(|part| part.iter().map(place).collect()).collect() }
+    Shape { kind: Kind::Way, id, geometry, tags, models: vec![], parts: parts.iter().map(|part| part.iter().map(place).collect()).collect() }
 }
 
 fn draw(style: &Style, view: View, shapes: &[Shape]) -> Image {

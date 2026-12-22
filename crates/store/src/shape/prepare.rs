@@ -1,6 +1,7 @@
 //! From an object and its places to what is stored for each band of zooms. The same for an upload and an import.
 
-use super::{coast, cut, rings, rules, units_per_pixel, Frame, Geometry, Place, BANDS, LAST_ZOOM};
+use super::meaning::Meanings;
+use super::{coast, cut, rings, units_per_pixel, Frame, Geometry, Place, BANDS, LAST_ZOOM};
 use crate::blob;
 use crate::types::Tags;
 use rayon::prelude::*;
@@ -21,8 +22,8 @@ pub struct Prepared {
     pub data: Vec<u8>,
 }
 
-pub fn of_node(tags: &Tags, place: Place) -> Vec<Prepared> {
-    prepare(tags, Geometry::Point, vec![vec![place]], false)
+pub fn of_node(tags: &Tags, place: Place, meanings: &Meanings) -> Vec<Prepared> {
+    prepare(tags, meanings, Geometry::Point, vec![vec![place]], false)
 }
 
 /// The tags a way is drawn with. Relations know better than the ways of a border which divisions it separates, so
@@ -37,18 +38,18 @@ pub fn way_tags(mut tags: Tags, border_level: Option<u8>) -> Tags {
 }
 
 /// `tags` from `way_tags`, `places` those of its nodes.
-pub fn of_way(tags: &Tags, nodes: &[i64], mut places: Vec<Place>) -> Vec<Prepared> {
-    if nodes.len() > 3 && nodes.first() == nodes.last() && rules::is_area(tags) {
+pub fn of_way(tags: &Tags, nodes: &[i64], mut places: Vec<Place>, meanings: &Meanings) -> Vec<Prepared> {
+    if nodes.len() > 3 && nodes.first() == nodes.last() && meanings.is_area(tags) {
         places.pop();
-        prepare(tags, Geometry::Area, vec![places], false)
+        prepare(tags, meanings, Geometry::Area, vec![places], false)
     } else {
-        prepare(tags, Geometry::Line, vec![places], false)
+        prepare(tags, meanings, Geometry::Line, vec![places], false)
     }
 }
 
 /// `is_whole`: the rings hold every node of every member way.
-pub fn of_relation(tags: &Tags, rings: Vec<Vec<Place>>, is_whole: bool) -> Vec<Prepared> {
-    prepare(tags, Geometry::Area, rings, is_whole)
+pub fn of_relation(tags: &Tags, rings: Vec<Vec<Place>>, is_whole: bool, meanings: &Meanings) -> Vec<Prepared> {
+    prepare(tags, meanings, Geometry::Area, rings, is_whole)
 }
 
 /// A closed ring of coastlines.
@@ -123,8 +124,9 @@ fn is_drawable(geometry: Geometry, part: &[Place]) -> bool {
     }
 }
 
-fn prepare(tags: &Tags, geometry: Geometry, mut parts: Vec<Vec<Place>>, is_whole: bool) -> Vec<Prepared> {
-    let Some(mut first) = rules::first_zoom(tags, geometry) else { return Vec::new() };
+fn prepare(tags: &Tags, meanings: &Meanings, geometry: Geometry, mut parts: Vec<Vec<Place>>, is_whole: bool) -> Vec<Prepared> {
+    let Some(mut first) = meanings.first_zoom(tags, geometry) else { return Vec::new() };
+    let tags = meanings.with_models(tags);
     let count = parts.len();
     parts.retain(|part| is_drawable(geometry, part));
     if parts.is_empty() {
@@ -135,7 +137,7 @@ fn prepare(tags: &Tags, geometry: Geometry, mut parts: Vec<Vec<Place>>, is_whole
         first = first_zoom_of_size(first, Frame::of(&parts));
     }
     let in_band = |&(from, to): &(u8, u8)| {
-        let row = |parts: &[Vec<Place>], is_whole| Prepared { zoom: from.max(first), frame: Frame::of(parts), data: blob::from_shape(geometry, is_whole, tags, parts) };
+        let row = |parts: &[Vec<Place>], is_whole| Prepared { zoom: from.max(first), frame: Frame::of(parts), data: blob::from_shape(geometry, is_whole, &tags, parts) };
         if to < first {
             return None;
         }
@@ -202,6 +204,18 @@ fn mark(part: &[Place], ends: (usize, usize), between: &mut [bool], tolerance: f
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn of_node(tags: &Tags, place: Place) -> Vec<Prepared> {
+        super::of_node(tags, place, &Meanings::default())
+    }
+
+    fn of_way(tags: &Tags, nodes: &[i64], places: Vec<Place>) -> Vec<Prepared> {
+        super::of_way(tags, nodes, places, &Meanings::default())
+    }
+
+    fn of_relation(tags: &Tags, rings: Vec<Vec<Place>>, is_whole: bool) -> Vec<Prepared> {
+        super::of_relation(tags, rings, is_whole, &Meanings::default())
+    }
 
     fn tags(key: &str, value: &str) -> Tags {
         vec![(key.into(), value.into())]

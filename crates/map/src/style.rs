@@ -565,6 +565,27 @@ impl Style {
 
     /// Also gives the rank of each rule, `rules().len()` and more for those that are not in the style.
     pub(crate) fn find(&self, shape: &Shape, zoom: u8) -> Vec<(usize, &Rule)> {
+        if shape.models.is_empty() {
+            return self.find_by_tags(shape.geometry, &shape.tags, zoom);
+        }
+        // an invented tag that no rule names is drawn like its model
+        let mut tags = shape.tags.clone();
+        for (key, model) in &shape.models {
+            let Some(at) = tags.iter().position(|tag| tag.0 == *key) else { continue };
+            let names_it = |condition: &Condition| condition.key == *key && condition.values.contains(&tags[at].1);
+            if self.rules.iter().any(|rule| rule.geometry == shape.geometry && rule.any_of.iter().flatten().any(names_it)) {
+                continue;
+            }
+            tags.remove(at);
+            if !tags.iter().any(|tag| tag.0 == model.0) {
+                tags.push(model.clone());
+            }
+        }
+        self.find_by_tags(shape.geometry, &tags, zoom)
+    }
+
+    fn find_by_tags(&self, geometry: Geometry, tags: &[(String, String)], zoom: u8) -> Vec<(usize, &Rule)> {
+        let value_of = |key: &str| tags.iter().find(|tag| tag.0 == key).map(|tag| tag.1.as_str());
         let index = self.index.0.get_or_init(|| {
             let mut index: HashMap<String, Vec<(usize, usize)>> = HashMap::new();
             for (rank, rule) in self.rules.iter().enumerate() {
@@ -577,11 +598,11 @@ impl Style {
             index
         });
         let (mut known, mut is_border, mut last) = (false, false, [None; Group::ALL.len()]);
-        for (key, value) in &shape.tags {
+        for (key, value) in tags {
             for &(rank, list) in index.get(key).into_iter().flatten() {
                 let rule = &self.rules[rank];
                 let (first, others) = rule.any_of[list].split_first().expect("only lists with conditions are in the index");
-                if rule.geometry == shape.geometry && first.accepts(value) && others.iter().all(|condition| shape.tag(&condition.key).is_some_and(|value| condition.accepts(value))) {
+                if rule.geometry == geometry && first.accepts(value) && others.iter().all(|condition| value_of(&condition.key).is_some_and(|value| condition.accepts(value))) {
                     match rule.group {
                         Group::Boundaries => is_border = true,
                         _ => known = true,
@@ -601,15 +622,15 @@ impl Style {
             let has_rule = |is_of_borders: bool, accepts: bool| {
                 let is_one = |&(rank, list): &(usize, usize)| {
                     let rule = &self.rules[rank];
-                    rule.geometry == shape.geometry && (rule.group == Group::Boundaries) == is_of_borders && (!accepts || rule.any_of[list][0].accepts(value))
+                    rule.geometry == geometry && (rule.group == Group::Boundaries) == is_of_borders && (!accepts || rule.any_of[list][0].accepts(value))
                 };
                 index.get(key).is_some_and(|entries| entries.iter().any(is_one))
             };
             has_rule(false, false) && !has_rule(true, true)
         };
-        let has_gone = !known && shape.tags.iter().any(|tag| is_gone(&tag.0));
-        if !known && shape.tags.iter().any(|(key, value)| tells_something(key, value) && (!has_gone || !outlives(key)) && (!is_border || names_thing(key, value))) {
-            let any_tag = |rule: &&Rule| rule.geometry == shape.geometry && rule.any_of.iter().any(|conditions| conditions.is_empty());
+        let has_gone = !known && tags.iter().any(|tag| is_gone(&tag.0));
+        if !known && tags.iter().any(|(key, value)| tells_something(key, value) && (!has_gone || !outlives(key)) && (!is_border || names_thing(key, value))) {
+            let any_tag = |rule: &&Rule| rule.geometry == geometry && rule.any_of.iter().any(|conditions| conditions.is_empty());
             if self.rules.iter().any(|rule| any_tag(&rule)) {
                 let last = self.rules.iter().rposition(|rule| any_tag(&rule) && rule.zooms.contains(zoom));
                 found.extend(last.map(|rank| (rank, &self.rules[rank])).filter(|found| !found.1.hidden));
@@ -669,7 +690,7 @@ mod tests {
     use store::Kind;
 
     fn shape(geometry: Geometry, tags: &[(&str, &str)]) -> Shape {
-        Shape { kind: Kind::Way, id: 1, geometry, tags: tags.iter().map(|tag| (tag.0.into(), tag.1.into())).collect(), parts: vec![] }
+        Shape { kind: Kind::Way, id: 1, geometry, tags: tags.iter().map(|tag| (tag.0.into(), tag.1.into())).collect(), models: vec![], parts: vec![] }
     }
 
     fn style(text: &str) -> Style {
@@ -686,6 +707,20 @@ mod tests {
         assert_eq!([5, 9, 14, 18, 20].map(|zoom| width.at(zoom, 1.0)), [0.8, 0.8, 4.5, 22.0, 22.0]);
         assert!((width.at(11, 1.0) / width.at(10, 1.0) - width.at(10, 1.0) / width.at(9, 1.0)).abs() < 1e-9);
         assert_eq!(<Size as Setting>::read("10:0 12:4").unwrap().at(11, 1.0), 2.0);
+    }
+
+    #[test]
+    fn an_invented_tag_looks_like_its_model() {
+        let like = |tags: &[(&str, &str)], key: &str, model: (&str, &str)| Shape { models: vec![(key.into(), (model.0.into(), model.1.into()))], ..shape(Geometry::Line, tags) };
+        let atlas = Style::atlas();
+        let id = |style: &Style, shape: &Shape| style.rules_for(shape, 15).first().map(|rule| rule.id.clone());
+        let canal = like(&[("highway", "canal_street"), ("name", "x")], "highway", ("highway", "residential"));
+        assert_eq!(id(&atlas, &canal), id(&atlas, &shape(Geometry::Line, &[("highway", "residential")])));
+        let row = like(&[("crystal", "row")], "crystal", ("natural", "tree_row"));
+        assert_eq!(id(&atlas, &row), id(&atlas, &shape(Geometry::Line, &[("natural", "tree_row")])));
+        // once a rule names it, its own look; one for any value does not name it
+        let own = style("rule roads \"Roads\"\nfor line highway=*\nline #112233\n\nrule canal \"Canal streets\"\nfor line highway=canal_street\nline #445566\n");
+        assert_eq!(id(&own, &canal).as_deref(), Some("canal"));
     }
 
     #[test]

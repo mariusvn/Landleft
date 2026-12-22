@@ -361,7 +361,7 @@ impl<'a> Drawer<'a> {
 
     fn level(&self, is_land: bool, pieces: Vec<Vec<Vec<Point>>>, coasts: &[Vec<Place>]) -> Level<'a> {
         let natural = if is_land { "land" } else { "sea" };
-        let shape = Shape { kind: Kind::Way, id: 0, geometry: Geometry::Area, tags: vec![("natural".into(), natural.into())], parts: Vec::new() };
+        let shape = Shape { kind: Kind::Way, id: 0, geometry: Geometry::Area, tags: vec![("natural".into(), natural.into())], models: Vec::new(), parts: Vec::new() };
         let is_meant = |(rank, rule): &(usize, &Rule)| *rank < self.style.rules().len() && !rule.any_of.iter().any(Vec::is_empty);
         let rule = self.style.find(&shape, self.scale.zoom).into_iter().find(is_meant).map(|found| found.1);
         let whole = |rings: &[Vec<Point>]| Arc::new(path(rings.iter().map(Vec::as_slice), true));

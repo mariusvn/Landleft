@@ -88,7 +88,8 @@ impl Icons {
             return Some(icon);
         }
         let first = KEYS.iter().find_map(|key| of_tag(key, shape.tag(key)?));
-        first.or_else(|| shape.tags.iter().filter(|tag| tag.0 != "religion").find_map(|(key, value)| of_tag(key, value)))
+        let own = first.or_else(|| shape.tags.iter().filter(|tag| tag.0 != "religion").find_map(|(key, value)| of_tag(key, value)));
+        own.or_else(|| shape.models.iter().find_map(|(_, model)| of_tag(&model.0, &model.1)))
     }
 }
 
@@ -169,7 +170,7 @@ mod tests {
     #[test]
     fn a_shape_finds_its_icon_by_its_tags() {
         let mut icons = Icons::default();
-        let shape = |tags: &[(&str, &str)]| Shape { kind: Kind::Node, id: 1, geometry: Geometry::Point, tags: tags.iter().map(|tag| (tag.0.into(), tag.1.into())).collect(), parts: vec![vec![[0, 0]]] };
+        let shape = |tags: &[(&str, &str)]| Shape { kind: Kind::Node, id: 1, geometry: Geometry::Point, tags: tags.iter().map(|tag| (tag.0.into(), tag.1.into())).collect(), models: vec![], parts: vec![vec![[0, 0]]] };
         let same = |icons: &Icons, tags: &[(&str, &str)], name: &str| Arc::ptr_eq(&icons.of_shape(&shape(tags)).unwrap(), &icons.get(name).unwrap());
         assert!(same(&icons, &[("name", "x"), ("shop", "bakery")], "shop/bakery"));
         assert!(same(&icons, &[("religion", "muslim"), ("amenity", "place_of_worship")], "religion/muslim"));

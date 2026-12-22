@@ -1,7 +1,7 @@
 //! Tags, node lists, members and shapes packed in blobs: variable-length integers, texts preceded by their length.
 
-use crate::shape::{Geometry, Place};
-use crate::types::{Kind, Member, Tags};
+use crate::shape::{meaning, Geometry, Place};
+use crate::types::{Kind, Member, Tag, Tags};
 use crate::{Error, Result};
 
 fn put(out: &mut Vec<u8>, mut value: u64) {
@@ -135,6 +135,8 @@ pub struct Drawn {
     pub is_whole: bool,
     pub depth: u8,
     pub tags: Tags,
+    /// See `Shape::models`; `from_shape` gets them among the tags.
+    pub models: Vec<(String, Tag)>,
     pub parts: Vec<Vec<Place>>,
 }
 
@@ -173,9 +175,13 @@ pub fn to_shape(blob: &[u8]) -> Result<Drawn> {
     let (&first, rest) = blob.split_first().ok_or_else(Reader::damaged)?;
     reader.0 = rest;
     let geometry = *[Geometry::Point, Geometry::Line, Geometry::Area].get((first & 3) as usize).ok_or_else(Reader::damaged)?;
-    let mut tags = Vec::new();
+    let (mut tags, mut models) = (Vec::new(), Vec::new());
     for _ in 0..reader.unsigned()? {
-        tags.push((reader.text()?, reader.text()?));
+        let (key, value) = (reader.text()?, reader.text()?);
+        match meaning::read_model(&key, &value) {
+            Some(model) => models.push(model),
+            None => tags.push((key, value)),
+        }
     }
     let (mut parts, mut part) = (Vec::new(), Vec::new());
     let mut last = [0i64; 2];
@@ -188,7 +194,7 @@ pub fn to_shape(blob: &[u8]) -> Result<Drawn> {
             parts.push(std::mem::take(&mut part));
         }
     }
-    if part.is_empty() { Ok(Drawn { geometry, is_whole: first & WHOLE != 0, depth: first >> DEPTH_SHIFT, tags, parts }) } else { Err(Reader::damaged()) }
+    if part.is_empty() { Ok(Drawn { geometry, is_whole: first & WHOLE != 0, depth: first >> DEPTH_SHIFT, tags, models, parts }) } else { Err(Reader::damaged()) }
 }
 
 /// The blob of a shape at another depth. Deeper than 31, only odd and even are told apart.
@@ -240,9 +246,9 @@ mod tests {
         let parts = vec![vec![[0, u32::MAX], [u32::MAX, 0], [5, 5]], vec![[5, 5]]];
         for (geometry, is_whole) in [(Geometry::Point, false), (Geometry::Line, false), (Geometry::Area, true)] {
             let blob = from_shape(geometry, is_whole, &tags, &parts);
-            assert_eq!(to_shape(&blob).unwrap(), Drawn { geometry, is_whole, depth: 0, tags: tags.clone(), parts: parts.clone() });
+            assert_eq!(to_shape(&blob).unwrap(), Drawn { geometry, is_whole, depth: 0, tags: tags.clone(), models: vec![], parts: parts.clone() });
             for (depth, found) in [(1, 1), (31, 31), (32, 30), (33, 31)] {
-                assert_eq!(to_shape(&with_depth(blob.clone(), depth)).unwrap(), Drawn { geometry, is_whole, depth: found, tags: tags.clone(), parts: parts.clone() });
+                assert_eq!(to_shape(&with_depth(blob.clone(), depth)).unwrap(), Drawn { geometry, is_whole, depth: found, tags: tags.clone(), models: vec![], parts: parts.clone() });
             }
             for length in 0..blob.len() {
                 // a cut blob may end on a part, but never makes one up

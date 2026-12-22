@@ -58,6 +58,11 @@ const AREA_KEYS: &[(&str, &[&str])] = &[
 /// Whether a closed way is an area rather than a line that comes back to its start. `area=yes` and `area=no` decide;
 /// an invented tag needs the former.
 pub fn is_area(tags: &[(String, String)]) -> bool {
+    is_area_unless(tags, |_, _| None)
+}
+
+/// `decided`: what the dictionary of the world says of a tag.
+pub fn is_area_unless(tags: &[(String, String)], decided: impl Fn(&str, &str) -> Option<bool>) -> bool {
     match value_of(tags, "area") {
         Some("yes") => return true,
         Some("no") => return false,
@@ -65,12 +70,13 @@ pub fn is_area(tags: &[(String, String)]) -> bool {
     }
     // a roundabout stays a road, even with grass in the middle
     if let Some(highway) = value_of(tags, "highway").filter(|&value| value != "no") {
-        return matches!(highway, "rest_area" | "services");
+        return decided("highway", highway).unwrap_or(matches!(highway, "rest_area" | "services"));
     }
-    tags.iter().any(|(key, value)| match key.as_str() {
-        "waterway" => matches!(value.as_str(), "boatyard" | "dock" | "riverbank"),
-        key => value != "no" && AREA_KEYS.binary_search_by_key(&key, |entry| entry.0).is_ok_and(|at| !AREA_KEYS[at].1.contains(&value.as_str())),
-    })
+    let is_usual = |key: &str, value: &str| match key {
+        "waterway" => matches!(value, "boatyard" | "dock" | "riverbank"),
+        key => value != "no" && AREA_KEYS.binary_search_by_key(&key, |entry| entry.0).is_ok_and(|at| !AREA_KEYS[at].1.contains(&value)),
+    };
+    tags.iter().any(|(key, value)| decided(key, value).unwrap_or_else(|| is_usual(key, value)))
 }
 
 /// Values (none: any), geometries, first zoom.
@@ -173,12 +179,20 @@ fn first_zoom_of_unknown(geometry: Geometry) -> u8 {
 /// The keys of the table decide alone: `surface`, `name` and the like only describe the thing. An object that has none
 /// of them is something this program does not know, and is drawn too.
 pub fn first_zoom(tags: &[(String, String)], geometry: Geometry) -> Option<u8> {
+    first_zoom_of(tags, geometry, |key, value| first_zoom_of_tag(key, value, geometry))
+}
+
+/// `of_tag`: that of one tag, None for one that does not decide.
+pub fn first_zoom_of(tags: &[(String, String)], geometry: Geometry, of_tag: impl Fn(&str, &str) -> Option<u8>) -> Option<u8> {
     let telling = || tags.iter().filter(|(key, value)| !is_silent(key, value));
-    let known = telling().filter_map(|(key, value)| {
-        let at = FIRST_ZOOMS.binary_search_by_key(&key.as_str(), |entry| entry.0).ok()?;
-        FIRST_ZOOMS[at].1.iter().find(|(values, geometries, _)| geometries.contains(&geometry) && (values.is_empty() || values.contains(&value.as_str()))).map(|line| line.2)
-    });
+    let known = telling().filter_map(|(key, value)| of_tag(key, value));
     known.min().or_else(|| telling().next().map(|_| first_zoom_of_unknown(geometry)))
+}
+
+/// None: its key is not in the table.
+pub fn first_zoom_of_tag(key: &str, value: &str, geometry: Geometry) -> Option<u8> {
+    let at = FIRST_ZOOMS.binary_search_by_key(&key, |entry| entry.0).ok()?;
+    FIRST_ZOOMS[at].1.iter().find(|(values, geometries, _)| geometries.contains(&geometry) && (values.is_empty() || values.contains(&value))).map(|line| line.2)
 }
 
 #[cfg(test)]

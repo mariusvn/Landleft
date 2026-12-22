@@ -4,7 +4,9 @@
 pub type Revision = i64;
 /// Milliseconds since 1970, UTC.
 pub type Millis = i64;
-pub type Tags = Vec<(String, String)>;
+/// Key and value.
+pub type Tag = (String, String);
+pub type Tags = Vec<Tag>;
 
 /// Coordinates are integers of 1e-7 degree, as in OpenStreetMap's own database.
 pub const DEGREE: f64 = 1e7;

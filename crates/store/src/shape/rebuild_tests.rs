@@ -4,6 +4,7 @@ use super::build::{build, Located};
 use super::coast::{is_inside, rings_of, COAST, KEPT};
 use super::prepare::{of_coast, Coast};
 use super::*;
+use crate::dictionary::DictionaryEntry;
 use crate::sort::Sorter;
 use crate::upload::{Action, Change};
 use crate::world::{Base, NewWorld, World};
@@ -88,6 +89,22 @@ const RELATION_TAGS: [&str; 8] = [
     "type=route route=bus",
     "type=multipolygon building=yes",
 ];
+
+/// Some of the tags above, invented or not, with any meaning.
+fn random_dictionary(random: &mut Random) -> Vec<DictionaryEntry> {
+    let mut entries = Vec::new();
+    for own in ["airship_line=yes", "dragon=red", "landuse=forest", "natural=coastline", "highway=motorway", "boundary=magic"] {
+        if random.below(2) == 0 {
+            let [own, model] = [own, random.pick(&["railway=rail", "landuse=farmland", "dragon=red", "airship_line=yes"])].map(|tag| random.tags(&[tag]).remove(0));
+            entries.push(DictionaryEntry {
+                similar_to: (random.below(3) > 0).then_some(model),
+                first_zoom: (random.below(3) == 0).then_some(random.below(18) as u8),
+                ..DictionaryEntry::new(own, random.pick(&[Geometry::Point, Geometry::Line, Geometry::Area]))
+            });
+        }
+    }
+    entries
+}
 
 fn modify(object: Object) -> Change {
     Change { action: Action::Modify, id: object.id, version: object.version, tags: object.tags, data: object.data }
@@ -257,8 +274,17 @@ fn random_uploads_equal_a_rebuild() {
             let mut edit = world.write().unwrap();
             let changeset = edit.open_changeset(1, &vec![]).unwrap();
             let changes: Vec<Change> = (0..1 + random.below(3)).flat_map(|i| random_changes(&edit, &mut random, -1 - 100 * i as i64)).collect();
+            if upload % 7 == 6 {
+                drop(edit);
+                edit = world.write().unwrap();
+                let before = edit.current_revision().unwrap();
+                edit.set_dictionary(1, &random_dictionary(&mut random), &mut |_| true).unwrap();
+                if edit.current_revision().unwrap() == before {
+                    edit.commit().unwrap();
+                    continue;
+                }
             // two changes of the same object: one of them has the wrong version
-            if changes.is_empty() || edit.upload(changeset, &changes).is_err() {
+            } else if changes.is_empty() || edit.upload(changeset, &changes).is_err() {
                 continue;
             }
             let revision = edit.current_revision().unwrap();

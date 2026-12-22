@@ -163,7 +163,6 @@ fn section(ui: &mut Ui, title: &str, can_leave: bool, add: impl FnOnce(&mut Ui))
 
 impl App {
     /// Opens the Rule panel on a rule of the style, by its identity.
-    #[allow(dead_code)] // until the Style panel
     pub fn select_rule(&mut self, id: &str) {
         self.tools.rule_panel.selected = Some(id.into());
         self.layouts[self.layout as usize].show(Panel::Rule as usize);

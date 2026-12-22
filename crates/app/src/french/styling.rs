@@ -56,7 +56,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
         "Déplacez les points. Un double-clic en ajoute un, un clic droit dessus le supprime.",
     ),
     ("Drawing", "Dessin"),
-    ("Drawn on", "Dessinée sur"),
+    ("Drawn on", "Se dessine sur"),
     ("Ends", "Extrémités"),
     ("Fill", "Remplissage"),
     ("Filter", "Filtrer"),
