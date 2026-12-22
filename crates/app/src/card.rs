@@ -184,7 +184,7 @@ mod tests {
         let view = map::View { zoom: 16, left: 8_569_000, top: 6_125_800, width: 300, height: 256, scale: 2 };
         let shape = |id, geometry, tag: (&str, &str), places: &[(u32, u32)]| {
             let place = |&(x, y): &(u32, u32)| [(view.left + x) * 256, (view.top + y) * 256];
-            Shape { kind: Kind::Way, id, geometry, tags: vec![(tag.0.into(), tag.1.into())], parts: vec![places.iter().map(place).collect()] }
+            Shape { kind: Kind::Way, id, geometry, tags: vec![(tag.0.into(), tag.1.into())], models: vec![], parts: vec![places.iter().map(place).collect()] }
         };
         let shapes = [
             shape(1, Geometry::Area, ("natural", "water"), &[(20, 20), (140, 30), (120, 160), (20, 20)]),
