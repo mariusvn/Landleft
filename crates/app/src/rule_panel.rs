@@ -5,6 +5,7 @@ mod effects;
 mod size;
 
 use crate::app::App;
+use crate::french::rule_name;
 use crate::panels::Panel;
 use crate::tool::Tool;
 use crate::view::MapView;
@@ -273,7 +274,7 @@ impl Editor<'_> {
     fn applies_to(&mut self, ui: &mut Ui, rule: &mut Rule) {
         row(ui, tr!("Name"), |ui| {
             let read = |text: &str| if text.trim().is_empty() { Err(tr!("A rule has a name").to_string()) } else { Ok(text.trim().to_string()) };
-            if let Some(name) = typed(ui, self.id("name"), &rule.name, ui.available_width(), read) {
+            if let Some(name) = typed(ui, self.id("name"), rule_name(&rule.name), ui.available_width(), read) {
                 rule.name = name;
             }
         });
@@ -284,7 +285,7 @@ impl Editor<'_> {
                 if let Some(typed) = typed(ui, self.id("tags").with(at), &write_conditions(conditions), width, read_conditions) {
                     *conditions = typed;
                 }
-                if count > 1 && icons::button(ui, 22.0, icon!("close"), tr!("Remove"), true, false).clicked() {
+                if count > 1 && ui.push_id(at, |ui| icons::button(ui, 22.0, icon!("close"), tr!("Remove"), true, false).clicked()).inner {
                     removed = Some(at);
                 }
             });

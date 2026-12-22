@@ -5,6 +5,7 @@ mod order;
 
 use crate::action::Action;
 use crate::app::App;
+use crate::french::rule_name;
 use crate::outline::Outline;
 use crate::panels::Panel;
 use crate::reading::Reading;
@@ -99,7 +100,7 @@ struct Row {
 /// By its name, its identity or its tags.
 fn matches(rule: &Rule, filter: &str) -> bool {
     let has = |text: &str| text.to_lowercase().contains(filter);
-    has(&rule.name) || has(&rule.id) || rule.any_of.iter().any(|conditions| has(&write_conditions(conditions)))
+    has(rule_name(&rule.name)) || has(&rule.name) || has(&rule.id) || rule.any_of.iter().any(|conditions| has(&write_conditions(conditions)))
 }
 
 
@@ -138,7 +139,7 @@ impl App {
             .filter(|rule| is_listed(rule))
             .map(|rule| Row {
                 id: rule.id.clone(),
-                name: rule.name.clone(),
+                name: rule_name(&rule.name).into(),
                 group: rule.group,
                 zooms: rule.zooms,
                 is_hidden: rule.hidden,
@@ -424,10 +425,11 @@ impl App {
         state.reading_used = Reading::start(ctx, move || (moment, on_screen::rules_used(&world, &style, &moment)));
     }
 
-    /// What the rule under the pointer draws, or the one chosen with the style picker.
+    /// What the rule under the pointer draws, or, while the pointer is on the map, the one chosen with the style picker: its
+    /// outline would hide what is being changed in the Rule panel.
     fn outline_rule(&mut self, ui: &mut Ui, view: &MapView) {
         let hovered = self.tools.style_panel.hovered.take();
-        let wanted = hovered.or_else(|| self.selected_rule().filter(|_| self.mode == Action::ModeStylePicker).map(|rule| rule.id.clone()));
+        let wanted = hovered.or_else(|| self.selected_rule().filter(|_| self.mode == Action::ModeStylePicker && self.pointed.is_some()).map(|rule| rule.id.clone()));
         let moment = self.moment();
         let state = &mut self.tools.style_panel;
         if let Some((key, outline)) = state.reading_outline.finished() {

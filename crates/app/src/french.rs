@@ -8,11 +8,14 @@ mod dictionary;
 mod exports;
 mod map;
 mod objects;
+mod rules;
 mod server;
 mod store;
 mod styling;
 mod window;
 mod worlds;
+
+pub use rules::rule_name;
 
 pub const CATALOGS: &[Entries] = &[
     actions::ENTRIES,

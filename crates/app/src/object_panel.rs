@@ -2,6 +2,7 @@
 
 use crate::action::Action;
 use crate::app::App;
+use crate::french::rule_name;
 use crate::editor::Editor;
 use crate::object::{self, title, Details, Extent, Version, Wanted};
 use crate::panels::{Layout, Panel};
@@ -251,12 +252,12 @@ fn drawn_by(app: &App, ui: &mut Ui, details: &Details, clicked: &mut Option<Stri
         }
         // those built in for what the style does not know cannot be changed
         let is_in_style = style.rules().iter().any(|own| own.id == rule.id);
-        let text = fit_text(ui, pos2(rect.left() + 100.0, rect.center().y), &rule.name, body_font(), if is_in_style { theme::LINK } else { theme::TEXT }, rect.width() - 108.0);
+        let text = fit_text(ui, pos2(rect.left() + 100.0, rect.center().y), rule_name(&rule.name), body_font(), if is_in_style { theme::LINK } else { theme::TEXT }, rect.width() - 108.0);
         if is_in_style {
             if response.hovered() {
                 ui.painter().hline(text.x_range(), text.bottom(), Stroke::new(1.0_f32, theme::LINK));
             }
-            response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Link, true, &rule.name));
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Link, true, rule_name(&rule.name)));
             if response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                 *clicked = Some(rule.id.clone());
             }
@@ -273,7 +274,8 @@ fn footer(app: &mut App, ui: &mut Ui) {
     }
     let corners = app.tools.object_panel.details.as_ref().and_then(|details| details.outline.corners());
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        let link = dialog::button(ui, tr!("Copy Link"), ButtonKind::Plain, corners.is_some()).on_hover_text(tr!("The address of this place on the server's map"));
+        let tooltip = format!("{}\n{}", tr!("Copy Link"), tr!("The address of this place on the server's map"));
+        let link = icons::button(ui, 24.0, icon!("copy"), &tooltip, corners.is_some(), false);
         if link.clicked() && let Some([min, max]) = corners {
             let (lat, lon) = lat_lon([(min[0] + max[0]) / 2.0, (min[1] + max[1]) / 2.0]);
             let mut view = app.world.as_ref().and_then(|world| world.view).unwrap_or(MapView::whole_world(app.map_rect));

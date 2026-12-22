@@ -592,7 +592,7 @@ impl App {
         if !self.preferences_open {
             return;
         }
-        let (close_clicked, x_clicked) = dialog::modal(ctx, "preferences", 380.0, DialogHeader::new(tr!("Preferences")), |ui| {
+        let (close_clicked, x_clicked) = dialog::modal(ctx, "preferences", 450.0, DialogHeader::new(tr!("Preferences")), |ui| {
             dialog::body(ui, |ui| {
                 egui::Grid::new("preferences").num_columns(2).spacing([16.0, 10.0]).show(ui, |ui| {
                     dialog::label(ui, tr!("Language"));
