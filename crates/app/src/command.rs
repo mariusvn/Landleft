@@ -95,6 +95,7 @@ fn import(path: &Path, file: &Path) -> Outcome {
             let step = match step {
                 Step::Reading => tr!("Reading"),
                 Step::Writing => tr!("Writing"),
+                Step::Preparing => tr!("Preparing the map"),
                 Step::Finishing => tr!("Finishing"),
             };
             print!("\r{step} {:3} %    ", now.1);
@@ -115,6 +116,11 @@ fn import(path: &Path, file: &Path) -> Outcome {
             return Err(e.into());
         }
     };
+    if is_new {
+        let mut edit = world.write()?;
+        edit.set_base(report.base)?;
+        edit.commit()?;
+    }
     let count = |number: u64| i18n::group_digits(number as i64);
     let imported = report.imported;
     println!("{}", tr!("{nodes} nodes, {ways} ways and {relations} relations imported", nodes = count(imported.nodes), ways = count(imported.ways), relations = count(imported.relations)));

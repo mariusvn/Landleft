@@ -51,6 +51,21 @@ CREATE TABLE tag_use(key TEXT, value TEXT, uses INTEGER NOT NULL, PRIMARY KEY(ke
 CREATE TABLE shape(id INTEGER PRIMARY KEY, kind INTEGER NOT NULL, object INTEGER NOT NULL, revision INTEGER NOT NULL, zoom INTEGER NOT NULL, data BLOB NOT NULL);
 CREATE VIRTUAL TABLE shape_box USING rtree_i32(id, min_x, max_x, min_y, max_y, min_zoom, max_zoom);
 
+-- Coastlines (see shape/coast.rs). `ring`: the lowest way of the closed ring it is in, NULL when it is loose. Land and sea
+-- are in `shape` too, with the kind 3, or 4 when they are kept from before a coast was broken.
+CREATE TABLE coast_way(way INTEGER PRIMARY KEY, first INTEGER NOT NULL, last INTEGER NOT NULL, ring INTEGER);
+CREATE INDEX coast_way_first ON coast_way(first);
+CREATE INDEX coast_way_last ON coast_way(last);
+CREATE INDEX coast_way_ring ON coast_way(ring);
+-- `depth`: how many rings are around; x, y: a point inside, to tell that
+CREATE TABLE coast_ring(
+    kept INTEGER, way INTEGER, depth INTEGER NOT NULL, area INTEGER NOT NULL, x REAL NOT NULL, y REAL NOT NULL, PRIMARY KEY(kept, way)) WITHOUT ROWID;
+CREATE INDEX coast_ring_y ON coast_ring(y);
+CREATE INDEX coast_ring_area ON coast_ring(area);
+-- the ways a kept shape was made of
+CREATE TABLE kept_way(way INTEGER PRIMARY KEY, ring INTEGER NOT NULL);
+CREATE INDEX kept_way_ring ON kept_way(ring);
+
 -- superseded shapes, drawn from `revision` until the revision `until`, that one excluded. Apart, so that the present never
 -- reads them. `data` may only hold what differs from the shape that came next (see blob.rs, `splice`).
 CREATE TABLE old_shape(

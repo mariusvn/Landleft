@@ -32,6 +32,9 @@ fn main() -> store::Result<()> {
         println!("zooms {from} to {to}: {count} shapes, {} MB", bytes >> 20);
     }
 
+    let rings: i64 = file.query_row("SELECT count(*) FROM coast_ring", [], |row| row.get(0))?;
+    println!("{rings} closed coasts, {} open", world.read()?.open_coasts()?.len());
+
     if let [_, _, lat, lon] = &arguments[..] {
         let degrees = |text: &String| text.parse::<f64>().expect("a number of degrees");
         let bound = |degrees: f64| (degrees * DEGREE).round() as i32;

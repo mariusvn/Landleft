@@ -1,6 +1,6 @@
 //! From an object and its places to what is stored for each band of zooms. The same for an upload and an import.
 
-use super::{rules, units_per_pixel, Frame, Geometry, Place, BANDS, LAST_ZOOM};
+use super::{coast, cut, rings, rules, units_per_pixel, Frame, Geometry, Place, BANDS, LAST_ZOOM};
 use crate::blob;
 use crate::types::Tags;
 use rayon::prelude::*;
@@ -51,6 +51,67 @@ pub fn of_relation(tags: &Tags, rings: Vec<Vec<Place>>, is_whole: bool) -> Vec<P
     prepare(tags, Geometry::Area, rings, is_whole)
 }
 
+/// A closed ring of coastlines.
+#[derive(Clone)]
+pub struct Coast {
+    /// Without tags: whether it is land or sea depends on its depth. A large ring is cut into pieces (see cut.rs).
+    pub rows: Vec<Prepared>,
+    /// To compare it with others: an eighth of twice its surface, which fits 63 bits.
+    pub area: i64,
+    /// Somewhere inside, never on a whole row.
+    pub point: [f64; 2],
+}
+
+/// The ways of the ring, in order, and whether each is taken backwards. None when it goes around nothing. Each way is
+/// simplified alone: land ends exactly where the line of the coast is drawn, at every zoom.
+pub fn of_coast(ways: &[(Vec<Place>, bool)]) -> Option<Coast> {
+    let exact = rings::chain(ways.iter().map(|(way, backwards)| (&way[..], *backwards)));
+    if !is_drawable(Geometry::Area, &exact) {
+        return None;
+    }
+    let first = first_zoom_of_size(0, Frame::of(std::slice::from_ref(&exact)));
+    let twice: i128 = exact.iter().zip(exact.iter().cycle().skip(1)).map(|(a, b)| a[0] as i128 * b[1] as i128 - b[0] as i128 * a[1] as i128).sum();
+    let in_band = |&(from, to): &(u8, u8)| {
+        if to < first {
+            return Vec::new();
+        }
+        let ring = if to == LAST_ZOOM {
+            exact.clone()
+        } else {
+            let simple: Vec<(Vec<Place>, bool)> = ways.par_iter().with_min_len(100).map(|(way, backwards)| (simplify(way, false, TOLERANCE * units_per_pixel(to)), *backwards)).collect();
+            rings::chain(simple.iter().map(|(way, backwards)| (&way[..], *backwards)))
+        };
+        if !is_drawable(Geometry::Area, &ring) {
+            return Vec::new();
+        }
+        let row = |piece: Vec<Place>| {
+            let parts = [piece];
+            Prepared { zoom: from.max(first), frame: Frame::of(&parts), data: blob::from_shape(Geometry::Area, false, &[], &parts) }
+        };
+        cut::cut(ring, from).into_par_iter().with_min_len(4).map(row).collect()
+    };
+    Some(Coast { rows: BANDS.par_iter().map(in_band).collect::<Vec<_>>().concat(), area: (twice.abs() / 8) as i64, point: inner_point(&exact) })
+}
+
+/// The middle of the widest part of a ring at half its height.
+fn inner_point(ring: &[Place]) -> [f64; 2] {
+    let Frame { min, max } = Frame::of(&[ring.to_vec()]);
+    let y = ((min[1] as u64 + max[1] as u64) / 2) as f64 + 0.5;
+    let mut crossings: Vec<f64> = coast::crossings(ring, y).collect();
+    crossings.sort_unstable_by(f64::total_cmp);
+    let widest = crossings.chunks_exact(2).max_by(|a, b| (a[1] - a[0]).total_cmp(&(b[1] - b[0])));
+    // a flat ring has none
+    widest.map_or([ring[0][0] as f64, ring[0][1] as f64 + 0.5], |pair| [(pair[0] + pair[1]) / 2.0, y])
+}
+
+/// The first zoom where an area of this size is large enough to be drawn, from `first`.
+fn first_zoom_of_size(mut first: u8, frame: Frame) -> u8 {
+    while first < LAST_ZOOM && frame.size() < SMALLEST_AREA * units_per_pixel(first) {
+        first += 1;
+    }
+    first
+}
+
 /// Whether anything is left to draw: a line goes somewhere, a ring goes around something.
 fn is_drawable(geometry: Geometry, part: &[Place]) -> bool {
     let Some(first) = part.first() else { return false };
@@ -71,10 +132,7 @@ fn prepare(tags: &Tags, geometry: Geometry, mut parts: Vec<Vec<Place>>, is_whole
     }
     let is_whole = is_whole && parts.len() == count;
     if geometry == Geometry::Area {
-        let size = Frame::of(&parts).size();
-        while first < LAST_ZOOM && size < SMALLEST_AREA * units_per_pixel(first) {
-            first += 1;
-        }
+        first = first_zoom_of_size(first, Frame::of(&parts));
     }
     let in_band = |&(from, to): &(u8, u8)| {
         let row = |parts: &[Vec<Place>], is_whole| Prepared { zoom: from.max(first), frame: Frame::of(parts), data: blob::from_shape(geometry, is_whole, tags, parts) };

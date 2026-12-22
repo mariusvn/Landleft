@@ -3,6 +3,8 @@
 //!
 //! Each shape is valid from the revision that made it until the one that replaced it, like the versions of objects.
 
+mod coast;
+mod cut;
 mod follow;
 mod prepare;
 mod redrawn;
@@ -12,11 +14,14 @@ pub mod rules;
 #[cfg(test)]
 mod rebuild_tests;
 
+pub use coast::OpenCoast;
+pub use cut::is_cut;
 pub use redrawn::Redrawn;
 pub use rings::OpenRing;
 
 use crate::query::Db;
 use crate::types::*;
+use crate::world::Base;
 use crate::{blob, Error, Result};
 use rusqlite::OptionalExtension;
 
@@ -46,7 +51,8 @@ pub enum Geometry {
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Shape {
-    /// The object it comes from: what a click on the map finds.
+    /// The object it comes from: what a click on the map finds. For land and sea, `natural=land` or `natural=sea`, a way
+    /// of the coast; it has a line of its own too, and a large one comes in several pieces.
     pub kind: Kind,
     pub id: i64,
     pub geometry: Geometry,
@@ -124,13 +130,22 @@ const TOUCHES: &str = "b.max_x>=?1 AND b.min_x<=?2 AND b.max_y>=?3 AND b.min_y<=
 
 impl Db {
     /// The shapes to draw in a frame at a zoom, as they were at a revision or, with None, as they are now: those whose own
-    /// frame touches it. In no particular order. In an `Edit`, those of the current upload come when it ends.
+    /// frame touches it. In no particular order, but for land and sea, which come in the order to paint them: each one over
+    /// those before, and all under the rest (see `is_cut` for their edges). In an `Edit`, those of the current upload come when it ends.
     pub fn shapes(&self, frame: Frame, zoom: u8, at: Option<Revision>, visit: &mut dyn FnMut(Shape) -> Result<()>) -> Result<()> {
         let [min_x, max_x, min_y, max_y] = frame.to_tree();
         let zoom = zoom.min(LAST_ZOOM);
+        let base = self.settings()?.base;
+        let mut coasts: Vec<(u8, Shape)> = Vec::new();
         let mut show = |kind: i64, id: i64, data: &[u8]| {
+            let blob::Drawn { geometry, depth, tags, parts, .. } = blob::to_shape(data)?;
+            if matches!(kind, coast::COAST | coast::KEPT) {
+                let is_land = (depth % 2 == 0) == (base == Base::Ocean);
+                let tags = vec![("natural".into(), if is_land { "land" } else { "sea" }.into())];
+                coasts.push((depth, Shape { kind: Kind::Way, id, geometry, tags, parts }));
+                return Ok(());
+            }
             let kind = *Kind::ALL.get(kind as usize).ok_or_else(|| Error::Damaged("kind of a shape".into()))?;
-            let blob::Drawn { geometry, tags, parts, .. } = blob::to_shape(data)?;
             visit(Shape { kind, id, geometry, tags, parts })
         };
         // CROSS JOIN: SQLite keeps this order, the tree first
@@ -139,15 +154,17 @@ impl Db {
         while let Some(row) = rows.next()? {
             show(row.get(0)?, row.get(1)?, row.get_ref(2)?.as_blob().map_err(rusqlite::Error::from)?)?;
         }
-        let Some(at) = at else { return Ok(()) };
-        let mut statement =
-            self.0.prepare_cached(&format!("SELECT s.kind, s.object, s.data, s.until FROM old_shape_box b CROSS JOIN old_shape s ON s.id=b.id WHERE {TOUCHES} AND b.first_revision<=?6 AND b.last_revision>=?6"))?;
-        let mut rows = statement.query((min_x, max_x, min_y, max_y, zoom, at))?;
-        while let Some(row) = rows.next()? {
-            let (kind, id) = (row.get(0)?, row.get(1)?);
-            show(kind, id, &self.old_shape_data(kind, id, zoom, row.get(3)?, row.get(2)?)?)?;
+        if let Some(at) = at {
+            let mut statement = self
+                .0.prepare_cached(&format!("SELECT s.kind, s.object, s.data, s.until FROM old_shape_box b CROSS JOIN old_shape s ON s.id=b.id WHERE {TOUCHES} AND b.first_revision<=?6 AND b.last_revision>=?6"))?;
+            let mut rows = statement.query((min_x, max_x, min_y, max_y, zoom, at))?;
+            while let Some(row) = rows.next()? {
+                let (kind, id) = (row.get(0)?, row.get(1)?);
+                show(kind, id, &self.old_shape_data(kind, id, zoom, row.get(3)?, row.get(2)?)?)?;
+            }
         }
-        Ok(())
+        coasts.sort_by_key(|coast| coast.0);
+        coasts.into_iter().try_for_each(|coast| visit(coast.1))
     }
 
     /// The blob of an ended shape, which may only say how it differs from the one that replaced it in `until`, which may

@@ -19,6 +19,10 @@ fn value_of<'t>(tags: &'t [(String, String)], key: &str) -> Option<&'t str> {
     tags.iter().find(|tag| tag.0 == key).map(|tag| tag.1.as_str())
 }
 
+pub fn is_coastline(tags: &[(String, String)]) -> bool {
+    value_of(tags, "natural") == Some("coastline")
+}
+
 /// Whether a relation is an area, made of its member ways.
 pub fn is_assembled(tags: &[(String, String)]) -> bool {
     value_of(tags, "type").is_some_and(is_assembled_type)

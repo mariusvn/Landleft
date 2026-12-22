@@ -37,6 +37,20 @@ pub fn border_ways(members: &[Member]) -> Vec<(i64, bool)> {
     members.iter().filter(|member| member.kind == Kind::Way && seen.insert(member.id)).map(|member| (member.id, member.role == "inner")).collect()
 }
 
+/// The places of a ring, without repeating the first one, from those of its ways, taken backwards or not.
+pub fn chain<'p>(ways: impl Iterator<Item = (&'p [Place], bool)>) -> Vec<Place> {
+    let mut places = Vec::new();
+    for (way, backwards) in ways {
+        // its last place is the first one of the next way
+        match way {
+            [_, others @ ..] if backwards => places.extend(others.iter().rev()),
+            [others @ .., _] => places.extend(others),
+            [] => {}
+        }
+    }
+    places
+}
+
 pub fn assemble(ways: &[BorderWay]) -> Assembled {
     let mut all = Assembled { rings: Vec::new(), loose_ends: Vec::new(), is_whole: ways.iter().all(|way| way.nodes.len() > 1 && way.nodes.len() == way.places.len()) };
     // apart: an inner ring may touch the outer one
@@ -44,18 +58,7 @@ pub fn assemble(ways: &[BorderWay]) -> Assembled {
         let ways: Vec<&BorderWay> = ways.iter().filter(|way| way.is_inner == is_inner && way.nodes.len() > 1).collect();
         let ends: Vec<[i64; 2]> = ways.iter().map(|way| [way.nodes[0], way.nodes[way.nodes.len() - 1]]).collect();
         let (rings, loose_ends) = join(&ends);
-        all.rings.extend(rings.iter().map(|ring| {
-            let mut places = Vec::with_capacity(ring.iter().map(|&(way, _)| ways[way].places.len()).sum());
-            for &(way, backwards) in ring {
-                // its last place is the first one of the next way
-                match &ways[way].places[..] {
-                    [_, others @ ..] if backwards => places.extend(others.iter().rev()),
-                    [others @ .., _] => places.extend(others),
-                    [] => {}
-                }
-            }
-            places
-        }));
+        all.rings.extend(rings.iter().map(|ring| chain(ring.iter().map(|&(way, backwards)| (&ways[way].places[..], backwards)))));
         all.loose_ends.extend(loose_ends);
     }
     all.is_whole &= all.loose_ends.is_empty();
@@ -99,7 +102,7 @@ type Ring = Vec<(usize, bool)>;
 ///
 /// It walks from piece to piece and, as soon as it meets its own path, cuts the ring off. At a dead end it steps back and
 /// leaves the piece out. So rings that touch are told apart, and a stray piece on a ring does not spoil it.
-fn join(ends: &[[i64; 2]]) -> (Vec<Ring>, Vec<[i64; 2]>) {
+pub fn join(ends: &[[i64; 2]]) -> (Vec<Ring>, Vec<[i64; 2]>) {
     let mut at_node: HashMap<i64, Vec<usize>> = HashMap::new();
     // from the last one, to take the first one first with `pop`
     for (piece, [first, last]) in ends.iter().enumerate().rev() {
@@ -147,7 +150,7 @@ fn join(ends: &[[i64; 2]]) -> (Vec<Ring>, Vec<[i64; 2]>) {
 }
 
 /// The pieces left over make chains, without any ring: a node where an odd number of them meet ends one of these.
-fn loose_ends(pieces: &[[i64; 2]]) -> Vec<[i64; 2]> {
+pub fn loose_ends(pieces: &[[i64; 2]]) -> Vec<[i64; 2]> {
     let mut at_node: HashMap<i64, Vec<usize>> = HashMap::new();
     for (piece, ends) in pieces.iter().enumerate() {
         for &end in ends {

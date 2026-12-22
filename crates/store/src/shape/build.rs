@@ -4,7 +4,7 @@
 use super::prepare::{self, Prepared};
 use super::redrawn::Redrawn;
 use super::rings::{self, BorderWay};
-use super::{band, project, rules, Frame, Place, LAST_ZOOM};
+use super::{band, coast, project, rules, Frame, Place, LAST_ZOOM};
 use crate::query::Db;
 use crate::sort::{read_bytes, Pair, Record, Sorted, Sorter};
 use crate::types::*;
@@ -45,7 +45,8 @@ impl Record for Located {
 struct Row {
     last_zoom: u8,
     morton: u64,
-    kind: Kind,
+    /// That of the object, or `COAST`.
+    kind: u8,
     object: i64,
     zoom: u8,
     frame: Frame,
@@ -53,7 +54,7 @@ struct Row {
 }
 
 impl Row {
-    fn new(kind: Kind, object: i64, shape: Prepared) -> Row {
+    fn new(kind: u8, object: i64, shape: Prepared) -> Row {
         Row { last_zoom: band(shape.zoom).1, morton: shape.frame.morton(), kind, object, zoom: shape.zoom, frame: shape.frame, data: shape.data }
     }
 }
@@ -64,7 +65,7 @@ impl Record for Row {
     }
 
     fn write(&self, out: &mut impl Write) -> io::Result<()> {
-        out.write_all(&[self.zoom, self.kind as u8])?;
+        out.write_all(&[self.zoom, self.kind])?;
         out.write_all(&self.object.to_le_bytes())?;
         for side in [self.frame.min, self.frame.max].as_flattened() {
             out.write_all(&side.to_le_bytes())?;
@@ -80,7 +81,7 @@ impl Record for Row {
         let frame = Frame { min: [side()?, side()?], max: [side()?, side()?] };
         let mut data = vec![0; u64::from_le_bytes(read_bytes(from)?) as usize];
         from.read_exact(&mut data)?;
-        Ok(Row::new(Kind::from_code(kind as i64), object, Prepared { zoom, frame, data }))
+        Ok(Row::new(kind, object, Prepared { zoom, frame, data }))
     }
 }
 
@@ -110,12 +111,20 @@ struct Way {
     level: Option<u8>,
 }
 
+struct PreparedWay {
+    id: i64,
+    shapes: Vec<Row>,
+    /// If it borders an area, land or sea: its nodes with their places, as `border_way` reads them.
+    border: Option<Vec<u8>>,
+    /// Its first and last nodes, if it is a coastline.
+    coast: Option<[i64; 2]>,
+}
+
 impl Way {
-    /// Its shapes and, if it borders an area, its nodes with their places as `border_way` reads them.
-    fn prepare(&self) -> Result<(Vec<Row>, Option<Vec<u8>>)> {
+    fn prepare(&self) -> Result<PreparedWay> {
         let tags = prepare::way_tags(blob::to_tags(self.tags.as_deref())?, self.level);
         if tags.is_empty() && !self.is_border {
-            return Ok((Vec::new(), None));
+            return Ok(PreparedWay { id: self.id, shapes: Vec::new(), border: None, coast: None });
         }
         let nodes = blob::to_ids(&self.nodes)?;
         let place = |node: &i64| self.located.binary_search_by_key(node, |located| located.node).ok().map(|at| project(self.located[at].lat, self.located[at].lon));
@@ -123,9 +132,13 @@ impl Way {
         if places.len() < nodes.len() {
             return Err(Error::Damaged(format!("way {} without all its nodes", self.id)));
         }
-        let border = self.is_border.then(|| nodes.iter().zip(&places).flat_map(|(node, place)| [node.to_le_bytes(), ((place[0] as u64) << 32 | place[1] as u64).to_le_bytes()]).flatten().collect());
+        let coast = match nodes[..] {
+            [first, .., last] if rules::is_coastline(&tags) => Some([first, last]),
+            _ => None,
+        };
+        let border = (self.is_border || coast.is_some()).then(|| nodes.iter().zip(&places).flat_map(|(node, place)| [node.to_le_bytes(), ((place[0] as u64) << 32 | place[1] as u64).to_le_bytes()]).flatten().collect());
         let shapes = prepare::of_way(&tags, &nodes, places);
-        Ok((shapes.into_iter().map(|shape| Row::new(Kind::Way, self.id, shape)).collect(), border))
+        Ok(PreparedWay { id: self.id, shapes: shapes.into_iter().map(|shape| Row::new(Kind::Way as u8, self.id, shape)).collect(), border, coast })
     }
 }
 
@@ -135,7 +148,7 @@ fn border_way(is_inner: bool, data: &[u8]) -> BorderWay {
     BorderWay { is_inner, nodes, places }
 }
 
-/// Fills the tables of shapes, empty and without `SHAPE_OBJECT_INDEX`, which it makes. `located`: every node of every
+/// Fills the tables of shapes and coasts, empty and without `SHAPE_OBJECT_INDEX`, which it makes. `located`: every node of every
 /// visible way. `progress` goes from 0 to 1.
 pub fn build(db: &Db, revision: Revision, located: Sorter<Located>, directory: &Path, progress: &mut dyn FnMut(f32) -> Result<()>) -> Result<()> {
     let mut rows = Sorter::new(directory);
@@ -161,6 +174,7 @@ pub fn build(db: &Db, revision: Revision, located: Sorter<Located>, directory: &
     let (mut located, mut borders) = (located.sorted()?.peekable(), borders.sorted()?.peekable());
     {
         let mut add_border = db.0.prepare("INSERT INTO border_way VALUES(?, ?)")?;
+        let mut add_coast = db.0.prepare("INSERT INTO coast_way VALUES(?, ?, ?, NULL)")?;
         let mut ways = db.0.prepare("SELECT id, nodes, tags FROM way WHERE visible ORDER BY id")?;
         let mut found = ways.query([])?;
         let (mut batch, mut nodes, mut done) = (Vec::new(), 0, 0);
@@ -182,11 +196,14 @@ pub fn build(db: &Db, revision: Revision, located: Sorter<Located>, directory: &
                 batch.push(way);
             }
             if nodes >= BATCH || is_last {
-                for prepared in batch.par_iter().map(|way| Ok((way.id, way.prepare()?))).collect::<Result<Vec<_>>>()? {
-                    let (id, (shapes, border)) = prepared;
+                for prepared in batch.par_iter().map(Way::prepare).collect::<Result<Vec<_>>>()? {
+                    let PreparedWay { id, shapes, border, coast } = prepared;
                     shapes.into_iter().try_for_each(|shape| rows.push(shape))?;
                     if let Some(border) = border {
                         add_border.execute((id, border))?;
+                    }
+                    if let Some([first, last]) = coast {
+                        add_coast.execute((id, first, last))?;
                     }
                 }
                 done += std::mem::take(&mut nodes);
@@ -224,7 +241,7 @@ pub fn build(db: &Db, revision: Revision, located: Sorter<Located>, directory: &
         if size >= BATCH || is_last {
             let prepare = |(id, tags, ways): &(i64, Tags, Vec<BorderWay>)| {
                 let all = rings::assemble(ways);
-                prepare::of_relation(tags, all.rings, all.is_whole).into_iter().map(|shape| Row::new(Kind::Relation, *id, shape)).collect::<Vec<_>>()
+                prepare::of_relation(tags, all.rings, all.is_whole).into_iter().map(|shape| Row::new(Kind::Relation as u8, *id, shape)).collect::<Vec<_>>()
             };
             batch.par_iter().map(prepare).collect::<Vec<_>>().into_iter().flatten().try_for_each(|shape| rows.push(shape))?;
             batch.clear();
@@ -235,14 +252,40 @@ pub fn build(db: &Db, revision: Revision, located: Sorter<Located>, directory: &
             break;
         }
     }
-    drop((found, one_border));
+    drop(found);
+
+    let coasts = db.rows("SELECT way, first, last FROM coast_way", [], |row| Ok((row.get(0)?, [row.get(1)?, row.get(2)?])))?;
+    let mut set_ring = db.0.prepare("UPDATE coast_way SET ring=? WHERE way=?")?;
+    let mut rings = coast::rings_of(&coasts.into_iter().collect()).into_iter().peekable();
+    let (mut batch, mut size) = (Vec::new(), 0);
+    while let Some(ring) = rings.next() {
+        let mut ways = Vec::with_capacity(ring.len());
+        for &(way, backwards) in &ring {
+            set_ring.execute((ring[0].0, way))?;
+            let places = one_border.query_row([way], |data| Ok(border_way(false, data.get_ref(0)?.as_blob()?).places))?;
+            size += places.len();
+            ways.push((places, backwards));
+        }
+        batch.push((ring[0].0, ways));
+        if size >= BATCH || rings.peek().is_none() {
+            for (way, coast) in batch.par_iter().map(|(way, ways)| (*way, prepare::of_coast(ways))).collect::<Vec<_>>() {
+                let Some(prepare::Coast { rows: pieces, area, point }) = coast else { continue };
+                db.save_ring(way, 0, area, point)?;
+                pieces.into_iter().try_for_each(|piece| rows.push(Row::new(coast::COAST as u8, way, piece)))?;
+            }
+            batch.clear();
+            size = 0;
+            progress(0.5)?;
+        }
+    }
+    drop((set_ring, one_border));
     db.0.execute_batch("DROP TABLE border_way")?;
 
     let mut nodes = db.0.prepare("SELECT id, lat, lon, tags FROM node WHERE visible AND tags IS NOT NULL")?;
     let mut found = nodes.query([])?;
     while let Some(row) = found.next()? {
         let (id, tags) = (row.get(0)?, blob::to_tags(Some(row.get_ref(3)?.as_blob().map_err(rusqlite::Error::from)?))?);
-        prepare::of_node(&tags, project(row.get(1)?, row.get(2)?)).into_iter().try_for_each(|shape| rows.push(Row::new(Kind::Node, id, shape)))?;
+        prepare::of_node(&tags, project(row.get(1)?, row.get(2)?)).into_iter().try_for_each(|shape| rows.push(Row::new(Kind::Node as u8, id, shape)))?;
     }
     drop(found);
     progress(0.6)?;
@@ -252,11 +295,13 @@ pub fn build(db: &Db, revision: Revision, located: Sorter<Located>, directory: &
     for (done, row) in rows.sorted()?.enumerate() {
         let Row { kind, object, zoom, frame, data, .. } = row?;
         everywhere = Some(Redrawn { frame: everywhere.map_or(frame, |all| all.frame.union(frame)), first_zoom: everywhere.map_or(zoom, |all| all.first_zoom.min(zoom)), last_zoom: LAST_ZOOM });
-        db.add_shape(revision, kind, object, &Prepared { zoom, frame, data })?;
+        db.add_shape(revision, kind as i64, object, &Prepared { zoom, frame, data })?;
         if (done as u64).is_multiple_of(ROWS_PER_STEP) {
             progress(0.6 + 0.35 * done as f32 / count as f32)?;
         }
     }
     db.0.execute_batch(schema::SHAPE_OBJECT_INDEX)?;
+    // needs the shapes of the others around
+    db.settle_depths(revision)?;
     db.save_redrawn(revision, everywhere.into_iter().collect())
 }

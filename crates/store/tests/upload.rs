@@ -60,7 +60,7 @@ impl Test {
 
     /// Everything in the file.
     fn dump(&self) -> Vec<Vec<Vec<rusqlite::types::Value>>> {
-        ["setting", "revision", "changeset", "node", "way", "relation", "way_node", "relation_member", "old_version", "change", "tag_use", "shape", "shape_box", "old_shape", "redrawn"].map(|table| self.rows(table)).into()
+        ["setting", "revision", "changeset", "node", "way", "relation", "way_node", "relation_member", "old_version", "change", "tag_use", "shape", "shape_box", "old_shape", "redrawn", "coast_way", "coast_ring", "kept_way"].map(|table| self.rows(table)).into()
     }
 }
 

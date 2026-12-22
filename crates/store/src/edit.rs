@@ -1,5 +1,6 @@
 use crate::query::{counted_value, data_to_blob, Db};
 use crate::types::*;
+use crate::world::Base;
 use crate::{blob, square, Error, Result};
 use std::collections::{BTreeSet, HashMap};
 use std::sync::MutexGuard;
@@ -67,6 +68,12 @@ impl<'w> Edit<'w> {
 
     pub fn rename_world(&mut self, name: &str) -> Result<()> {
         self.0.execute("UPDATE setting SET value=? WHERE name='name'", [name])?;
+        Ok(())
+    }
+
+    /// Every land becomes sea and the reverse, in the past too, and no revision tells of it: for a world just made.
+    pub fn set_base(&mut self, base: Base) -> Result<()> {
+        self.0.execute("UPDATE setting SET value=? WHERE name='base'", [base.code()])?;
         Ok(())
     }
 

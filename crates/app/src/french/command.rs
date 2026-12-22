@@ -3,6 +3,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("this world has no owner", "ce monde n'a pas de propriétaire"),
     ("Reading", "Lecture"),
     ("Writing", "Écriture"),
+    ("Preparing the map", "Préparation de la carte"),
     ("Finishing", "Finition"),
     ("{nodes} nodes, {ways} ways and {relations} relations imported", "{nodes} nœuds, {ways} chemins et {relations} relations importés"),
     ("{count} references to objects that are not in the file were left out", "{count} références à des objets absents du fichier ont été retirées"),

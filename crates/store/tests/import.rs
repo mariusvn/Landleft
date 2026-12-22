@@ -38,7 +38,7 @@ impl Test {
             dump.extend(rows.map(|row| format!("{sql}: {:?}", row.unwrap())));
         };
         add("SELECT type, name, sql FROM sqlite_master");
-        for table in ["setting WHERE name<>'id'", "node", "way", "relation", "way_node", "relation_member", "old_version", "tag_use", "token"] {
+        for table in ["setting WHERE name<>'id'", "node", "way", "relation", "way_node", "relation_member", "old_version", "tag_use", "token", "coast_way", "coast_ring", "kept_way"] {
             add(&format!("SELECT * FROM {table}"));
         }
         // in any order; `redrawn` is a single frame for an import
@@ -125,7 +125,7 @@ fn the_same_state_as_uploads() {
     let test = new_world();
     let report = test.import("a.osm", EXTRACT.as_bytes()).unwrap();
     // nodes: 98 twice, 97, 98, 4 in ways, 99 in a relation; ways 21, 22; relation 77
-    assert_eq!(report, ImportReport { imported: Counts { nodes: 3, ways: 1, relations: 3 }, changeset: 1, missing: 9 });
+    assert_eq!(report, ImportReport { imported: Counts { nodes: 3, ways: 1, relations: 3 }, changeset: 1, missing: 9, base: Base::Land });
     assert_eq!(test.dump(), saved("a.osm", &extract()));
     assert!(test.dump().iter().any(|row| row.contains("FROM shape JOIN")));
     let snapshot = test.world.read().unwrap();
@@ -292,7 +292,7 @@ fn cancelling_leaves_no_trace() {
     let file = test.file("a.osm", xml.as_bytes());
     let bytes = std::fs::read(test.world.path()).unwrap();
     // at the start of each step, then while shapes are prepared, then while they are written
-    for (stop, from) in [(Step::Reading, 0.0), (Step::Writing, 0.0), (Step::Finishing, 0.0), (Step::Finishing, 0.1), (Step::Finishing, 0.54)] {
+    for (stop, from) in [(Step::Reading, 0.0), (Step::Writing, 0.0), (Step::Preparing, 0.0), (Step::Preparing, 0.1), (Step::Preparing, 0.6), (Step::Finishing, 0.0)] {
         let result = test.world.import(&file, 1, &mut |step, done| {
             assert!((0.0..=1.0).contains(&done));
             step != stop || done < from

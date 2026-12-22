@@ -1,5 +1,6 @@
 //! Keeps the shapes in step with the objects, at the end of each upload: those of what it wrote, and of what depends on it.
 
+use super::coast::TouchedWay;
 use super::prepare::{self, Prepared};
 use super::redrawn::Redrawn;
 use super::{band, project, rings, rules, Frame, Place, LAST_ZOOM};
@@ -78,6 +79,7 @@ impl Db {
             }
         }
 
+        let mut coasts = Vec::new();
         // for each relation that holds a way: None if it is not an area, else its level
         let mut levels: HashMap<i64, Option<Option<u8>>> = HashMap::new();
         for (id, has_other_nodes) in ways {
@@ -85,6 +87,14 @@ impl Db {
                 Some(Object { visible: true, tags, data: Data::Way(nodes), .. }) => (tags, nodes),
                 _ => Default::default(),
             };
+            coasts.push(TouchedWay {
+                id,
+                ends: match nodes[..] {
+                    [first, .., last] if rules::is_coastline(&tags) => Some([first, last]),
+                    _ => None,
+                },
+                is_redrawn: has_other_nodes || nodes.iter().any(|node| moved.contains_key(node)),
+            });
             let its_moved: Vec<i64> = nodes.iter().copied().filter(|node| moved.contains_key(node)).collect();
             let mut lowest: Option<u8> = None;
             for relation in self.relations_of(Kind::Way, id)? {
@@ -111,6 +121,7 @@ impl Db {
             let shapes = if tags.is_empty() { Vec::new() } else { prepare::of_way(&tags, &nodes, self.places(&nodes)?) };
             self.replace_shapes(revision, Kind::Way, id, shapes, &mut redrawn)?;
         }
+        self.update_coasts(revision, coasts, &mut redrawn)?;
 
         for (id, its_moved) in areas {
             let shapes = match self.object(Kind::Relation, id)? {
@@ -171,32 +182,50 @@ impl Db {
             if next.as_ref().is_some_and(|next| (next.zoom, &next.data) == (old.zoom, &old.data)) {
                 continue;
             }
-            let bounds = self.0.prepare_cached("SELECT min_x, max_x, min_y, max_y FROM shape_box WHERE id=?")?.query_row([old.id], |row| Ok([row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?]))?;
-            redraw(Frame::from_tree(bounds), old.zoom);
             let data = next.as_ref().and_then(|next| blob::splice(&old.data, &next.data)).unwrap_or(old.data);
-            let old_id = self.0.prepare_cached("INSERT INTO old_shape(kind, object, revision, until, zoom, data) VALUES(?, ?, ?, ?, ?, ?)")?.insert((kind as i64, object, old.revision, revision, old.zoom, data))?;
-            let [min_x, max_x, min_y, max_y] = bounds;
-            self.0.prepare_cached("INSERT INTO old_shape_box VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)")?.execute((old_id, min_x, max_x, min_y, max_y, old.zoom, band(old.zoom).1, old.revision, revision - 1))?;
-            if let Some(next) = next {
-                // in the same row: it stays next to its neighbours in the file
-                redraw(next.frame, next.zoom);
-                self.0.prepare_cached("UPDATE shape SET revision=?, zoom=?, data=? WHERE id=?")?.execute((revision, next.zoom, next.data, old.id))?;
-                let [min_x, max_x, min_y, max_y] = next.frame.to_tree();
-                self.0.prepare_cached("UPDATE shape_box SET min_x=?, max_x=?, min_y=?, max_y=?, min_zoom=? WHERE id=?")?.execute((min_x, max_x, min_y, max_y, next.zoom, old.id))?;
-            } else {
-                self.0.prepare_cached("DELETE FROM shape WHERE id=?")?.execute([old.id])?;
-                self.0.prepare_cached("DELETE FROM shape_box WHERE id=?")?.execute([old.id])?;
+            redraw(self.archive_shape(revision, kind as i64, object, old.id, old.revision, old.zoom, &data)?, old.zoom);
+            match next {
+                Some(next) => {
+                    redraw(next.frame, next.zoom);
+                    self.put_shape(revision, old.id, &next)?;
+                }
+                None => self.remove_shape(old.id)?,
             }
         }
         for new in new {
             redraw(new.frame, new.zoom);
-            self.add_shape(revision, kind, object, &new)?;
+            self.add_shape(revision, kind as i64, object, &new)?;
         }
         Ok(())
     }
 
-    pub(super) fn add_shape(&self, revision: Revision, kind: Kind, object: i64, new: &Prepared) -> Result<()> {
-        let id = self.0.prepare_cached("INSERT INTO shape(kind, object, revision, zoom, data) VALUES(?, ?, ?, ?, ?)")?.insert((kind as i64, object, revision, new.zoom, &new.data))?;
+    /// Copies a present row to the past, with `data` as its blob. Returns its frame.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn archive_shape(&self, until: Revision, kind: i64, object: i64, id: i64, revision: Revision, zoom: u8, data: &[u8]) -> Result<Frame> {
+        let bounds = self.0.prepare_cached("SELECT min_x, max_x, min_y, max_y FROM shape_box WHERE id=?")?.query_row([id], |row| Ok([row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?]))?;
+        let old_id = self.0.prepare_cached("INSERT INTO old_shape(kind, object, revision, until, zoom, data) VALUES(?, ?, ?, ?, ?, ?)")?.insert((kind, object, revision, until, zoom, data))?;
+        let [min_x, max_x, min_y, max_y] = bounds;
+        self.0.prepare_cached("INSERT INTO old_shape_box VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)")?.execute((old_id, min_x, max_x, min_y, max_y, zoom, band(zoom).1, revision, until - 1))?;
+        Ok(Frame::from_tree(bounds))
+    }
+
+    /// Writes a shape over another one of the same band: it stays next to its neighbours in the file.
+    pub(super) fn put_shape(&self, revision: Revision, id: i64, next: &Prepared) -> Result<()> {
+        self.0.prepare_cached("UPDATE shape SET revision=?, zoom=?, data=? WHERE id=?")?.execute((revision, next.zoom, &next.data, id))?;
+        let [min_x, max_x, min_y, max_y] = next.frame.to_tree();
+        self.0.prepare_cached("UPDATE shape_box SET min_x=?, max_x=?, min_y=?, max_y=?, min_zoom=? WHERE id=?")?.execute((min_x, max_x, min_y, max_y, next.zoom, id))?;
+        Ok(())
+    }
+
+    pub(super) fn remove_shape(&self, id: i64) -> Result<()> {
+        self.0.prepare_cached("DELETE FROM shape WHERE id=?")?.execute([id])?;
+        self.0.prepare_cached("DELETE FROM shape_box WHERE id=?")?.execute([id])?;
+        Ok(())
+    }
+
+    /// `kind`: that of the object, or `COAST`.
+    pub(super) fn add_shape(&self, revision: Revision, kind: i64, object: i64, new: &Prepared) -> Result<()> {
+        let id = self.0.prepare_cached("INSERT INTO shape(kind, object, revision, zoom, data) VALUES(?, ?, ?, ?, ?)")?.insert((kind, object, revision, new.zoom, &new.data))?;
         let [min_x, max_x, min_y, max_y] = new.frame.to_tree();
         self.0.prepare_cached("INSERT INTO shape_box VALUES(?, ?, ?, ?, ?, ?, ?)")?.execute((id, min_x, max_x, min_y, max_y, new.zoom, band(new.zoom).1))?;
         Ok(())

@@ -27,7 +27,7 @@ pub use import::{ImportReport, Step};
 pub use people::{NewUser, Role, Token, User};
 pub use query::{counted_value, Changeset, ChangesetFilter, Counts, Db, MapData, RevisionInfo};
 pub use shape::rules::{first_zoom, is_area};
-pub use shape::{project, units_per_pixel, Frame, Geometry, OpenRing, Place, Redrawn, Shape, BANDS, LAST_ZOOM};
+pub use shape::{is_cut, project, units_per_pixel, Frame, Geometry, OpenCoast, OpenRing, Place, Redrawn, Shape, BANDS, LAST_ZOOM};
 pub use types::*;
 pub use upload::{Action, Change, Outcome, Refusal, MAX_MEMBERS, MAX_TEXT, MAX_WAY_NODES};
 pub use world::{Base, NewWorld, Settings, Snapshot, World};

@@ -35,6 +35,12 @@ fn a_world_from_its_making_to_its_server() {
     let (code, text, error) = run(&["import", &world, &file], "");
     assert!(code == 0 && text.contains("2 nodes, 1 ways and 0 relations imported\n1 references"), "{text} {error}");
     assert_eq!(run(&["import", &world, &file], "").0, 1, "it is not empty any more");
+    let base = |world: &str| store::World::open(world.as_ref()).unwrap().read().unwrap().settings().unwrap().base;
+    assert_eq!(base(&world), store::Base::Land, "no coast: the town is not in the sea");
+    let (island, file) = (path("island.landleft"), path("island.osm"));
+    let nodes: String = (1..=3).map(|id| format!("<node id='{id}' version='1' lat='{}' lon='{}'/>", id % 2, id)).collect();
+    std::fs::write(&file, format!("<osm version='0.6'>{nodes}<way id='1' version='1'><nd ref='1'/><nd ref='2'/><nd ref='3'/><nd ref='1'/><tag k='natural' v='coastline'/></way></osm>")).unwrap();
+    assert_eq!((run(&["import", &island, &file], "").0, base(&island)), (0, store::Base::Ocean));
 
     let other = path("other.landleft");
     assert_eq!(run(&["new", &other, "--name", "Bréval", "--land", "--owner", "mvan"], "").0, 0);

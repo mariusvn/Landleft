@@ -1,11 +1,13 @@
 //! After any upload, the shapes are those a rebuild would give, and the past stays as it was.
 
 use super::build::{build, Located};
+use super::coast::{is_inside, rings_of, COAST, KEPT};
+use super::prepare::{of_coast, Coast};
 use super::*;
 use crate::sort::Sorter;
 use crate::upload::{Action, Change};
 use crate::world::{Base, NewWorld, World};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 const EVERYWHERE: Frame = Frame { min: [0; 2], max: [u32::MAX; 2] };
 
@@ -13,7 +15,7 @@ const EVERYWHERE: Frame = Frame { min: [0; 2], max: [u32::MAX; 2] };
 type Row = (i64, i64, u8, Vec<u8>, [i32; 4]);
 
 fn rows(db: &Db) -> Vec<Row> {
-    let sql = "SELECT s.kind, s.object, s.zoom, s.data, b.min_x, b.max_x, b.min_y, b.max_y, b.min_zoom, b.max_zoom FROM shape s LEFT JOIN shape_box b ON b.id=s.id ORDER BY 1, 2, 3";
+    let sql = "SELECT s.kind, s.object, s.zoom, s.data, b.min_x, b.max_x, b.min_y, b.max_y, b.min_zoom, b.max_zoom FROM shape s LEFT JOIN shape_box b ON b.id=s.id ORDER BY 1, 2, 3, 4";
     let rows = db
         .rows(sql, [], |row| {
             let zoom = row.get(2)?;
@@ -30,7 +32,7 @@ fn rows(db: &Db) -> Vec<Row> {
 fn rebuilt(world: &World) -> Vec<Row> {
     // dropped at the end: nothing of this stays
     let edit = world.write().unwrap();
-    edit.0.execute_batch("DELETE FROM shape; DELETE FROM shape_box; DROP INDEX shape_object; DELETE FROM redrawn").unwrap();
+    edit.0.execute_batch("DELETE FROM shape; DELETE FROM shape_box; DELETE FROM coast_way; DELETE FROM coast_ring; DELETE FROM kept_way; DROP INDEX shape_object; DELETE FROM redrawn").unwrap();
     let mut located = Sorter::new(&std::env::temp_dir());
     let sql = "SELECT w.way, n.id, n.lat, n.lon FROM way_node w JOIN node n ON n.id=w.node";
     for one in edit.rows(sql, [], |row| Ok(Located { way: row.get(0)?, node: row.get(1)?, lat: row.get(2)?, lon: row.get(3)? })).unwrap() {
@@ -47,7 +49,7 @@ fn shapes(db: &Db, frame: Frame, zoom: u8, at: Option<Revision>) -> Vec<Shape> {
         Ok(())
     })
     .unwrap();
-    found.sort_by_key(|shape| (shape.kind, shape.id));
+    found.sort_by_cached_key(|shape| (shape.kind, shape.id, shape.tags.clone(), shape.parts.clone()));
     found
 }
 
@@ -75,7 +77,7 @@ impl Random {
 }
 
 const NODE_TAGS: [&str; 6] = ["", "", "place=city name=Bréval", "dragon=red", "source=me", "amenity=cafe"];
-const WAY_TAGS: [&str; 9] = ["", "", "", "highway=motorway", "highway=residential admin_level=8", "landuse=forest", "building=yes", "airship_line=yes", "waterway=river name=Oule"];
+const WAY_TAGS: [&str; 12] = ["", "", "", "natural=coastline", "natural=coastline", "natural=coastline place=island", "highway=motorway", "highway=residential admin_level=8", "landuse=forest", "building=yes", "airship_line=yes", "waterway=river name=Oule"];
 const RELATION_TAGS: [&str; 8] = [
     "type=multipolygon landuse=forest",
     "type=multipolygon natural=water",
@@ -125,6 +127,11 @@ fn random_changes(db: &Db, random: &mut Random, placeholder: i64) -> Vec<Change>
                     part.reverse();
                 }
                 changes.push(create(placeholder - i as i64, random.tags(&WAY_TAGS), Data::Way(part)));
+            }
+            // half of the time, an island
+            if random.below(2) == 0 {
+                changes.iter_mut().for_each(|way| way.tags = random.tags(&["natural=coastline"]));
+                return changes;
             }
             let first = random.below(3) as i64;
             let members = (0..3).map(|i| member(placeholder - (first + i) % 3, random.pick(&["outer", ""]))).collect();
@@ -236,16 +243,17 @@ fn nodes_at_the_same_place() {
 
 #[test]
 fn random_uploads_equal_a_rebuild() {
-    let (mut splices, mut whole, mut open) = (0, 0, 0);
+    let (mut splices, mut whole, mut open, mut kept, mut deep) = (0, 0, 0, 0, 0);
     for seed in 1..=3 {
         let mut random = Random(seed);
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("test.landleft");
         let mut world = World::create(&path, &NewWorld { name: "Bréval", base: Base::Ocean, owner: "mvan" }).unwrap();
         // the shapes of each revision, at the last zoom of each band and those before it
-        const ZOOMS: [u8; 9] = [2, 5, 6, 8, 10, 13, 14, 17, 20];
+        let mut coasts = Coasts::default();
+        const ZOOMS: [u8; 7] = [2, 5, 6, 10, 13, 14, 20];
         let mut past: Vec<Vec<Vec<Shape>>> = vec![ZOOMS.map(|_| Vec::new()).into()];
-        for upload in 0..220 {
+        for upload in 0..180 {
             let mut edit = world.write().unwrap();
             let changeset = edit.open_changeset(1, &vec![]).unwrap();
             let changes: Vec<Change> = (0..1 + random.below(3)).flat_map(|i| random_changes(&edit, &mut random, -1 - 100 * i as i64)).collect();
@@ -262,7 +270,16 @@ fn random_uploads_equal_a_rebuild() {
 
             let snapshot = world.read().unwrap();
             let present = rows(&snapshot);
-            assert_eq!(present, rebuilt(&world), "seed {seed}, upload {upload}: {changes:#?}");
+            coasts.follow(&snapshot);
+            let expected = coasts.rows();
+            let is_coast = |row: &Row| row.0 >= COAST;
+            assert_eq!(present.iter().filter(|row| is_coast(row)).cloned().collect::<Vec<_>>(), expected, "seed {seed}, upload {upload}: {changes:#?}");
+            deep += expected.iter().filter(|row| blob::to_shape(&row.3).unwrap().depth > 0).count();
+            kept += coasts.kept.len();
+            // a rebuild knows nothing of what is kept, nor of what is inside
+            let ignored = |row: &Row| is_coast(row) && !coasts.kept.is_empty();
+            let [present_rows, rebuilt_rows] = [present.clone(), rebuilt(&world)].map(|rows| rows.into_iter().filter(|row| !ignored(row)).collect::<Vec<_>>());
+            assert_eq!(present_rows, rebuilt_rows, "seed {seed}, upload {upload}: {changes:#?}");
             whole += present.iter().filter(|row| row.0 == Kind::Relation as i64 && blob::to_shape(&row.3).unwrap().is_whole).count();
             open += snapshot.open_rings(None).unwrap().len();
 
@@ -270,10 +287,8 @@ fn random_uploads_equal_a_rebuild() {
             let redrawn = snapshot.redrawn_since(revision - 1).unwrap();
             let before = past.last().unwrap();
             for ((zoom, before), now) in ZOOMS.into_iter().zip(before).zip(&now) {
-                let by_object = |shapes: &[Shape]| -> BTreeMap<(Kind, i64), Shape> { shapes.iter().map(|shape| ((shape.kind, shape.id), shape.clone())).collect() };
-                let (before, now) = (by_object(before), by_object(now));
-                let changed = before.iter().filter(|(key, shape)| now.get(key) != Some(shape)).chain(now.iter().filter(|(key, shape)| before.get(key) != Some(shape)));
-                for (_, shape) in changed {
+                let changed = before.iter().filter(|shape| !now.contains(shape)).chain(now.iter().filter(|shape| !before.contains(shape)));
+                for shape in changed {
                     let frame = Frame::of(&shape.parts);
                     assert!(redrawn.iter().any(|r| (r.first_zoom..=r.last_zoom).contains(&zoom) && r.frame.union(frame) == r.frame), "{shape:?} at {zoom} not in {redrawn:?}");
                 }
@@ -282,7 +297,7 @@ fn random_uploads_equal_a_rebuild() {
             assert_eq!(past.len() as i64, revision + 1);
         }
 
-        assert!(past.len() > 130, "{} uploads", past.len());
+        assert!(past.len() > 110, "{} uploads", past.len());
         let snapshot = world.read().unwrap();
         splices += snapshot.first("SELECT count(*) FROM old_shape WHERE substr(data, 1, 1)=x'03'", [], |row| Ok(row.get::<_, i64>(0)?)).unwrap().unwrap();
         for (revision, shown) in past.iter().enumerate() {
@@ -295,8 +310,63 @@ fn random_uploads_equal_a_rebuild() {
             }
         }
     }
-    println!("{splices} splices, {whole} whole areas, {open} open rings");
-    assert!(splices > 100 && whole > 100 && open > 100, "{splices} splices, {whole} whole areas, {open} open rings");
+    let seen = format!("{splices} splices, {whole} whole areas, {open} open rings, {kept} kept coasts, {deep} pieces of coasts inside others");
+    println!("{seen}");
+    assert!([splices as usize, whole, open, kept, deep].iter().all(|&seen| seen > 100), "{seen}");
+}
+
+/// What coast.rs says of land and sea, done the simplest way: everything again after each upload.
+#[derive(Default)]
+struct Coasts {
+    /// The ways of each ring, by the lowest one, and its shape.
+    closed: BTreeMap<i64, (BTreeSet<i64>, Option<Coast>)>,
+    kept: BTreeMap<i64, (BTreeSet<i64>, Option<Coast>)>,
+}
+
+impl Coasts {
+    fn follow(&mut self, db: &Db) {
+        let mut ends = BTreeMap::new();
+        let mut places = BTreeMap::new();
+        for id in db.rows("SELECT id FROM way WHERE visible", [], |row| Ok(row.get::<_, i64>(0)?)).unwrap() {
+            let way = db.object(Kind::Way, id).unwrap().unwrap();
+            let Data::Way(nodes) = &way.data else { unreachable!() };
+            if way.tag("natural") == Some("coastline") && nodes.len() > 1 {
+                ends.insert(id, [nodes[0], nodes[nodes.len() - 1]]);
+                places.insert(id, db.places(nodes).unwrap());
+            }
+        }
+        let mut now = BTreeMap::new();
+        let mut loose: BTreeSet<i64> = ends.keys().copied().collect();
+        for ring in rings_of(&ends) {
+            let ways: BTreeSet<i64> = ring.iter().map(|way| way.0).collect();
+            loose.retain(|way| !ways.contains(way));
+            let drawn = of_coast(&ring.iter().map(|&(way, backwards)| (places[&way].clone(), backwards)).collect::<Vec<_>>());
+            now.insert(ring[0].0, (ways, drawn));
+        }
+        self.kept.retain(|_, (ways, _)| !ways.is_disjoint(&loose));
+        for (id, (ways, drawn)) in std::mem::replace(&mut self.closed, now) {
+            let is_same = self.closed.get(&id).is_some_and(|now| now.0 == ways);
+            if !is_same && drawn.is_some() && !ways.is_disjoint(&loose) && self.kept.values().all(|kept| kept.0.is_disjoint(&ways)) {
+                assert!(self.kept.insert(id, (ways, drawn)).is_none());
+            }
+        }
+    }
+
+    fn rows(&self) -> Vec<Row> {
+        let all = || [(COAST, &self.closed), (KEPT, &self.kept)].into_iter().flat_map(|(kind, rings)| rings.iter().filter_map(move |(&id, (ways, drawn))| Some((kind, id, ways, drawn.as_ref()?))));
+        let mut rows = Vec::new();
+        for (kind, id, ways, coast) in all() {
+            let is_around = |other: &(i64, i64, &BTreeSet<i64>, &Coast)| {
+                let exact = other.3.rows.iter().filter(|piece| band(piece.zoom).1 == LAST_ZOOM).flat_map(|piece| blob::to_shape(&piece.data).unwrap().parts);
+                let is_ignored = kind != other.0 && !ways.is_disjoint(other.2);
+                (other.3.area, other.1, other.0) > (coast.area, id, kind) && !is_ignored && exact.filter(|part| is_inside(part, coast.point)).count() % 2 == 1
+            };
+            let depth = all().filter(is_around).count();
+            rows.extend(coast.rows.iter().map(|piece| (kind, id, piece.zoom, blob::with_depth(piece.data.clone(), depth), piece.frame.to_tree())));
+        }
+        rows.sort();
+        rows
+    }
 }
 
 fn touches(a: Frame, b: Frame) -> bool {

@@ -12,7 +12,7 @@ mod read;
 use crate::edit::Edit;
 use crate::query::{counted_value, Counts};
 use crate::types::*;
-use crate::world::{Journal, World};
+use crate::world::{Base, Journal, World};
 use crate::shape::build::{build, Located};
 use crate::sort::{Pair, Sorter};
 use crate::{blob, schema, square, Error, Result};
@@ -25,7 +25,9 @@ use std::path::{Path, PathBuf};
 pub enum Step {
     Reading,
     Writing,
-    /// Preparing what is drawn and building the indexes.
+    /// What is drawn.
+    Preparing,
+    /// Building the indexes.
     Finishing,
 }
 
@@ -36,6 +38,9 @@ pub struct ImportReport {
     /// Nodes and members the file refers to without holding them: an extract cuts through ways and relations. Each
     /// reference counts, and was removed.
     pub missing: u64,
+    /// What suits the file: ocean if it has coastlines and all of them close, land otherwise. A town without a coast, or an
+    /// extract that cuts one, would be in the sea. For `Edit::set_base`: the import does not touch the settings.
+    pub base: Base,
 }
 
 /// References written between two calls of `progress`.
@@ -134,10 +139,10 @@ impl<'w> Import<'w> {
         for (kind, members) in Kind::ALL.into_iter().zip([nodes, ways, relations]) {
             import.write_references(Kind::Relation, kind, members, &mut one_more)?;
         }
-        progress(Step::Finishing, 0.0)?;
+        progress(Step::Preparing, 0.0)?;
         let located = std::mem::take(&mut import.located);
-        build(&import.edit, revision, located, &import.directory, &mut |done| progress(Step::Finishing, 0.9 * done))?;
-        progress(Step::Finishing, 0.9)?;
+        build(&import.edit, revision, located, &import.directory, &mut |done| progress(Step::Preparing, done))?;
+        progress(Step::Finishing, 0.0)?;
         import.edit.0.execute_batch(schema::NODE_SQUARE_INDEX)?;
         import.finish(changeset)
     }
@@ -279,9 +284,11 @@ impl<'w> Import<'w> {
         if let Some((min_lat, min_lon, max_lat, max_lon)) = area {
             self.edit.0.execute("UPDATE changeset SET min_lat=?, min_lon=?, max_lat=?, max_lon=? WHERE id=?", (min_lat, min_lon, max_lat, max_lon, changeset))?;
         }
+        let has_only_closed_coasts = self.edit.first("SELECT EXISTS(SELECT 1 FROM coast_way) AND NOT EXISTS(SELECT 1 FROM coast_way WHERE ring IS NULL)", [], |row| Ok(row.get(0)?))? == Some(true);
+        let base = if has_only_closed_coasts { Base::Ocean } else { Base::Land };
         self.edit.close_changeset(changeset, now())?;
         self.edit.commit()?;
-        Ok(ImportReport { imported: Counts { nodes: nodes as u64, ways: ways as u64, relations: relations as u64 }, changeset, missing: self.missing })
+        Ok(ImportReport { imported: Counts { nodes: nodes as u64, ways: ways as u64, relations: relations as u64 }, changeset, missing: self.missing, base })
     }
 }
 

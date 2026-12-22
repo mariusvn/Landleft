@@ -125,11 +125,15 @@ pub struct Drawn {
     pub geometry: Geometry,
     /// Every node of an area's border is there, in order: moving one of them moves one place (see shape/follow.rs).
     pub is_whole: bool,
+    pub depth: u8,
     pub tags: Tags,
     pub parts: Vec<Vec<Place>>,
 }
 
 const WHOLE: u8 = 4;
+/// Above the bits of the geometry and of `WHOLE`: how many rings are around, for land and sea (see shape/coast.rs).
+const DEPTH_SHIFT: u32 = 3;
+const DEEPEST: usize = 31;
 /// Instead of a geometry: the blob only says how it differs from another one.
 const SPLICE: u8 = 3;
 
@@ -160,7 +164,7 @@ pub fn to_shape(blob: &[u8]) -> Result<Drawn> {
     let mut reader = Reader(blob);
     let (&first, rest) = blob.split_first().ok_or_else(Reader::damaged)?;
     reader.0 = rest;
-    let geometry = *[Geometry::Point, Geometry::Line, Geometry::Area].get((first & !WHOLE) as usize).ok_or_else(Reader::damaged)?;
+    let geometry = *[Geometry::Point, Geometry::Line, Geometry::Area].get((first & 3) as usize).ok_or_else(Reader::damaged)?;
     let mut tags = Vec::new();
     for _ in 0..reader.unsigned()? {
         tags.push((reader.text()?, reader.text()?));
@@ -176,7 +180,16 @@ pub fn to_shape(blob: &[u8]) -> Result<Drawn> {
             parts.push(std::mem::take(&mut part));
         }
     }
-    if part.is_empty() { Ok(Drawn { geometry, is_whole: first & WHOLE != 0, tags, parts }) } else { Err(Reader::damaged()) }
+    if part.is_empty() { Ok(Drawn { geometry, is_whole: first & WHOLE != 0, depth: first >> DEPTH_SHIFT, tags, parts }) } else { Err(Reader::damaged()) }
+}
+
+/// The blob of a shape at another depth. Deeper than 31, only odd and even are told apart.
+pub fn with_depth(mut blob: Vec<u8>, depth: usize) -> Vec<u8> {
+    let depth = if depth > DEEPEST { DEEPEST - 1 + depth % 2 } else { depth };
+    if let Some(first) = blob.first_mut() {
+        *first = *first & (WHOLE | 3) | (depth as u8) << DEPTH_SHIFT;
+    }
+    blob
 }
 
 /// Bytes a splice must save: finding `new` again takes a search.
@@ -219,13 +232,16 @@ mod tests {
         let parts = vec![vec![[0, u32::MAX], [u32::MAX, 0], [5, 5]], vec![[5, 5]]];
         for (geometry, is_whole) in [(Geometry::Point, false), (Geometry::Line, false), (Geometry::Area, true)] {
             let blob = from_shape(geometry, is_whole, &tags, &parts);
-            assert_eq!(to_shape(&blob).unwrap(), Drawn { geometry, is_whole, tags: tags.clone(), parts: parts.clone() });
+            assert_eq!(to_shape(&blob).unwrap(), Drawn { geometry, is_whole, depth: 0, tags: tags.clone(), parts: parts.clone() });
+            for (depth, found) in [(1, 1), (31, 31), (32, 30), (33, 31)] {
+                assert_eq!(to_shape(&with_depth(blob.clone(), depth)).unwrap(), Drawn { geometry, is_whole, depth: found, tags: tags.clone(), parts: parts.clone() });
+            }
             for length in 0..blob.len() {
                 // a cut blob may end on a part, but never makes one up
                 assert!(to_shape(&blob[..length]).is_ok_and(|drawn| parts.starts_with(&drawn.parts)) || to_shape(&blob[..length]).is_err());
             }
         }
-        assert!(to_shape(&[3, 0]).is_err() && to_shape(&[9, 0]).is_err() && to_shape(&[0, 0, 3, 0]).is_err());
+        assert!(to_shape(&[3, 0]).is_err() && to_shape(&[11, 0]).is_err() && to_shape(&[0, 0, 3, 0]).is_err());
     }
 
     #[test]
