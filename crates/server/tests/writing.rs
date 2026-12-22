@@ -293,3 +293,22 @@ fn rights_are_those_of_the_moment() {
     change(&|edit| edit.set_disabled(alice, true).unwrap());
     assert_eq!(create(), 401);
 }
+
+/// Run by hand: `cargo test --release -p server --test writing -- --ignored --nocapture`.
+#[test]
+#[ignore = "a measurement"]
+fn a_large_upload() {
+    let test = start();
+    let send = |name: &str, changes: String| {
+        let id = open(&test);
+        let start = std::time::Instant::now();
+        let reply = upload(&test, id, &changes);
+        println!("{name}: {} kB sent, {} kB back, in {:?}", changes.len() / 1000, reply.body.len() / 1000, start.elapsed());
+        assert_eq!(reply.status, 200, "{}", reply.text());
+    };
+    let node = |id: i64, version: u32, i: i64| format!("<node id='{id}' version='{version}' changeset='CS' lat='43.{:07}' lon='3.8{:06}'/>", 5_000_000 + i / 100 * 100, i % 100 * 1000);
+    send("10,000 new nodes", format!("<create>{}</create>", (1..=10_000).map(|i| node(-i, 0, i)).collect::<String>()));
+    send("10,000 moved nodes", format!("<modify>{}</modify>", (5..=10_004).map(|i| node(i, 1, i + 7)).collect::<String>()));
+    let ways: String = (1..=2_000).map(|i| format!("<way id='-{i}' changeset='CS'>{}<tag k='highway' v='residential'/><tag k='name' v='Rue des Lices'/></way>", (0..9).map(|k| format!("<nd ref='-{}'/>", (i * 4 - 4 + k % 8) % 8_000 + 1)).collect::<String>())).collect();
+    send("8,000 new nodes and 2,000 ways", format!("<create>{}{ways}</create>", (1..=8_000).map(|i| node(-i, 0, i)).collect::<String>()));
+}

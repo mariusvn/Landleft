@@ -197,6 +197,8 @@ fn to_json(changeset: &Changeset, with_discussion: bool) -> Value {
         "id": id, "created_at": time::format(changeset.opened), "open": changeset.closed.is_none(),
         "comments_count": 0, "changes_count": created + modified + deleted, "created_count": created, "modified_count": modified, "deleted_count": deleted,
         "uid": user, "user": user_name,
+        // even without any, unlike the website: iD reads the comment of each without looking first
+        "tags": changeset.tags.iter().map(|(key, value)| (key.clone(), Value::from(value.as_str()))).collect::<serde_json::Map<_, _>>(),
     });
     if let Some(closed) = changeset.closed {
         json["closed_at"] = time::format(closed).into();
@@ -205,9 +207,6 @@ fn to_json(changeset: &Changeset, with_discussion: bool) -> Value {
         for (name, value) in [("min_lat", area.min_lat), ("min_lon", area.min_lon), ("max_lat", area.max_lat), ("max_lon", area.max_lon)] {
             json[name] = (value as f64 / DEGREE).into();
         }
-    }
-    if !changeset.tags.is_empty() {
-        json["tags"] = changeset.tags.iter().map(|(key, value)| (key.clone(), Value::from(value.as_str()))).collect();
     }
     if with_discussion {
         json["comments"] = json!([]);

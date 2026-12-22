@@ -137,6 +137,11 @@ impl Test {
         user
     }
 
+    pub fn post(&self, path: &str, headers: &[(&str, &str)], fields: &[(&str, &str)]) -> Reply {
+        let body = form_urlencoded::Serializer::new(String::new()).extend_pairs(fields).finish();
+        self.send("POST", path, &[headers, &[("Content-Type", "application/x-www-form-urlencoded")]].concat(), &body)
+    }
+
     /// Lets time pass for a changeset: everything about it happened that much earlier.
     pub fn age(&self, changeset: i64, minutes: i64) {
         let file = rusqlite::Connection::open(self.world.path()).unwrap();
@@ -160,4 +165,27 @@ pub fn read_reply(mut stream: TcpStream) -> Reply {
     let status = lines.next().unwrap().split(' ').nth(1).unwrap().parse().unwrap();
     let headers = lines.map(|line| line.split_once(": ").unwrap()).map(|(name, value)| (name.to_string(), value.to_string())).collect();
     Reply { status, headers, body: bytes[end + 4..].to_vec() }
+}
+
+/// The number of a login page, which its form sends back.
+pub fn page_of(reply: &Reply) -> String {
+    assert_eq!(reply.status, 200, "{}", reply.text());
+    reply.text().split("name=\"page\" value=\"").nth(1).unwrap().split('"').next().unwrap().into()
+}
+
+/// rosm's own login, with a browser made of a few requests: the owner's button is pressed. Its port is always the same: one
+/// test of a program at most.
+pub fn log_in_with_rosm(test: &Test) -> String {
+    let click = |address: &str| {
+        let path = address.strip_prefix(&test.server.address()).unwrap();
+        let page = page_of(&test.send("GET", path, &[], ""));
+        let reply = test.post("/oauth2/authorize", &[("Origin", &test.server.address())], &[("page", &page), ("owner", "1")]);
+        let back = reply.header("location").unwrap().strip_prefix("http://127.0.0.1:8113").unwrap().to_string();
+        // rosm listens already: the connection waits for it
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", api::REDIRECT_PORT)).unwrap();
+        std::io::Write::write_all(&mut stream, format!("GET {back} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").as_bytes()).unwrap();
+        std::mem::forget(stream);
+    };
+    let rosm = api::Server::local(&test.server.address());
+    api::login(&rosm, click, &std::sync::atomic::AtomicBool::new(false)).unwrap()
 }

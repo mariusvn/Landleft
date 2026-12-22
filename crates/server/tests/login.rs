@@ -4,7 +4,6 @@ mod common;
 
 use common::*;
 use server::{Options, Reach, MIN_PASSWORD};
-use std::sync::atomic::AtomicBool;
 use store::Role;
 
 const OWNER: i64 = 1;
@@ -20,11 +19,6 @@ impl Test {
     fn whoami(&self, path: &str, headers: &[(&str, &str)]) -> Result<String, u16> {
         let reply = self.send("GET", &format!("{path}/user/details.json"), headers, "");
         if reply.status == 200 { Ok(reply.json()["user"]["display_name"].as_str().unwrap().into()) } else { Err(reply.status) }
-    }
-
-    fn post(&self, path: &str, headers: &[(&str, &str)], fields: &[(&str, &str)]) -> Reply {
-        let body = form_urlencoded::Serializer::new(String::new()).extend_pairs(fields).finish();
-        self.send("POST", path, &[headers, &[("Content-Type", "application/x-www-form-urlencoded")]].concat(), &body)
     }
 }
 
@@ -47,12 +41,6 @@ fn josm_address(changes: &[(&str, &str)]) -> String {
         fields.iter_mut().find(|field| field.0 == change.0).unwrap().1 = change.1;
     }
     format!("/oauth2/authorize?{}", form_urlencoded::Serializer::new(String::new()).extend_pairs(fields).finish())
-}
-
-/// The number of a login page, which its form sends back.
-fn page_of(reply: &Reply) -> String {
-    assert_eq!(reply.status, 200, "{}", reply.text());
-    reply.text().split("name=\"page\" value=\"").nth(1).unwrap().split('"').next().unwrap().into()
 }
 
 /// A parameter of the address the browser is sent to.
@@ -165,22 +153,11 @@ fn other_sites_get_nothing_by_themselves() {
     assert_eq!(test.send("GET", &josm_address(&[]), &[site], "").header("access-control-allow-origin"), None);
 }
 
-/// rosm's own code, and a browser made of a few requests.
 #[test]
 fn rosm_logs_in() {
     let test = start();
     let rosm = api::Server::local(&test.server.address());
-    let click = |address: &str| {
-        let path = address.strip_prefix(&test.server.address()).unwrap();
-        let page = page_of(&test.send("GET", path, &[], ""));
-        let reply = test.post("/oauth2/authorize", &[("Origin", &test.server.address())], &[("page", &page), ("owner", "1")]);
-        let back = reply.header("location").unwrap().strip_prefix("http://127.0.0.1:8113").unwrap().to_string();
-        // rosm listens already: the connection waits for it
-        let mut stream = std::net::TcpStream::connect(("127.0.0.1", api::REDIRECT_PORT)).unwrap();
-        std::io::Write::write_all(&mut stream, format!("GET {back} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").as_bytes()).unwrap();
-        std::mem::forget(stream);
-    };
-    let token = api::login(&rosm, click, &AtomicBool::new(false)).unwrap();
+    let token = log_in_with_rosm(&test);
     assert_eq!(api::user_name(&rosm, &token).unwrap(), "Zoé <z>");
     assert_eq!(api::download(&rosm, Some(&token), [3.86, 43.59, 3.88, 43.61]).unwrap().ways.len(), 1);
     // also from elsewhere, where reading needs it
