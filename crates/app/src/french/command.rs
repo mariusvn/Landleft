@@ -18,6 +18,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
         "{name} has no password and can only log in from this computer. To set one: landleft password",
         "{name} n'a pas de mot de passe et ne peut se connecter que depuis cet ordinateur. Pour en choisir un : landleft password",
     ),
+    ("{path} is not a map style", "{path} n'est pas un style de carte"),
     ("Press Ctrl+C to stop", "Ctrl+C pour arrêter"),
     ("there is no user named {name}", "il n'y a pas d'utilisateur nommé {name}"),
     ("New password for {name}: ", "Nouveau mot de passe pour {name} : "),

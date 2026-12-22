@@ -15,6 +15,7 @@ const REMEMBERED: usize = 100;
 pub enum Deed {
     /// Asked for something of no interest: limits, its user's name.
     Connected,
+    LookedAtMap,
     DownloadedArea,
     ReadObjects,
     ReadHistory,
@@ -25,6 +26,7 @@ impl std::fmt::Display for Deed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Deed::Connected => f.write_str(tr!("connected")),
+            Deed::LookedAtMap => f.write_str(tr!("looked at the map")),
             Deed::DownloadedArea => f.write_str(tr!("downloaded an area")),
             Deed::ReadObjects => f.write_str(tr!("downloaded objects")),
             Deed::ReadHistory => f.write_str(tr!("looked at the history")),
@@ -68,7 +70,8 @@ impl Activity {
         let mut visitors = self.visitors.lock().unwrap_or_else(PoisonError::into_inner);
         let known = visitors.iter().position(|known| (&known.user, &known.program, known.address) == (&visitor.user, &visitor.program, visitor.address));
         if let Some(known) = known.map(|index| visitors.remove(index))
-            && deed == Deed::Connected
+            // an editor also shows the map under what it edits
+            && (deed == Deed::Connected || deed == Deed::LookedAtMap && known.last_deed != Deed::Connected)
         {
             visitor.last_deed = known.last_deed;
         }

@@ -92,6 +92,10 @@ rule sea Sea
 
 group Land
 
+rule left-out-areas Details left out, areas
+  for area power=generator,transformer | seamark:type=* | cemetery=sector | leisure=bleachers | amenity=shelter,recycling,bench,toilets | indoor=room,corridor,area,wall,door,level
+  hidden
+
 rule residential Houses
   for area landuse=residential
   zooms 8-20
@@ -124,7 +128,7 @@ rule vineyard Vineyards and orchards
   pattern shape/vine, colour $forest-ink 80%, size 14:0 15:7 18:12, spacing 15:22 18:40
 
 rule grass Grass
-  for area landuse=grass,meadow,recreation_ground,village_green,flowerbed,allotments | natural=grassland
+  for area golf=green,fairway,tee,rough,driving_range | landuse=shrubs,greenfield,grass,meadow,recreation_ground,village_green,flowerbed,allotments | natural=grassland
   zooms 9-20
   fill $grass
 
@@ -142,7 +146,7 @@ rule forest Forests
   label name, size 12:10.5 16:12, colour $green-ink, halo $paper 70%, italic, zooms 12-20
 
 rule sand Beaches and dunes
-  for area natural=sand,beach,shoal,dune
+  for area natural=sand,beach,shoal,dune | golf=bunker
   zooms 10-20
   fill $sand
   label name, size 11, colour $track, halo $paper 80%, italic, zooms 14-20
@@ -319,13 +323,27 @@ rule cliff Cliffs and banks
   ticks $soft 60%, length 14:3 18:6, width 0.8, spacing 14:4 18:8
 
 rule left-out-lines Details left out, lines
-  for line barrier=gate,kerb,bollard,block,ditch,chain,jersey_barrier,handrail,rope,cable_barrier,log,swing_gate,sliding_gate,lift_gate,debris,planter,turnstile,cattle_grid,cycle_barrier,height_restrictor,entrance,bump_gate,tank_trap,yes | railway=razed,proposed | highway=proposed | bench=* | natural=valley | playground=* | boundary=* & admin_level=*
+  for line barrier=gate,kerb,bollard,block,ditch,chain,jersey_barrier,handrail,rope,cable_barrier,log,swing_gate,sliding_gate,lift_gate,debris,planter,turnstile,cattle_grid,cycle_barrier,height_restrictor,entrance,bump_gate,tank_trap,yes | railway=razed,proposed | highway=proposed | bench=* | natural=valley | playground=* | boundary=* & admin_level=* | golf=fairway,rough,hole,cartpath,path,green,tee,bunker,lateral_water_hazard,water_hazard | addr:interpolation=* | CLC:code=* | bridge:support=* | cemetery=sector | seamark:type=* | area:highway=* | indoor=room,corridor,area,wall,door,level
   hidden
 
 rule tree-row Rows of trees
   for line natural=tree_row
   zooms 16-20
   symbols shape/dot, colour $forest-ink 70%, size 16:5 18:11, spacing 16:7 18:17
+
+rule pipeline Pipelines
+  for line man_made=pipeline
+  zooms 14-20
+  line $soft 45%, width 14:0.8 18:2, dash 10 3
+
+rule pipeline-buried Buried pipes and cables
+  for line man_made=pipeline & location=underground,underwater | power=cable
+  hidden
+
+rule piste Ski runs
+  for line piste:type=*
+  zooms 13-20
+  line $ferry 60%, width 13:1 18:4
 
 rule power-line Power lines
   for line power=line,minor_line
@@ -359,18 +377,38 @@ rule dam Dams and weirs
 
 group Boundaries
 
+// known by name below, or not drawn
+rule left-out-relations Limits without a name for what they are
+  for area type=boundary
+  hidden
+
+rule other-division Other divisions
+  for area boundary=*
+  zooms 5-20
+  outline $border-soft 60%, width 0.9, dash 2 3
+  label name, size 11, colour $border, halo $paper 75%, italic, zooms 6-16
+
+rule other-border Other limits
+  for line boundary=*
+  zooms 13-20
+  line $border-soft 60%, width 0.8, dash 2 3
+
+rule left-out-borders Limits left out
+  for line boundary=political,postal_code,census,statistical,local_authority,religious_administration,historic,forest,forest_compartment,hazard,maritime,timezone,urban,limited_traffic_zone,low_emission_zone,place,civil,vice_county,water_protection_area,public_transport,police,judicial,disused,educational,political_fraction,disputed,local_government,electoral,natural,cadastral,civil_defense,protected_area,national_park,aboriginal_lands,lot | political_division=*
+  hidden
+
 rule boundary-area Limits known by their edges
-  for area boundary=administrative,political,postal_code,census,statistical,local_authority,religious_administration,historic,forest,forest_compartment,hazard,maritime,timezone,urban,limited_traffic_zone,low_emission_zone,place,civil,vice_county,water_protection_area,public_transport,police,judicial,disused | admin_level=* | place=country,state,region,province,county,district,municipality,city,town,village,hamlet,suburb,quarter,neighbourhood,borough,locality,isolated_dwelling,farm,city_block,block,plot,square,continent
+  for area boundary=administrative,political,postal_code,census,statistical,local_authority,religious_administration,historic,forest,forest_compartment,hazard,maritime,timezone,urban,limited_traffic_zone,low_emission_zone,place,civil,vice_county,water_protection_area,public_transport,police,judicial,disused,educational,political_fraction,disputed,local_government,electoral,natural,cadastral,civil_defense | admin_level=* | place=country,state,region,province,county,district,municipality,city,town,village,hamlet,suburb,quarter,neighbourhood,borough,locality,isolated_dwelling,farm,city_block,block,plot,square,continent
   hidden
 
 rule reserve Nature reserves
   for area boundary=national_park,protected_area | landuse=winter_sports
-  zooms 8-15
+  zooms 8-20
   outline $reserve 70%, width 8:1 14:2.5
   label name, size 11, colour $green-ink, halo $paper 80%, italic, zooms 9-14
 
 rule town-border Towns
-  for line admin_level=7,8,9,10
+  for line admin_level=7,8,9,10,11,12
   zooms 12-20
   line $border-soft 80%, width 0.8, dash 3 3
 
@@ -385,14 +423,14 @@ rule region-border Regions
   line $border, width 5:0.8 10:1.5 14:2, dash 8 3 2 3
 
 rule country-border Countries
-  for line admin_level=1,2 | boundary=administrative
+  for line admin_level=1,2
   line $border, width 2:0.8 6:1.4 10:2.4 14:3, dash 10 3 2 3
 
 group Points of interest
 
 // Named one by one: a value invented for a world is never left out.
 rule left-out Details left out
-  for point highway=crossing,traffic_signals,stop,give_way,turning_circle,turning_loop,mini_roundabout,motorway_junction,street_lamp,speed_camera,speed_display,passing_place,milestone,elevator,toll_gantry,traffic_mirror,emergency_bay,steps,ladder,trailhead,cyclist_waiting_aid,platform,stop_line | barrier=gate,bollard,lift_gate,swing_gate,sliding_gate,wicket_gate,hampshire_gate,kissing_gate,cycle_barrier,motorcycle_barrier,block,kerb,stile,entrance,toll_booth,cattle_grid,chain,jersey_barrier,turnstile,full-height_turnstile,sally_port,height_restrictor,log,debris,rope,border_control,bus_trap,spikes,planter,wall,fence,yes | power=pole,tower,transformer,substation,generator,switch,portal,terminal,connection,catenary_mast,insulator | railway=level_crossing,crossing,tram_level_crossing,tram_crossing,railway_crossing,switch,signal,buffer_stop,stop,milestone,subway_entrance,train_station_entrance,derail,owner_change,radio,junction,site,yard,service_station,vacancy_detection,facility,platform,defect_detector,isolated_track_section | emergency=fire_hydrant,defibrillator,phone,assembly_point,siren,fire_alarm_box,fire_extinguisher,fire_hose,life_ring,access_point,water_tank,suction_point,first_aid_kit,yes | man_made=surveillance,street_cabinet,manhole,utility_pole,survey_point,monitoring_station,storage_tank,silo,water_well,water_tap,flagpole,antenna,cross,beacon,planter,reservoir_covered,pump,pumping_station,marker,maypole,advertising,insect_hotel,beehive,snow_cannon,gasometer,pipeline | public_transport=stop_position,platform,station,stop_area,entrance | crossing=* | traffic_calming=* | noexit=* | entrance=* | addr:housenumber=* | playground=* | cycleway=* | traffic_sign=* | street_cabinet=*
+  for point light_source=* | advertising=* | ford=* | golf=* | information=* | priority=* | bridge:support=* | seamark:type=* | piste:type=* | natural=shrub,tree_stump,plant | aerialway=pylon,station | aeroway=navigationaid,holding_position,windsock,gate,parking_position | highway=crossing,traffic_signals,stop,give_way,turning_circle,turning_loop,mini_roundabout,motorway_junction,street_lamp,speed_camera,speed_display,passing_place,milestone,elevator,toll_gantry,traffic_mirror,emergency_bay,steps,ladder,trailhead,cyclist_waiting_aid,platform,stop_line | barrier=gate,bollard,lift_gate,swing_gate,sliding_gate,wicket_gate,hampshire_gate,kissing_gate,cycle_barrier,motorcycle_barrier,block,kerb,stile,entrance,toll_booth,cattle_grid,chain,jersey_barrier,turnstile,full-height_turnstile,sally_port,height_restrictor,log,debris,rope,border_control,bus_trap,spikes,planter,wall,fence,yes | power=pole,tower,heliostat,cable_distribution_cabinet,marker,transformer,substation,generator,switch,portal,terminal,connection,catenary_mast,insulator | railway=level_crossing,crossing,tram_level_crossing,tram_crossing,railway_crossing,switch,signal,buffer_stop,stop,milestone,subway_entrance,train_station_entrance,derail,owner_change,radio,junction,site,yard,service_station,vacancy_detection,facility,platform,defect_detector,isolated_track_section | emergency=fire_hydrant,defibrillator,phone,assembly_point,siren,fire_alarm_box,fire_extinguisher,fire_hose,life_ring,access_point,water_tank,suction_point,first_aid_kit,yes | man_made=surveillance,street_cabinet,manhole,utility_pole,survey_point,monitoring_station,storage_tank,silo,water_well,water_tap,flagpole,antenna,cross,beacon,planter,reservoir_covered,pump,pumping_station,marker,maypole,advertising,insect_hotel,beehive,snow_cannon,gasometer,pipeline | public_transport=stop_position,platform,station,stop_area,entrance | crossing=* | traffic_calming=* | noexit=* | entrance=* | addr:housenumber=* | playground=* | cycleway=* | traffic_sign=* | street_cabinet=*
   hidden
 
 rule tree Trees
@@ -629,9 +667,24 @@ rule station Stations
 group Places
 
 rule landform Mountains, valleys and plains
-  for area natural=mountain_range,massif,hill,valley,plateau,plain,peninsula,isthmus,desert,gorge
+  for area natural=mountain_range,massif,hill,valley,plateau,plain,peninsula,isthmus,desert,gorge | boundary=natural
   zooms 7-15
   label name, size 7:10 12:14, colour $peak, halo $paper 70%, italic, spacing 7:1 12:3
+
+rule landform-line Ranges and valleys
+  for line natural=mountain_range,massif,valley,gorge,ridge_line
+  zooms 9-15
+  label name, size 9:10.5 14:13, colour $peak, halo $paper 70%, italic, spacing 2, every 700
+
+rule square-name Squares by their name
+  for area place=square
+  zooms 15-20
+  label name, size 10.5, colour $ink, halo $paper 85%, italic
+
+rule square-point Squares
+  for point place=square
+  zooms 16-20
+  label name, size 10.5, colour $ink, halo $paper 85%, italic
 
 rule hamlet Hamlets
   for point place=hamlet,locality,isolated_dwelling,farm,islet,plot

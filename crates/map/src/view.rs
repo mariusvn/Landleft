@@ -58,6 +58,25 @@ pub(crate) fn pixels_per_metre(zoom: u8, row: u32) -> f64 {
     1.0 / (units_per_pixel(zoom) * METRES_PER_UNIT * latitude.cos())
 }
 
+/// The blocks of a zoom, from the first to the last included, that a change in this frame may touch: at least those whose
+/// `View::frame` meets it.
+pub(crate) fn blocks_touched(frame: Frame, zoom: u8, style: &Style) -> (Block, Block) {
+    let units = units_per_pixel(zoom);
+    let side = Block { zoom, x: 0, y: 0 }.view(1).width;
+    let pixels = |place: Place| place.map(|axis| (axis as f64 / units) as u32);
+    let (min, max) = (pixels(frame.min), pixels(frame.max));
+    // widths in metres grow towards the poles: the margin is that of the furthest block that can be touched, not of the frame
+    let reach = side + MAX_MARGIN as u32 + 1;
+    let top = min[1].saturating_sub(reach);
+    let margin = View { zoom, left: 0, top, width: side, height: max[1] + reach - top, scale: 1 }.margin(style).ceil() as u32 + 1;
+    let last = (1u32 << zoom).div_ceil(BLOCK_TILES) - 1;
+    let block = |place: [u32; 2]| Block { zoom, x: (place[0] / side).min(last), y: (place[1] / side).min(last) };
+    (block(min.map(|axis| axis.saturating_sub(margin))), block(max.map(|axis| axis + margin)))
+}
+
+/// A style that wants more is cut at the edges of blocks.
+pub(crate) const MAX_MARGIN: f64 = 1024.0 + 6.0;
+
 impl View {
     /// What to read from the world to draw this: the view, and around it what can show inside, such as half the width of a road.
     pub fn frame(&self, style: &Style) -> Frame {
@@ -84,7 +103,7 @@ impl View {
         // the edges added where an area is cut must stay out of sight, with what is drawn along them
         let shore = |rule: &crate::style::Rule| rule.shore.as_ref().map_or(0.0, |shore| shore.reach(self.zoom, metre));
         let rules = || style.rules().iter().filter(|rule| rule.zooms.contains(self.zoom) && !rule.hidden);
-        rules().map(|rule| reach(rule).max(shore(rule))).fold(6.0, f64::max).min(1024.0) + 6.0
+        rules().map(|rule| reach(rule).max(shore(rule))).fold(6.0, f64::max).min(MAX_MARGIN - 6.0) + 6.0
     }
 
     /// Where a place is in the picture. Exact, so that two views of the same place only differ by whole pixels.
@@ -104,6 +123,35 @@ mod tests {
         assert_eq!(Block::of_tile(2, 3, 1), (Block { zoom: 2, x: 0, y: 0 }, 7));
         assert_eq!(Block::of_tile(16, 33473, 23928), (Block { zoom: 16, x: 4184, y: 2991 }, 1));
         assert_eq!(Block { zoom: 1, x: 0, y: 0 }.view(2), View { zoom: 1, left: 0, top: 0, width: 512, height: 512, scale: 2 });
+    }
+
+    #[test]
+    fn what_a_change_touches_is_never_forgotten() {
+        let styles = [Style::parse("rule r R\n  for line a=b\n  line #000, width 60m").0, Style::chart()];
+        let mut seed = 1u32;
+        let mut random = || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            seed
+        };
+        for round in 0..4000 {
+            let zoom = (round % 21) as u8;
+            // near the poles too, on any side of a block
+            let (min, size) = ([random(), random()], [random(), random()].map(|size| size >> (random() % 32)));
+            let frame = Frame { min, max: [min[0].saturating_add(size[0]), min[1].saturating_add(size[1])] };
+            let style = &styles[round % 2];
+            let (first, last) = blocks_touched(frame, zoom, style);
+            assert!(first.x <= last.x && first.y <= last.y && last.x.max(last.y) < (1 << zoom.saturating_sub(3)));
+            let touches = |x: u32, y: u32| {
+                let read = Block { zoom, x, y }.view(1).frame(style);
+                (0..2).all(|axis| read.min[axis] <= frame.max[axis] && read.max[axis] >= frame.min[axis])
+            };
+            // just outside of what it gives, nothing is touched
+            assert!(first.x == 0 || !touches(first.x - 1, first.y) && !touches(first.x - 1, last.y));
+            assert!(first.y == 0 || !touches(first.x, first.y - 1) && !touches(last.x, first.y - 1));
+            let end = (1u32 << zoom).div_ceil(8);
+            assert!(last.x + 1 == end || !touches(last.x + 1, first.y) && !touches(last.x + 1, last.y));
+            assert!(last.y + 1 == end || !touches(first.x, last.y + 1) && !touches(last.x, last.y + 1));
+        }
     }
 
     #[test]

@@ -26,6 +26,14 @@ const REMEMBERED: usize = 20;
 #[derive(Default)]
 pub struct Uploads(Mutex<Vec<(Vec<u8>, String)>>);
 
+/// Once the world has changed: nothing here may fail for the editor.
+fn announce(shared: &Shared, call: &Call, user: &User, objects: usize) {
+    shared.activity.record(call, Some(user), Deed::Uploaded { objects });
+    if let Some(Err(e)) = shared.tiles.as_ref().map(|tiles| tiles.world_changed()) {
+        log::error!("tiles after an upload: {e}");
+    }
+}
+
 pub fn upload(shared: &Shared, call: &Call, user: &User, id: i64) -> Result<Answer, Refusal> {
     let text = call.text()?;
     let fingerprint = Sha256::new().chain_update(format!("{}/{id}/", user.id)).chain_update(&*text).finalize().to_vec();
@@ -51,7 +59,9 @@ pub fn upload(shared: &Shared, call: &Call, user: &User, id: i64) -> Result<Answ
     }
     uploads.push((fingerprint, diff));
     drop(uploads);
-    shared.activity.record(call, Some(user), Deed::Uploaded { objects: changes.len() });
+    if !changes.is_empty() {
+        announce(shared, call, user, changes.len());
+    }
     Ok(answer)
 }
 
@@ -73,7 +83,7 @@ pub fn one(shared: &Shared, call: &Call, user: &User, kind: Kind, action: Action
     };
     let answer = answer("text/plain; charset=utf-8", number.to_string().into_bytes());
     edit.commit()?;
-    shared.activity.record(call, Some(user), Deed::Uploaded { objects: 1 });
+    announce(shared, call, user, 1);
     Ok(answer)
 }
 

@@ -1,35 +1,75 @@
-//! From an upload to the picture that shows it.
+//! From an upload to the picture that shows it, and what is kept meanwhile.
 
-use map::{Block, Fonts, Icons, Style, Tiles};
+use map::{Block, Fonts, Icons, Style, TileLimits, Tiles};
+use std::path::Path;
+use std::sync::mpsc::{channel, Receiver};
 use std::sync::Arc;
+use std::time::Duration;
 use store::{Base, Data, NewWorld, Object, World};
+
+const LONG: Duration = Duration::from_secs(60);
+
+fn new_world(folder: &Path) -> Arc<World> {
+    Arc::new(World::create(&folder.join("w.landleft"), &NewWorld { name: "W", base: Base::Land, owner: "o" }).unwrap())
+}
+
+fn fonts() -> Fonts {
+    let mut fonts = Fonts::new();
+    fonts.add_system();
+    fonts
+}
+
+fn tiles(world: &Arc<World>, limits: TileLimits) -> Tiles {
+    Tiles::with(world.clone(), Style::atlas(), Fonts::new(), Icons::default(), limits).unwrap()
+}
+
+type NewObject<'a> = (i64, &'a [(&'a str, &'a str)], Data);
+
+fn save(world: &World, objects: &[NewObject]) {
+    let mut edit = world.write().unwrap();
+    let changeset = edit.open_changeset(1, &vec![]).unwrap();
+    edit.begin_upload(changeset).unwrap();
+    for (id, tags, data) in objects {
+        let tags = tags.iter().map(|tag| (tag.0.into(), tag.1.into())).collect();
+        edit.save(&Object { id: *id, version: 1, revision: 0, visible: true, tags, data: data.clone() }).unwrap();
+    }
+    edit.commit().unwrap();
+}
+
+/// A building of 60,000 × 60,000 units of 1e-7 degree: a tile and more at zoom 16. `id`: of its way, and of its nodes times ten.
+fn build(world: &World, id: i64, lat: i32, lon: i32) {
+    let corner = |rank: i64, lat, lon| (id * 10 + rank, &[][..], Data::Node { lat, lon });
+    let nodes = [corner(1, lat, lon), corner(2, lat + 60_000, lon), corner(3, lat + 60_000, lon + 60_000), corner(4, lat, lon + 60_000)];
+    save(world, &nodes);
+    save(world, &[(id, &[("building", "yes")], Data::Way([1, 2, 3, 4, 1].map(|rank| id * 10 + rank).to_vec()))]);
+}
+
+fn wait_for(news: &Receiver<()>, is_there: impl Fn() -> bool) {
+    while !is_there() {
+        news.recv_timeout(LONG).unwrap();
+    }
+}
 
 #[test]
 fn an_upload_shows() {
     let directory = tempfile::tempdir().unwrap();
-    let world = Arc::new(World::create(&directory.path().join("w.landleft"), &NewWorld { name: "W", base: Base::Land, owner: "o" }).unwrap());
-    let mut fonts = Fonts::new();
-    fonts.add_system();
-    let tiles = Tiles::new(world.clone(), Style::atlas(), fonts, Icons::default()).unwrap();
-    let (told, news) = std::sync::mpsc::channel();
+    let world = new_world(directory.path());
+    let tiles = Tiles::new(world.clone(), Style::atlas(), fonts(), Icons::default()).unwrap();
+    let (told, news) = channel();
     tiles.on_picture(move || told.send(()).unwrap_or_default());
     let empty = tiles.png(16, 32768, 32767, 1).unwrap();
     let (block, _) = Block::of_tile(16, 32768, 32767);
     let before = tiles.picture(block, 1).unwrap();
     assert!(before.is_current && tiles.picture(block, 2).is_none());
+    // far away, and as current after the upload as before
+    let elsewhere = tiles.png(16, 100, 100, 1).unwrap();
 
-    // a building on the whole tile
-    let mut edit = world.write().unwrap();
-    let changeset = edit.open_changeset(1, &vec![]).unwrap();
-    edit.begin_upload(changeset).unwrap();
-    let object = |id, tags: &[(&str, &str)], data| Object { id, version: 1, revision: 0, visible: true, tags: tags.iter().map(|tag| (tag.0.into(), tag.1.into())).collect(), data };
-    for (id, lat, lon) in [(1, 0, 0), (2, 60_000, 0), (3, 60_000, 60_000), (4, 0, 60_000)] {
-        edit.save(&object(id, &[], Data::Node { lat, lon })).unwrap();
-    }
-    edit.save(&object(1, &[("building", "yes")], Data::Way(vec![1, 2, 3, 4, 1]))).unwrap();
-    edit.commit().unwrap();
+    build(&world, 1, 0, 0);
     tiles.world_changed().unwrap();
-    assert!(!tiles.picture(block, 1).unwrap().is_current);
+    assert!(!tiles.picture(block, 1).unwrap().is_current && tiles.picture(Block::of_tile(16, 100, 100).0, 1).unwrap().is_current);
+    let drawn = tiles.usage().drawn;
+    assert_eq!(tiles.png(16, 100, 100, 1).unwrap(), elsewhere);
+    assert_eq!(tiles.usage().drawn, drawn);
 
     assert_ne!(tiles.png(16, 32768, 32767, 1).unwrap(), empty);
     let after = tiles.picture(block, 1).unwrap();
@@ -37,7 +77,211 @@ fn an_upload_shows() {
     assert!(news.try_iter().count() >= 3);
     // what the window wants comes without being waited for
     tiles.want(&[block], 2);
-    while tiles.picture(block, 2).is_none() {
-        news.recv_timeout(std::time::Duration::from_secs(60)).unwrap();
+    wait_for(&news, || tiles.picture(block, 2).is_some());
+}
+
+#[test]
+fn a_block_is_drawn_once_and_only_if_wanted() {
+    let directory = tempfile::tempdir().unwrap();
+    let world = new_world(directory.path());
+    let tiles = tiles(&world, TileLimits { cores: 1, ..Default::default() });
+    let (told, answers) = channel();
+    let ask = |x: u32| {
+        let told = told.clone();
+        tiles.ask_png("atlas", 14, x, 8000, 1, move |png| told.send((x, png.unwrap())).unwrap_or_default()).unwrap()
+    };
+    // the first keeps the only thread busy while the others come and go
+    let first = ask(0);
+    let same: Vec<_> = (8..16).map(ask).collect();
+    let gone: Vec<_> = (16..160).map(ask).collect();
+    drop(gone);
+    let got: Vec<u32> = (0..9).map(|_| answers.recv_timeout(LONG).unwrap().0).collect();
+    assert_eq!(got, [vec![0], (8..16).collect()].concat());
+    // the one that may have started already
+    assert!((2..=3).contains(&tiles.usage().drawn), "{:?}", tiles.usage());
+    assert!(answers.recv_timeout(Duration::from_millis(100)).is_err());
+    drop((first, same));
+    assert!(tiles.ask_png("no such style", 14, 0, 0, 1, |_| ()).is_none());
+}
+
+#[test]
+fn the_window_and_the_server_share() {
+    let directory = tempfile::tempdir().unwrap();
+    let world = new_world(directory.path());
+    let tiles = tiles(&world, TileLimits { cores: 1, ..Default::default() });
+    let blocks: Vec<Block> = (0..40).map(|x| Block { zoom: 12, x, y: 3 }).collect();
+    tiles.want(&blocks, 1);
+    // forty blocks were asked for before this one
+    tiles.png(12, 0, 0, 1).unwrap();
+    assert!(tiles.usage().drawn < 10, "{:?}", tiles.usage());
+    let shown = blocks.iter().filter(|&&block| tiles.picture(block, 1).is_some()).count();
+    // the most urgent first
+    assert!(blocks[..shown].iter().all(|&block| tiles.picture(block, 1).is_some()));
+    // scrolled away: the rest is not drawn
+    tiles.want(&[], 1);
+    let drawn = tiles.usage().drawn;
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(tiles.usage().drawn <= drawn + 1);
+}
+
+#[test]
+fn memory_is_bounded_but_for_the_screen() {
+    let directory = tempfile::tempdir().unwrap();
+    let world = new_world(directory.path());
+    let one = 2048 * 2048 * 4;
+    let tiles = tiles(&world, TileLimits { memory: 3 * one, ..Default::default() });
+    let (told, news) = channel();
+    tiles.on_picture(move || told.send(()).unwrap_or_default());
+    let screen: Vec<Block> = (0..5).map(|x| Block { zoom: 12, x, y: 3 }).collect();
+    tiles.want(&screen, 1);
+    let is_shown = || screen.iter().all(|&block| tiles.picture(block, 1).is_some());
+    wait_for(&news, is_shown);
+    for x in 0..4 {
+        tiles.png(12, x * 8, 0, 1).unwrap();
     }
+    assert!(is_shown() && tiles.usage().memory <= 6 * one);
+    tiles.want(&[], 1);
+    tiles.png(12, 80, 0, 1).unwrap();
+    assert!(tiles.usage().memory <= 3 * one);
+}
+
+#[test]
+fn tiles_survive_a_restart() {
+    let directory = tempfile::tempdir().unwrap();
+    let world = new_world(directory.path());
+    let limits = || TileLimits { file: Some(directory.path().join("cache/tiles.sqlite")), ..Default::default() };
+    let at = |x: u32| Block::of_tile(16, x, 32767).0;
+    let open = || {
+        let tiles = tiles(&world, limits());
+        let (told, news) = channel();
+        tiles.on_picture(move || told.send(()).unwrap_or_default());
+        (tiles, news)
+    };
+    build(&world, 1, 0, 0);
+    build(&world, 2, 0, 1_000_000);
+    let (first, _news) = open();
+    let (near, far) = (first.png(16, 32768, 32767, 1).unwrap(), first.png(16, 32950, 32767, 1).unwrap());
+    let picture = first.picture(at(32768), 1).unwrap().image;
+    // dropping it waits until what was drawn is kept
+    drop(first);
+
+    let (second, news) = open();
+    assert_eq!((second.png(16, 32768, 32767, 1).unwrap(), second.png(16, 32950, 32767, 1).unwrap()), (near.clone(), far.clone()));
+    // for the window, the picture is put together again
+    second.want(&[at(32768)], 1);
+    wait_for(&news, || second.picture(at(32768), 1).is_some());
+    let again = second.picture(at(32768), 1).unwrap();
+    assert!(again.is_current && *again.image == *picture);
+    assert_eq!(second.usage().drawn, 0);
+    // stale on the disk too
+    build(&world, 3, 10_000, 70_000);
+    second.world_changed().unwrap();
+    assert_ne!(second.png(16, 32769, 32766, 1).unwrap(), near);
+    drop(second);
+
+    // it stops two pixels before the block above, where its shadow and its edge could show
+    build(&world, 4, -60_500, 10_000);
+    let (third, _news) = open();
+    assert_eq!(third.png(16, 32950, 32767, 1).unwrap(), far);
+    assert_eq!(third.usage().drawn, 0, "nothing changed there");
+    third.png(16, 32768, 32768, 1).unwrap();
+    third.png(16, 32768, 32767, 1).unwrap();
+    assert_eq!(third.usage().drawn, 2);
+}
+
+#[test]
+fn another_program_is_noticed() {
+    let directory = tempfile::tempdir().unwrap();
+    let world = new_world(directory.path());
+    let tiles = tiles(&world, TileLimits::default());
+    let (block, _) = Block::of_tile(16, 32768, 32767);
+    tiles.png(16, 32768, 32767, 1).unwrap();
+    let (told, changes) = channel();
+    tiles.on_change(move |change| told.send(change.clone()).is_ok());
+    build(&World::open(world.path()).unwrap(), 1, 0, 0);
+    while tiles.picture(block, 1).unwrap().is_current {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let change = changes.recv_timeout(LONG).unwrap();
+    assert!(change.revision == 2 && change.areas.is_some_and(|areas| !areas.is_empty()));
+}
+
+#[test]
+fn a_failure_is_told_and_tried_again() {
+    let directory = tempfile::tempdir().unwrap();
+    let world = new_world(directory.path());
+    let tiles = tiles(&world, TileLimits::default());
+    let (told, news) = channel();
+    tiles.on_picture(move || told.send(()).unwrap_or_default());
+    // the shapes cannot be read any more
+    let file = rusqlite::Connection::open(world.path()).unwrap();
+    file.execute_batch("ALTER TABLE shape RENAME TO lost").unwrap();
+    let block = Block { zoom: 14, x: 5, y: 5 };
+    tiles.want(&[block], 1);
+    wait_for(&news, || tiles.failure().is_some());
+    assert!(tiles.png(14, 40, 40, 1).is_err() && tiles.picture(block, 1).is_none());
+    // not again and again
+    while news.recv_timeout(Duration::from_millis(300)).is_ok() {}
+    // it is back, and drawn without being asked for
+    file.execute_batch("ALTER TABLE lost RENAME TO shape").unwrap();
+    wait_for(&news, || tiles.picture(block, 1).is_some());
+    assert!(tiles.failure().is_none());
+    // what is wanted once stays so
+    let (near, _) = Block::of_tile(16, 1820, 14_100);
+    tiles.want(&[near], 1);
+    wait_for(&news, || tiles.picture(near, 1).is_some());
+    let first = tiles.picture(near, 1).unwrap().number;
+    let mut edit = world.write().unwrap();
+    let changeset = edit.open_changeset(1, &vec![]).unwrap();
+    edit.begin_upload(changeset).unwrap();
+    edit.commit().unwrap();
+    tiles.world_changed().unwrap();
+    assert!(tiles.picture(near, 1).unwrap().is_current, "nothing changed there");
+    save(&world, &[(900, &[("place", "town"), ("name", "Ys")], inside(near))]);
+    tiles.world_changed().unwrap();
+    wait_for(&news, || tiles.picture(near, 1).is_some_and(|picture| picture.is_current && picture.number > first));
+}
+
+/// A node in the middle of a block.
+fn inside(block: Block) -> Data {
+    let part = |rank: u32| (rank as f64 + 0.5) / (1u32 << (block.zoom - 3)) as f64;
+    let lat = (std::f64::consts::PI * (1.0 - 2.0 * part(block.y))).sinh().atan().to_degrees();
+    Data::Node { lat: (lat * 1e7) as i32, lon: ((part(block.x) - 0.5) * 3.6e9) as i32 }
+}
+
+#[test]
+fn styles_are_served_side_by_side() {
+    let directory = tempfile::tempdir().unwrap();
+    let world = new_world(directory.path());
+    build(&world, 1, 0, 0);
+    let tiles = tiles(&world, TileLimits::default());
+    let words = |tiles: &Tiles| tiles.styles().into_iter().map(|style| style.0).collect::<Vec<_>>();
+    assert_eq!(words(&tiles), ["atlas", "chart", "night"]);
+    let png = |style: &str| {
+        let (tell, told) = channel();
+        let _asked = tiles.ask_png(style, 16, 32768, 32767, 1, move |png| tell.send(png.unwrap()).unwrap_or_default()).unwrap();
+        told.recv_timeout(LONG).unwrap()
+    };
+    let (atlas, night) = (png("atlas"), png("night"));
+    assert!(atlas != night && atlas == tiles.png(16, 32768, 32767, 1).unwrap());
+    let drawn = tiles.usage().drawn;
+
+    // the world gets a style of its own: the others stay as they are
+    let mut own = Style::chart();
+    own.name = "Île d'Ys".into();
+    let (block, _) = Block::of_tile(16, 32768, 32767);
+    tiles.set_style(own.clone());
+    tiles.set_style(own);
+    assert_eq!(words(&tiles), ["île-d-ys", "atlas", "chart", "night"]);
+    assert!(!tiles.picture(block, 1).unwrap().is_current);
+    assert_eq!(png("night"), night);
+    assert_eq!(tiles.usage().drawn, drawn);
+    let chart = tiles.png(16, 32768, 32767, 1).unwrap();
+    assert!(chart != atlas && png("chart") == chart && png("atlas") == atlas);
+    // its own version of a built-in style takes its place
+    let mut mine = Style::atlas();
+    mine.rules_mut().retain(|rule| rule.id != "building");
+    tiles.set_style(mine);
+    assert_eq!(words(&tiles), ["atlas", "chart", "night"]);
+    assert_ne!(png("atlas"), atlas);
 }

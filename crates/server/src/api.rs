@@ -37,7 +37,7 @@ pub fn open_to_sites(mut answer: Answer) -> Answer {
 }
 
 /// What a browser asks before letting a site send more than a simple request.
-fn preflight(call: &Call) -> Answer {
+pub fn preflight(call: &Call) -> Answer {
     let mut answer = crate::request::answer("text/plain; charset=utf-8", Vec::new());
     let headers = answer.headers_mut();
     headers.insert(header::ACCESS_CONTROL_ALLOW_METHODS, HeaderValue::from_static("GET, POST, PUT, DELETE"));

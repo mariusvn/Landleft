@@ -3,11 +3,17 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("a password needs at least {count} characters", "un mot de passe doit avoir au moins {count} caractères"),
     // what an editor last did
     ("connected", "connecté"),
+    ("looked at the map", "a regardé la carte"),
     ("downloaded an area", "a téléchargé une zone"),
     ("downloaded objects", "a téléchargé des objets"),
     ("looked at the history", "a consulté l'historique"),
     ("uploaded {count} objects", "a envoyé {count} objets"),
     ("uploaded {count} object", "a envoyé {count} objet"),
+    // the page of the map, shown by the browser
+    ("Map", "Carte"),
+    ("Style", "Style"),
+    ("Zoom In", "Zoom avant"),
+    ("Zoom Out", "Zoom arrière"),
     // login page, shown by the browser
     ("Log in", "Se connecter"),
     ("Log in to {world}", "Se connecter à {world}"),

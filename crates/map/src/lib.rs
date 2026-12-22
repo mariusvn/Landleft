@@ -21,6 +21,7 @@
 //!   closed coast, the largest first.
 
 mod cpu;
+mod disk;
 mod draw;
 pub mod format;
 mod geometry;
@@ -40,5 +41,5 @@ pub use image::{Compression, Image};
 pub use list::{DrawingList, Op, Rgba, Stroke};
 pub use style::{Group, Rule, Style};
 pub use text::Fonts;
-pub use tiles::{Picture, Tiles};
+pub use tiles::{Asked, Picture, Png, TileLimits, Tiles, Usage, WorldChange};
 pub use view::{Block, View, BLOCK_TILES, TILE};

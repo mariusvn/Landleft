@@ -9,6 +9,7 @@ publish = false
 i18n = { workspace = true }
 osm = { workspace = true }
 ui = { workspace = true }
+map = { path = "../map" }
 server = { path = "../server" }
 store = { path = "../store" }
 eframe = { version = "0.34", default-features = false, features = ["wgpu", "default_fonts", "accesskit", "persistence", "x11", "wayland"] }

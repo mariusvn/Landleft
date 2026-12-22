@@ -4,6 +4,7 @@
 //! - Each request is answered by one ordinary function (`respond`) on a thread that may block, with one `store::Snapshot`.
 //! - What editors expect to the letter comes from openstreetmap-website and cgimap. Its texts stay in English: editors
 //!   recognise some of them. Only the login page is translated.
+//! - With `Extras::tiles`, it also shows the map: tiles, and a page for browsers. Those are waited for without a thread.
 //! - Keys, tokens and passwords never reach a log or `Server::visitors`.
 
 mod access;
@@ -13,8 +14,10 @@ mod changesets;
 mod document;
 mod login;
 mod oauth;
+mod page;
 mod parse;
 mod request;
+mod tiles;
 mod time;
 mod upload;
 
@@ -104,11 +107,27 @@ pub(crate) struct Shared {
     pub logins: oauth::Logins,
     pub activity: activity::Activity,
     pub uploads: upload::Uploads,
+    pub tiles: Option<Arc<map::Tiles>>,
+}
+
+/// What the program shares with its server.
+#[derive(Default)]
+pub struct Extras {
+    /// The pictures of the same world. Without them, the server shows no map.
+    pub tiles: Option<Arc<map::Tiles>>,
 }
 
 impl Shared {
-    fn new(world: Arc<World>, options: Options) -> Shared {
-        Shared { world, options, passwords: login::Passwords::new(), logins: oauth::Logins::new(), activity: Default::default(), uploads: Default::default() }
+    fn new(world: Arc<World>, options: Options, extras: Extras) -> Shared {
+        Shared {
+            world,
+            options,
+            passwords: login::Passwords::new(),
+            logins: oauth::Logins::new(),
+            activity: Default::default(),
+            uploads: Default::default(),
+            tiles: extras.tiles,
+        }
     }
 }
 
@@ -123,7 +142,12 @@ pub struct Server {
 }
 
 impl Server {
+    /// Without a map.
     pub fn start(world: Arc<World>, options: Options) -> Result<Server, StartError> {
+        Server::start_with(world, options, Extras::default())
+    }
+
+    pub fn start_with(world: Arc<World>, options: Options, extras: Extras) -> Result<Server, StartError> {
         let listener = listen(options)?;
         let port = listener.local_addr().map_err(StartError::Io)?.port();
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -133,7 +157,7 @@ impl Server {
             .enable_all()
             .build()
             .map_err(StartError::Io)?;
-        let shared = Arc::new(Shared::new(world, options));
+        let shared = Arc::new(Shared::new(world, options, extras));
         let service = axum::Router::new().fallback(serve).with_state(shared.clone()).into_make_service_with_connect_info::<SocketAddr>();
         let (ask_to_stop, stopping) = oneshot::channel::<()>();
         let listener = {
@@ -258,7 +282,10 @@ async fn answer(shared: Arc<Shared>, call: Call, body: Body) -> Response<Body> {
         return api::open_to_sites(refusal.into()).map(Body::from);
     }
     match receive(&shared, call, body).await {
-        Ok(call) => work(move || respond(&shared, &call)).await.unwrap_or_else(Answer::from).map(Body::from),
+        Ok(call) => match tiles::address(&call.path) {
+            Some(address) => tiles::tile(shared, call, address).await,
+            None => work(move || respond(&shared, &call)).await.unwrap_or_else(Answer::from).map(Body::from),
+        },
         Err(refusal) => api::open_to_sites(refusal.into()).map(Body::from),
     }
 }
@@ -303,6 +330,9 @@ pub(crate) fn respond(shared: &Shared, call: &Call) -> Answer {
         ["api", "token"] | ["oauth2", "token"] => oauth::token(shared, call),
         ["oauth2", "revoke"] => oauth::revoke(shared, call),
         [".well-known", "oauth-authorization-server"] => oauth::metadata(call),
+        [""] => page::page(shared, call),
+        // without its last "/", the page would look for its tiles beside the key
+        ["k", _] if call.is_reading() => Ok(page::add_slash(call)),
         ["api", ref path @ ..] => Ok(api::respond(shared, call, path)),
         _ => Err(Refusal::not_found("There is nothing at this address")),
     };

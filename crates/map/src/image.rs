@@ -35,6 +35,38 @@ impl Image {
         (0..rows).flat_map(|row| (0..columns).map(move |column| self.part_png(column * side, row * side, side, side, compression))).collect()
     }
 
+    /// One of the files of `tiles_png`.
+    pub fn tile_png(&self, side: u32, rank: usize, compression: Compression) -> Vec<u8> {
+        let columns = self.width / side;
+        self.part_png(rank as u32 % columns * side, rank as u32 / columns * side, side, side, compression)
+    }
+
+    /// The square picture that was cut into these tiles; None if they are not such tiles.
+    pub(crate) fn from_tiles_png(tiles: &[&[u8]]) -> Option<Image> {
+        let columns = tiles.len().isqrt();
+        let mut image = Image { width: 0, height: 0, rgba: Vec::new() };
+        for (rank, file) in tiles.iter().enumerate() {
+            let mut reader = png::Decoder::new(std::io::Cursor::new(file)).read_info().ok()?;
+            let mut rgb = vec![0; reader.output_buffer_size()?];
+            let info = reader.next_frame(&mut rgb).ok()?;
+            let side = info.width as usize;
+            if rank == 0 {
+                (image.width, image.height) = ((side * columns) as u32, (side * columns) as u32);
+                image.rgba = vec![255; side * columns * side * columns * 4];
+            }
+            if info.color_type != png::ColorType::Rgb || info.height != info.width || side * columns != image.width as usize || side == 0 {
+                return None;
+            }
+            for (row, pixels) in rgb.chunks_exact(side * 3).enumerate() {
+                let start = ((rank / columns * side + row) * side * columns + rank % columns * side) * 4;
+                for (to, from) in image.rgba[start..start + side * 4].as_chunks_mut::<4>().0.iter_mut().zip(pixels.as_chunks::<3>().0) {
+                    to[..3].copy_from_slice(from);
+                }
+            }
+        }
+        (columns * columns == tiles.len() && columns > 0).then_some(image)
+    }
+
     fn part_png(&self, left: u32, top: u32, width: u32, height: u32, compression: Compression) -> Vec<u8> {
         let mut rgb = Vec::with_capacity(width as usize * height as usize * 3);
         for y in top..top + height {

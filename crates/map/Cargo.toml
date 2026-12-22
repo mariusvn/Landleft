@@ -12,11 +12,11 @@ i18n = { workspace = true }
 kurbo = "0.13"
 log = "0.4"
 png = "0.18"
+rusqlite = "0.44"
 skrifa = "0.50"
 store = { path = "../store" }
 usvg = { version = "0.51", default-features = false }
 vello_cpu = { version = "0.5", default-features = false, features = ["std", "u8_pipeline", "multithreading"] }
 
 [dev-dependencies]
-rusqlite = "0.44"
 tempfile = "3"

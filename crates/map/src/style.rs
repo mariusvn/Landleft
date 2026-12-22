@@ -428,7 +428,20 @@ rule!(
 /// Tags about the data, not about the thing, as when shapes are prepared: alone, they draw nothing.
 fn tells_something(key: &str, value: &str) -> bool {
     let about_data = ["FIXME", "attribution", "comment", "converted_by", "created_by", "fixme", "note", "source"].contains(&key.split(':').next().unwrap_or(key));
-    !about_data && value != "no" && !(key == "type" && ["multipolygon", "boundary"].contains(&value))
+    // of a thing that other tags name
+    let describes = ["access", "area", "bus", "door", "end_date", "height", "level", "lit", "location", "operator", "population", "start_date", "surface", "tactile_paving"].contains(&key);
+    let assembles = key == "type" && ["multipolygon", "boundary"].contains(&value);
+    !about_data && !describes && !assembles && value != "no"
+}
+
+/// `disused:shop=bakery`: the name of what is not there, or not yet.
+fn is_gone(key: &str) -> bool {
+    key.split_once(':').is_some_and(|(state, _)| ["abandoned", "demolished", "destroyed", "disused", "planned", "proposed", "razed", "removed", "was"].contains(&state))
+}
+
+/// What a thing that is gone may still have.
+fn outlives(key: &str) -> bool {
+    key.contains(':') || ["alt_name", "description", "image", "name", "old_name", "ref", "short_name", "website", "wikidata", "wikipedia"].contains(&key)
 }
 
 /// Where to look for the rules of a shape: key -> (rule, one of its lists of conditions).
@@ -562,8 +575,18 @@ impl Style {
         let mut found: Vec<(usize, &Rule)> = last.into_iter().flatten().map(|rank| (rank, &self.rules[rank])).filter(|found| !found.1.hidden).collect();
         // an invented road that is also a border is not only a border: its key is one that names things, unlike those that only
         // describe a border, such as the class of a nature park
-        let names_thing = |key: &str| index.get(key).is_some_and(|entries| entries.iter().any(|entry| self.rules[entry.0].group != Group::Boundaries && self.rules[entry.0].geometry == shape.geometry));
-        if !known && shape.tags.iter().any(|(key, value)| tells_something(key, value) && (!is_border || names_thing(key))) {
+        let names_thing = |key: &str, value: &str| {
+            let has_rule = |is_of_borders: bool, accepts: bool| {
+                let is_one = |&(rank, list): &(usize, usize)| {
+                    let rule = &self.rules[rank];
+                    rule.geometry == shape.geometry && (rule.group == Group::Boundaries) == is_of_borders && (!accepts || rule.any_of[list][0].accepts(value))
+                };
+                index.get(key).is_some_and(|entries| entries.iter().any(is_one))
+            };
+            has_rule(false, false) && !has_rule(true, true)
+        };
+        let has_gone = !known && shape.tags.iter().any(|tag| is_gone(&tag.0));
+        if !known && shape.tags.iter().any(|(key, value)| tells_something(key, value) && (!has_gone || !outlives(key)) && (!is_border || names_thing(key, value))) {
             let any_tag = |rule: &&Rule| rule.geometry == shape.geometry && rule.any_of.iter().any(|conditions| conditions.is_empty());
             if self.rules.iter().any(|rule| any_tag(&rule)) {
                 let last = self.rules.iter().rposition(|rule| any_tag(&rule) && rule.zooms.contains(zoom));
@@ -665,6 +688,22 @@ mod tests {
             assert_eq!(groups(&[("admin_level", "6"), ("source", "cadastre"), ("name", "X")]), [Group::Boundaries]);
             let park = shape(Geometry::Area, &[("boundary", "protected_area"), ("protect_class", "5"), ("operator", "X"), ("name", "Parc")]);
             assert!(style.rules_for(&park, 10).iter().all(|rule| rule.group == Group::Boundaries), "{}", style.name);
+            for (tags, is_drawn) in [
+                // ghosts, and what only describes: as real data has them
+                (&[("disused:boundary", "political"), ("name", "Canton"), ("type", "boundary")][..], false),
+                (&[("demolished:building", "yes"), ("height", "4")], false),
+                (&[("boundary", "local_authority"), ("place", "region"), ("name", "Pays")], false),
+                // what a world invents
+                (&[("boundary", "realm_of_mists"), ("type", "boundary"), ("name", "Brumes")], true),
+                (&[("place", "floating_city"), ("lit", "yes")], true),
+            ] {
+                for geometry in [Geometry::Line, Geometry::Area] {
+                    // a division covers whole countries: it never hides or tints what is in it
+                    let covers = |rule: &&Rule| rule.fill.is_some() || rule.hatch.is_some() || rule.pattern.is_some();
+                    assert!(tags[0].0 == "place" || !style.rules_for(&shape(geometry, tags), 14).iter().any(covers), "{}: {tags:?}", style.name);
+                    assert_eq!(!style.rules_for(&shape(geometry, tags), 14).is_empty(), is_drawn, "{}: {geometry:?} {tags:?}", style.name);
+                }
+            }
             // an invented road stays one along a border
             assert_eq!(groups(&[("highway", "canal_street"), ("admin_level", "2")]), [Group::Boundaries, Group::InventedTags]);
         }

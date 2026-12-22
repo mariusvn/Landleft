@@ -48,15 +48,31 @@ fn a_world_from_its_making_to_its_server() {
     assert_eq!((run(&["password", &other, "nobody"], "correct horse\n").0, run(&["password", &other, "mvan"], "short\n").0), (1, 1));
     assert_eq!(run(&["password", &other, "mvan"], "correct horse\n").0, 0);
 
-    let mut server = Command::new(env!("CARGO_BIN_EXE_landleft")).args(["serve", &other, "--port", "0", "--lang", "en"]).stdout(Stdio::piped()).spawn().unwrap();
+    // a style with a mistake: told, and served without it
+    let style = path("mine.style");
+    std::fs::write(&style, "style Mine\nrule all All\n  for area *\n  fill #ff0000\n  glow #fff\n").unwrap();
+    std::fs::write(path("not.style"), "hello").unwrap();
+    assert_eq!((run(&["serve", &other, "--style", &path("not.style")], "").0, run(&["serve", &other, "--style", "absent"], "").0), (1, 1));
+    // not in the cache of whoever runs the tests
+    let caches = ["LOCALAPPDATA", "XDG_CACHE_HOME", "HOME"].map(|variable| (variable, path("caches")));
+    let mut server = Command::new(env!("CARGO_BIN_EXE_landleft")).args(["serve", &other, "--port", "0", "--lang", "en", "--style", &style]).envs(caches).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
     let mut line = String::new();
     BufReader::new(server.stdout.take().unwrap()).read_line(&mut line).unwrap();
     let address = line.trim().strip_prefix("Bréval is served at http://").unwrap_or_else(|| panic!("{line}")).to_string();
-    let mut stream = std::net::TcpStream::connect(&address).unwrap();
-    stream.write_all(format!("GET /api/0.6/user/1 HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n").as_bytes()).unwrap();
-    let mut answer = String::new();
-    stream.read_to_string(&mut answer).unwrap();
+    let get = |path: &str| {
+        let mut stream = std::net::TcpStream::connect(&address).unwrap();
+        stream.write_all(format!("GET {path} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n").as_bytes()).unwrap();
+        let mut answer = Vec::new();
+        stream.read_to_end(&mut answer).unwrap();
+        String::from_utf8_lossy(&answer).into_owned()
+    };
+    let (answer, page, tile) = (get("/api/0.6/user/1"), get("/"), get("/tiles/mine/3/1/2.png"));
+    let mut said = String::new();
+    BufReader::new(server.stderr.take().unwrap()).read_line(&mut said).unwrap();
+    assert!(said.contains("mine.style: line 5: \"glow\" is not known"), "{said}");
     server.kill().unwrap();
     server.wait().unwrap();
     assert!(answer.starts_with("HTTP/1.1 200 OK") && answer.contains("display_name=\"mvan\""), "{answer}");
+    assert!(page.starts_with("HTTP/1.1 200 OK") && page.contains("<title>Bréval</title>") && page.contains(">Mine</option>"), "{page}");
+    assert!(tile.starts_with("HTTP/1.1 200 OK") && tile.contains("content-type: image/png"), "{tile}");
 }

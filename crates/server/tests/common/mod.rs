@@ -189,3 +189,17 @@ pub fn log_in_with_rosm(test: &Test) -> String {
     let rosm = api::Server::local(&test.server.address());
     api::login(&rosm, click, &std::sync::atomic::AtomicBool::new(false)).unwrap()
 }
+
+/// Pictures without fonts are the same on every computer, and come sooner.
+pub fn tiles_of(world: &Arc<World>) -> Arc<map::Tiles> {
+    Arc::new(map::Tiles::new(world.clone(), map::Style::atlas(), map::Fonts::new(), map::Icons::default()).unwrap())
+}
+
+/// The same small world, whose map is served too.
+pub fn start_with_map(options: Options) -> (Test, Arc<map::Tiles>) {
+    let mut test = start_with(options);
+    let tiles = tiles_of(&test.world);
+    let extras = server::Extras { tiles: Some(tiles.clone()) };
+    test.server = Server::start_with(test.world.clone(), Options { port: 0, ..options }, extras).unwrap();
+    (test, tiles)
+}

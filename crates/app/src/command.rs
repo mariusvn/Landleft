@@ -1,7 +1,8 @@
 //! landleft without its window: `landleft serve world.landleft`. Usage errors stay in English, as everywhere.
 
 use i18n::tr;
-use server::{Options, Reach, Server};
+use map::{Fonts, Icons, Style, TileLimits, Tiles};
+use server::{Extras, Options, Reach, Server};
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -10,14 +11,14 @@ use store::{Base, NewWorld, Step, World};
 
 pub const USAGE: &str = "       landleft new <world.landleft> [--name N] [--land] [--owner NAME]
        landleft import <world.landleft> <file.osm|.osm.gz|.osm.bz2|.osm.pbf>
-       landleft serve <world.landleft> [--port 8080] [--network]
+       landleft serve <world.landleft> [--port 8080] [--network] [--style <atlas|chart|night|file.style>]
        landleft password <world.landleft> <user>";
 
 #[derive(PartialEq, Debug)]
 pub enum Command {
     New { world: PathBuf, name: Option<String>, base: Base, owner: Option<String> },
     Import { world: PathBuf, file: PathBuf },
-    Serve { world: PathBuf, port: u16, reach: Reach },
+    Serve { world: PathBuf, port: u16, reach: Reach, style: Option<String> },
     Password { world: PathBuf, user: String },
 }
 
@@ -29,7 +30,7 @@ pub fn parse(words: &[String]) -> Option<Result<(Command, Option<i18n::Language>
 
 fn parse_command(name: &str, words: &[String]) -> Result<(Command, Option<i18n::Language>), String> {
     let mut places = Vec::new();
-    let (mut world_name, mut base, mut owner, mut port, mut reach, mut language) = (None, Base::Ocean, None, 8080, Reach::ThisComputer, None);
+    let (mut world_name, mut base, mut owner, mut port, mut reach, mut style, mut language) = (None, Base::Ocean, None, 8080, Reach::ThisComputer, None, None);
     let mut words = words.iter();
     while let Some(word) = words.next() {
         let mut value = || words.next().cloned().ok_or(format!("{word}: value expected"));
@@ -40,6 +41,7 @@ fn parse_command(name: &str, words: &[String]) -> Result<(Command, Option<i18n::
             ("new", "--land") => base = Base::Land,
             ("serve", "--port") => port = value()?.parse().map_err(|_| "--port: a number from 0 to 65535 expected")?,
             ("serve", "--network") => reach = Reach::Network,
+            ("serve", "--style") => style = Some(value()?),
             (_, option) if option.starts_with("--") => return Err(format!("{name}: unknown option {option}")),
             _ => places.push(word.clone()),
         }
@@ -47,7 +49,7 @@ fn parse_command(name: &str, words: &[String]) -> Result<(Command, Option<i18n::
     let command = match (name, &places[..]) {
         ("new", [world]) => Command::New { world: world.into(), name: world_name, base, owner },
         ("import", [world, file]) => Command::Import { world: world.into(), file: file.into() },
-        ("serve", [world]) => Command::Serve { world: world.into(), port, reach },
+        ("serve", [world]) => Command::Serve { world: world.into(), port, reach, style },
         ("password", [world, user]) => Command::Password { world: world.into(), user: user.clone() },
         _ => return Err(format!("{name}: wrong number of arguments")),
     };
@@ -60,7 +62,7 @@ pub fn run(command: Command) -> ExitCode {
     let outcome = match command {
         Command::New { world, name, base, owner } => create(&world, name, base, owner).map(|_| println!("{}", tr!("{path} was created", path = world.display()))),
         Command::Import { world, file } => import(&world, &file),
-        Command::Serve { world, port, reach } => serve(&world, port, reach),
+        Command::Serve { world, port, reach, style } => serve(&world, port, reach, style.as_deref()),
         Command::Password { world, user } => password(&world, &user),
     };
     match outcome {
@@ -131,14 +133,50 @@ fn import(path: &Path, file: &Path) -> Outcome {
     Ok(())
 }
 
-fn serve(path: &Path, port: u16, reach: Reach) -> Outcome {
+/// Where this user's programs keep what they can make again. None on a computer that does not say.
+fn cache_folder() -> Option<PathBuf> {
+    let folder = |variable: &str| std::env::var_os(variable).filter(|value| !value.is_empty()).map(PathBuf::from);
+    let home = |rest: &str| Some(folder("HOME")?.join(rest));
+    let caches = match std::env::consts::OS {
+        "windows" => folder("LOCALAPPDATA"),
+        "macos" => home("Library/Caches"),
+        _ => folder("XDG_CACHE_HOME").or_else(|| home(".cache")),
+    };
+    Some(caches?.join("landleft"))
+}
+
+/// The tiles of all worlds, for the window and for `serve`.
+pub fn tile_file() -> Option<PathBuf> {
+    Some(cache_folder()?.join("tiles.sqlite"))
+}
+
+/// A style of the program, by its name, or one in a file. Lines of the file that cannot be used are shown, and left out.
+fn read_style(name: Option<&str>) -> Result<Style, Box<dyn std::error::Error>> {
+    let file = match name {
+        None | Some("atlas") => return Ok(Style::atlas()),
+        Some("chart") => return Ok(Style::chart()),
+        Some("night") => return Ok(Style::night()),
+        Some(file) => file,
+    };
+    let text = std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;
+    let (style, errors) = Style::parse(&text);
+    errors.iter().for_each(|error| eprintln!("{file}: {error}"));
+    if style.rules().is_empty() { Err(tr!("{path} is not a map style", path = file).into()) } else { Ok(style) }
+}
+
+fn serve(path: &Path, port: u16, reach: Reach, style: Option<&str>) -> Outcome {
+    let style = read_style(style)?;
     let world = Arc::new(World::open(path)?);
+    let mut fonts = Fonts::new();
+    fonts.add_system();
+    let limits = TileLimits { file: tile_file(), ..Default::default() };
+    let tiles = Arc::new(Tiles::with(world.clone(), style, fonts, Icons::default(), limits)?);
     let (name, open_owners) = {
         let snapshot = world.read()?;
         let owners: Vec<String> = snapshot.users()?.into_iter().filter(server::needs_no_password).map(|user| user.name).collect();
         (snapshot.settings()?.name, owners)
     };
-    let server = Server::start(world, Options { port, reach, ..Default::default() })?;
+    let server = Server::start_with(world, Options { port, reach, ..Default::default() }, Extras { tiles: Some(tiles), ..Default::default() })?;
     println!("{}", tr!("{world} is served at {address}", world = name, address = server.address()));
     if reach == Reach::Network {
         match server.network_address() {
@@ -217,14 +255,14 @@ mod tests {
     fn commands_are_read() {
         assert_eq!(read("new w.landleft --name Bréval --land --owner mvan"), Some(Ok(Command::New { world: "w.landleft".into(), name: Some("Bréval".into()), base: Base::Land, owner: Some("mvan".into()) })));
         assert_eq!(read("import w.landleft a.osm.pbf"), Some(Ok(Command::Import { world: "w.landleft".into(), file: "a.osm.pbf".into() })));
-        assert_eq!(read("serve w.landleft"), Some(Ok(Command::Serve { world: "w.landleft".into(), port: 8080, reach: Reach::ThisComputer })));
-        assert_eq!(read("serve --network --port 81 w.landleft"), Some(Ok(Command::Serve { world: "w.landleft".into(), port: 81, reach: Reach::Network })));
+        assert_eq!(read("serve w.landleft"), Some(Ok(Command::Serve { world: "w.landleft".into(), port: 8080, reach: Reach::ThisComputer, style: None })));
+        assert_eq!(read("serve --network --port 81 --style my.style w.landleft"), Some(Ok(Command::Serve { world: "w.landleft".into(), port: 81, reach: Reach::Network, style: Some("my.style".into()) })));
         assert_eq!(read("password w.landleft alice"), Some(Ok(Command::Password { world: "w.landleft".into(), user: "alice".into() })));
         for window in ["", "--welcome", "--lang fr", "world.landleft"] {
             assert_eq!(read(window), None, "{window}");
         }
         // an option of another command, a missing or superfluous word
-        for wrong in ["new", "new a b", "import a", "serve a --land", "serve a --port x", "serve a --port", "serve a --port 70000", "password a", "password a b c", "new a --lang xx"] {
+        for wrong in ["new", "new a b", "import a", "serve a --land", "serve a --port x", "serve a --style", "serve a --port", "serve a --port 70000", "password a", "password a b c", "new a --lang xx"] {
             assert!(matches!(read(wrong), Some(Err(_))), "{wrong}");
         }
     }
