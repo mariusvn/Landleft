@@ -41,6 +41,8 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Publish", "Publier"),
     ("Discard Changes", "Abandonner les changements"),
     ("Open the Text File", "Ouvrir le fichier texte"),
+    ("Server…", "Serveur…"),
+    ("Start or Stop the Server", "Démarrer ou arrêter le serveur"),
     ("Start the Server", "Démarrer le serveur"),
     ("Open to My Network", "Ouvrir à mon réseau"),
     ("Connect an Editor…", "Connecter un éditeur…"),

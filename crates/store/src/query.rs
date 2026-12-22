@@ -162,9 +162,38 @@ impl Db {
         self.first("SELECT value FROM setting WHERE name=?", [name], |row| Ok(row.get(0)?))?.ok_or_else(|| Error::Damaged(format!("no setting {name}")))
     }
 
+    /// None: never chosen, or in a world made before it existed.
+    fn chosen<T: rusqlite::types::FromSql>(&self, name: &str) -> Result<Option<T>> {
+        Ok(self.first("SELECT value FROM setting WHERE name=?", [name], |row| Ok(row.get::<_, Option<T>>(0)?))?.flatten())
+    }
+
     pub fn settings(&self) -> Result<Settings> {
         let base: String = self.setting("base")?;
-        Ok(Settings { name: self.setting("name")?, base: if base == Base::Land.code() { Base::Land } else { Base::Ocean } })
+        let first_view: Option<String> = self.chosen("first_view")?;
+        Ok(Settings {
+            name: self.setting("name")?,
+            base: if base == Base::Land.code() { Base::Land } else { Base::Ocean },
+            credit: self.chosen("credit")?.unwrap_or_default(),
+            licence: self.chosen("licence")?.unwrap_or_default(),
+            first_view: first_view.and_then(|view| view.split('/').map(|number| number.parse().ok()).collect::<Option<Vec<f64>>>()?.try_into().ok()),
+            largest_area: self.chosen("largest_area")?,
+            most_nodes: self.chosen("most_nodes")?,
+        })
+    }
+
+    /// What must be shown with the map: the credit and licence of the settings; without them, for a world filled from a file,
+    /// OpenStreetMap's, where such files most often come from. Empty for a world of one's own.
+    pub fn credit(&self) -> Result<String> {
+        let settings = self.settings()?;
+        let said: Vec<&str> = [settings.credit.trim(), settings.licence.trim()].into_iter().filter(|text| !text.is_empty()).collect();
+        if !said.is_empty() {
+            return Ok(said.join(" · "));
+        }
+        // only an empty world can be filled from a file: that was its first upload
+        let first = self.first("SELECT changeset FROM revision WHERE id=1", [], |row| Ok(row.get::<_, i64>(0)?))?;
+        let first = first.map(|id| self.changeset(id)).transpose()?.flatten();
+        let is_imported = first.is_some_and(|changeset| changeset.tags.iter().any(|(key, value)| key == "comment" && value.starts_with("Import of ")));
+        Ok(if is_imported { i18n::tr!("Data © OpenStreetMap contributors").into() } else { String::new() })
     }
 
     /// Kept up to date by each upload: costs nothing to read.

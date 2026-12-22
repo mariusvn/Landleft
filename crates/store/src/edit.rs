@@ -1,6 +1,6 @@
 use crate::query::{counted_value, data_to_blob, Db};
 use crate::types::*;
-use crate::world::Base;
+use crate::world::{Base, Settings};
 use crate::{blob, square, Error, Result};
 use std::collections::{BTreeSet, HashMap};
 use std::sync::MutexGuard;
@@ -68,6 +68,18 @@ impl<'w> Edit<'w> {
 
     pub fn rename_world(&mut self, name: &str) -> Result<()> {
         self.0.execute("UPDATE setting SET value=? WHERE name='name'", [name])?;
+        Ok(())
+    }
+
+    /// All of them but the base, which `set_base` explains.
+    pub fn set_settings(&mut self, settings: &Settings) -> Result<()> {
+        let mut set = self.0.prepare("INSERT OR REPLACE INTO setting VALUES(?, ?)")?;
+        set.execute(("name", &settings.name))?;
+        set.execute(("credit", &settings.credit))?;
+        set.execute(("licence", &settings.licence))?;
+        set.execute(("first_view", settings.first_view.map(|[zoom, lat, lon]| format!("{zoom}/{lat}/{lon}"))))?;
+        set.execute(("largest_area", settings.largest_area))?;
+        set.execute(("most_nodes", settings.most_nodes))?;
         Ok(())
     }
 

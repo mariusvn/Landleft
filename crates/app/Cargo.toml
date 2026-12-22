@@ -16,6 +16,7 @@ eframe = { version = "0.34", default-features = false, features = ["wgpu", "defa
 egui = "0.34"
 egui_extras = { version = "0.34", default-features = false, features = ["svg"] }
 env_logger = "0.11"
+form_urlencoded = "1"
 # letters without their accents; idna already brings it
 icu_normalizer = "2"
 jiff = "1"

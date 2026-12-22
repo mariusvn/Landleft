@@ -55,13 +55,16 @@ pub fn run(serve: Serve) -> Outcome {
     let usual = TileLimits::default();
     let limits = TileLimits { file: tile_file(), cores: serve.cores.unwrap_or(usual.cores), memory: serve.tile_memory.map_or(usual.memory, |megabytes| megabytes << 20), ..usual };
     let tiles = Arc::new(Tiles::with(world.clone(), style, Fonts::usual(), Icons::default(), limits)?);
-    let (name, open_owners) = {
+    let (settings, open_owners) = {
         let snapshot = world.read()?;
         let owners: Vec<String> = snapshot.users()?.into_iter().filter(server::needs_no_password).map(|user| user.name).collect();
-        (snapshot.settings()?.name, owners)
+        (snapshot.settings()?, owners)
     };
-    let server = Server::start_with(world, serve.options, Extras { tiles: Some(tiles), certificate, ..Default::default() })?;
-    println!("{}", tr!("{world} is served at {address}", world = name, address = server.address()));
+    // a limit that is not given, or is the usual one, is for the world to choose
+    let (asked, of_world, usual) = (serve.options.limits, Limits::of(&settings), Limits::default());
+    let limits = Limits { area: if asked.area == usual.area { of_world.area } else { asked.area }, nodes: if asked.nodes == usual.nodes { of_world.nodes } else { asked.nodes } };
+    let server = Server::start_with(world, Options { limits, ..serve.options }, Extras { tiles: Some(tiles), certificate, ..Default::default() })?;
+    println!("{}", tr!("{world} is served at {address}", world = settings.name, address = server.address()));
     if serve.options.reach == Reach::Network {
         match server.network_address() {
             Some(address) => println!("{}", tr!("For the other computers: {address}", address = address)),

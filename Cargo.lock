@@ -2731,6 +2731,7 @@ dependencies = [
  "egui",
  "egui_extras",
  "env_logger",
+ "form_urlencoded",
  "i18n",
  "icu_normalizer",
  "jiff",

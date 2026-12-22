@@ -7,7 +7,7 @@ use i18n::tr;
 use map::{Fonts, Icons, TileLimits, Tiles};
 use std::path::PathBuf;
 use std::sync::Arc;
-use store::{ChangesetFilter, World};
+use store::{World};
 
 pub const USAGE: &str = "       landleft export <world.landleft> <folder|file.mbtiles|file.pmtiles|...> [--what <kind>] [--zoom 0-14] [--fine]
                        [--area west,south,east,north] [--style <atlas|chart|night|file.style>] [--estimate]";
@@ -60,8 +60,7 @@ pub fn run(export: Export) -> Outcome {
     let style = export.style.as_deref().map(read_style).transpose()?;
     let tiles = Tiles::with(world.clone(), style, Fonts::usual(), Icons::default(), TileLimits::default())?;
     let style = tiles.style(&tiles.styles().swap_remove(0).0).ok_or("no style")?;
-    let changesets = world.read()?.changesets(&ChangesetFilter::default(), i64::MAX as usize)?;
-    let credit = crate::open_world::is_imported(&changesets).then(|| crate::export::OSM_CREDIT.to_string());
+    let credit = Some(world.read()?.credit()?).filter(|credit| !credit.is_empty());
     let area = export.area.map(|[west, south, east, north]| frame_of([spot_of(north, west), spot_of(south, east)]));
     let order = Order { world, style, choices: export.choices, area, credit };
     if export.is_estimate {

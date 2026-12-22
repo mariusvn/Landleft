@@ -24,23 +24,12 @@ fn at_moment(uploads: &[(Revision, Millis)], moment: Millis) -> Option<Revision>
     (at + 1 < uploads.len()).then(|| uploads[at].0)
 }
 
-/// In the time of this computer.
-pub fn date_text(at: Millis) -> String {
-    let Ok(at) = jiff::Timestamp::from_millisecond(at) else { return String::new() };
-    let at = at.to_zoned_datetime(jiff::tz::TimeZone::system());
-    tr!("{day} {month} {year}, {time}", day = at.day(), month = month_name(at.month()), year = at.year(), time = format!("{:02}:{:02}", at.hour(), at.minute()))
+fn local(at: Millis) -> Option<jiff::ZonedDateTime> {
+    Some(jiff::Timestamp::from_millisecond(at).ok()?.to_zoned_datetime(jiff::tz::TimeZone::system()))
 }
 
-/// Without the time, and without the year when it is this one.
-pub fn day_text(at: Millis) -> String {
-    let local = |at: Millis| jiff::Timestamp::from_millisecond(at).map(|at| at.to_zoned_datetime(jiff::tz::TimeZone::system()));
-    let (Ok(at), Ok(now)) = (local(at), local(store::now())) else { return String::new() };
-    let day = format!("{} {}", at.day(), month_name(at.month()));
-    if at.year() == now.year() { day } else { format!("{day} {}", at.year()) }
-}
-
-fn month_name(month: i8) -> &'static str {
-    match month {
+fn month_name(at: &jiff::ZonedDateTime) -> &'static str {
+    match at.month() {
         1 => tr!("January"),
         2 => tr!("February"),
         3 => tr!("March"),
@@ -53,6 +42,48 @@ fn month_name(month: i8) -> &'static str {
         10 => tr!("October"),
         11 => tr!("November"),
         _ => tr!("December"),
+    }
+}
+
+/// In the time of this computer, as all that follow.
+pub fn date_text(at: Millis) -> String {
+    let Some(date) = local(at) else { return String::new() };
+    tr!("{day} {month} {year}, {time}", day = date.day(), month = month_name(&date), year = date.year(), time = time_text(at))
+}
+
+/// Without the time, and without the year when it is this one.
+pub fn day_text(at: Millis) -> String {
+    let (Some(at), Some(now)) = (local(at), local(store::now())) else { return String::new() };
+    let day = format!("{} {}", at.day(), month_name(&at));
+    if at.year() == now.year() { day } else { format!("{day} {}", at.year()) }
+}
+
+pub fn time_text(at: Millis) -> String {
+    local(at).map_or(String::new(), |at| format!("{:02}:{:02}", at.hour(), at.minute()))
+}
+
+/// As short as it can be told: "Today 16:38", "18 December 22:31".
+pub fn short_date_text(at: Millis) -> String {
+    let (Some(date), Some(now)) = (local(at), local(store::now())) else { return String::new() };
+    let time = time_text(at);
+    if date.date() == now.date() {
+        tr!("Today {time}", time = time)
+    } else if now.date().yesterday().is_ok_and(|yesterday| date.date() == yesterday) {
+        tr!("Yesterday {time}", time = time)
+    } else if date.year() == now.year() {
+        tr!("{day} {month} {time}", day = date.day(), month = month_name(&date), time = time)
+    } else {
+        date_text(at)
+    }
+}
+
+/// "2 minutes ago" for what is recent.
+pub fn ago_text(at: Millis) -> String {
+    match (store::now() - at) / 60_000 {
+        ..1 => tr!("just now").into(),
+        1 => tr!("a minute ago").into(),
+        minutes @ 2..60 => tr!("{count} minutes ago", count = minutes),
+        _ => short_date_text(at),
     }
 }
 
@@ -167,6 +198,9 @@ impl App {
             painter.circle_filled(pos2(x, axis.top()), 4.0, theme::WARN);
         }
         response.on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
+        if let Some(revision) = self.restore_flags(ui, axis, x_of) {
+            wanted = (revision < last.0).then_some(revision);
+        }
         if wanted != shown {
             self.show_past(wanted);
         }

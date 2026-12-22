@@ -12,6 +12,9 @@ use std::time::Duration;
 const IDLE_READERS: usize = 8;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// Those that older worlds receive when they are opened.
+const LATER_TABLES: [&str; 4] = [styles::TABLES, dictionary::TABLES, saved_view::TABLES, restore::TABLES];
+
 /// How SQLite can undo what was not committed.
 pub(crate) enum Journal {
     /// New pages are written apart, then copied: readers and the writer do not wait for each other. The normal one.
@@ -43,10 +46,18 @@ pub struct NewWorld<'a> {
     pub owner: &'a str,
 }
 
-#[derive(Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Debug)]
 pub struct Settings {
     pub name: String,
     pub base: Base,
+    /// Whose data these are, and their licence, as their readers see them. Empty: not said, see `Db::credit`.
+    pub credit: String,
+    pub licence: String,
+    /// Where a first visit starts: zoom, latitude, longitude. None: around what is drawn.
+    pub first_view: Option<[f64; 3]>,
+    /// What an editor may download at once: square degrees, and nodes. None: as on openstreetmap.org.
+    pub largest_area: Option<f64>,
+    pub most_nodes: Option<u32>,
 }
 
 /// An open world file. Shared between threads: any number of `Snapshot`s at once, one `Edit` at a time.
@@ -91,12 +102,13 @@ impl World {
     fn fill(path: &Path, new: &NewWorld) -> Result<()> {
         let db = Connection::open(path)?;
         db.execute_batch(&format!(
-            "PRAGMA page_size=8192; PRAGMA journal_mode=WAL; BEGIN; PRAGMA application_id={}; PRAGMA user_version={}; {} {} {}",
+            "PRAGMA page_size=8192; PRAGMA journal_mode=WAL; BEGIN; PRAGMA application_id={}; PRAGMA user_version={}; {} {} {} {}",
             schema::APPLICATION_ID,
             schema::VERSION,
             schema::TABLES,
             schema::NODE_SQUARE_INDEX,
-            schema::SHAPE_OBJECT_INDEX
+            schema::SHAPE_OBJECT_INDEX,
+            LATER_TABLES.concat()
         ))?;
         let mut setting = db.prepare("INSERT INTO setting VALUES(?, ?)")?;
         setting.execute(("name", new.name))?;
@@ -124,9 +136,7 @@ impl World {
         let world = World { path: path.into(), id: db.setting("id")?, writer: Mutex::new(db), readers: Mutex::new(Vec::new()) };
         // an import that was cut short leaves the other journal
         world.set_journal(Journal::Wal)?;
-        for tables in [styles::TABLES, dictionary::TABLES, saved_view::TABLES, restore::TABLES] {
-            lock(&world.writer).0.execute_batch(tables)?;
-        }
+        lock(&world.writer).0.execute_batch(&LATER_TABLES.concat())?;
         Ok(world)
     }
 
@@ -160,6 +170,37 @@ impl World {
     /// Tells this world from all others, whatever its name, its file or the address where it is served. Copies share it.
     pub fn id(&self) -> &str {
         &self.id
+    }
+
+    /// Copies the world as it is now into a new file; editors may go on meanwhile. `separate`: the copy gets this name and is
+    /// another world for editors, which will not mix the data of the two; otherwise it is the same one, put aside.
+    pub fn duplicate(&self, to: &Path, separate: Option<&str>) -> Result<()> {
+        if to.exists() {
+            return Err(Error::AlreadyExists(to.into()));
+        }
+        // under another name until it is whole
+        let mut partial = to.as_os_str().to_owned();
+        partial.push(".part");
+        let partial = PathBuf::from(partial);
+        let copy = || -> Result<()> {
+            let _ = std::fs::remove_file(&partial);
+            // SQLite makes this copy outside any transaction
+            connect(&self.path, OpenFlags::SQLITE_OPEN_READ_ONLY, 16384)?.0.execute("VACUUM INTO ?", [partial.to_string_lossy()])?;
+            if let Some(name) = separate {
+                let copy = Connection::open(&partial)?;
+                copy.execute_batch("BEGIN")?;
+                copy.execute("UPDATE setting SET value=? WHERE name='name'", [name])?;
+                copy.execute("UPDATE setting SET value=lower(hex(randomblob(16))) WHERE name='id'", [])?;
+                copy.execute_batch("COMMIT")?;
+            }
+            std::fs::File::options().write(true).open(&partial)?.sync_all()?;
+            Ok(std::fs::rename(&partial, to)?)
+        };
+        let copied = copy();
+        if copied.is_err() {
+            let _ = std::fs::remove_file(&partial);
+        }
+        copied
     }
 
     /// The world as it is now, whatever is uploaded while it is being read. Keep it for one answer, not for hours: the

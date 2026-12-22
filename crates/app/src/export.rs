@@ -45,9 +45,6 @@ pub struct Format {
     pub extension: Option<&'static str>,
 }
 
-/// The licence of OpenStreetMap asks for these words, in English.
-pub const OSM_CREDIT: &str = "© OpenStreetMap contributors";
-
 pub static KINDS: [Kind; 1] = [tiles::KIND];
 
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
@@ -318,7 +315,7 @@ impl App {
         };
         let styles = world.tiles.styles();
         let style = world.tiles.style(&styles.get(state.style).or(styles.first())?.0)?;
-        let credit = world.content.is_imported.then(|| OSM_CREDIT.to_string());
+        let credit = Some(world.content.credit.clone()).filter(|credit| !credit.is_empty());
         Some(Order { world: world.world.clone(), style, choices: state.choices.clone(), area: area.map(frame_of), credit })
     }
 

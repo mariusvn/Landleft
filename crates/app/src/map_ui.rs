@@ -33,8 +33,8 @@ pub fn show(world: &mut OpenWorld, ui: &mut Ui, mode: Action, zoom_box: &mut Opt
         painter.rect(Rect::from_two_pos(start, end), 0.0, theme::ACCENT.gamma_multiply(0.15), Stroke::new(1.0_f32, theme::ACCENT), StrokeKind::Middle);
     }
     scale_bar(&painter, &view);
-    if world.content.is_imported {
-        credit(&painter, rect);
+    if !world.content.credit.is_empty() {
+        credit(&painter, rect, &world.content.credit);
     }
     if world.past.is_some() {
         painter.rect_stroke(rect, 0.0, Stroke::new(2.0_f32, theme::WARN), StrokeKind::Inside);
@@ -157,8 +157,8 @@ fn scale_bar(painter: &egui::Painter, view: &MapView) {
     painter.add(Shape::line(vec![pos2(left, top), pos2(left, bottom), pos2(right, bottom), pos2(right, top)], Stroke::new(1.0_f32, theme::ICON)));
 }
 
-fn credit(painter: &egui::Painter, map: Rect) {
-    let text = painter.layout_no_wrap(tr!("Data © OpenStreetMap contributors").into(), FontId::proportional(11.0), theme::MENU_TEXT);
+fn credit(painter: &egui::Painter, map: Rect, text: &str) {
+    let text = painter.layout(text.into(), FontId::proportional(11.0), theme::MENU_TEXT, map.width() / 2.0);
     let size = text.size() + vec2(18.0, 8.0);
     let area = Rect::from_min_size(map.right_bottom() - vec2(10.0, 10.0) - size, size);
     overlay_box(painter, area);

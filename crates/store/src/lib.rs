@@ -30,6 +30,7 @@ pub use edit::Edit;
 pub use error::{Error, Result};
 pub use import::{ImportReport, Step};
 pub use people::{NewUser, Role, Token, User};
+pub use restore::{Left, LeftBecause, RestorePoint, Undo};
 pub use query::{counted_value, Changeset, ChangesetFilter, Counts, Db, MapData, RevisionInfo};
 pub use styles::{Published, StoredStyle};
 pub use shape::rules::{first_zoom, is_area};

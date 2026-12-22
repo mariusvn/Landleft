@@ -1,14 +1,368 @@
-//! The server of the open world, and Connect an Editor.
+//! The server of the open world: starting and stopping it, its dialog, who is connected.
 
+use crate::action::Action;
+use crate::app::App;
+use crate::connect::{self, ConnectDialog};
+use crate::job::Task;
+use crate::reading::Reading;
+use crate::timeline::time_text;
 use crate::tool::Tool;
+use egui::{Context, Key, Ui};
+use i18n::tr;
+use server::{Deed, Extras, Limits, Options, Reach, Server, StartError, Visitor};
+use std::path::PathBuf;
+use std::thread::JoinHandle;
+use store::Millis;
+use ui::dialog::{self, ButtonKind, DialogHeader};
+use ui::icons::icon;
 
-pub const TOOL: Tool = Tool { ..Tool::NONE };
+/// Someone unseen for longer is gone: editors only speak to the server when they download or upload.
+const CONNECTED: Millis = 15 * 60 * 1000;
+const USUAL_PORT: u16 = 8080;
 
-#[derive(Default)]
-pub struct State {}
-impl crate::app::App {
-    /// Of the page of the running server; None while it is stopped. To be filled by block W1.
+pub const TOOL: Tool = Tool {
+    actions: &[Action::ServerSettings, Action::ToggleServer, Action::ConnectEditor],
+    run: |app, ctx, action| match action {
+        Action::ServerSettings => app.tools.serving.is_dialog_open = true,
+        Action::ToggleServer if app.tools.serving.is_on() => app.tools.serving.stop(),
+        Action::ToggleServer => app.start_server(ctx),
+        _ => app.open_connect_dialog(),
+    },
+    frame: |app, ctx| app.serving_frame(ctx),
+    on_world: |app, ctx| {
+        app.tools.serving.connect = None;
+        let comes_back = app.world.is_some() && std::mem::take(&mut app.tools.serving.comes_back);
+        if comes_back || app.world.is_some() && app.tools.serving.starts_with_world {
+            app.start_server(ctx);
+        }
+    },
+    is_busy: |app| app.tools.serving.starting.is_running(),
+    preferences: |app, ui| {
+        dialog::label(ui, tr!("Server"));
+        ui.checkbox(&mut app.tools.serving.starts_with_world, tr!("Start it with the world"));
+        ui.end_row();
+    },
+    restore: |app, storage| {
+        app.tools.serving.port = storage.get_string("server_port").and_then(|port| port.parse().ok()).unwrap_or(USUAL_PORT);
+        app.tools.serving.starts_with_world = storage.get_string("server_at_start").as_deref() == Some("on");
+    },
+    save: |app, storage| {
+        storage.set_string("server_port", app.tools.serving.port.to_string());
+        storage.set_string("server_at_start", if app.tools.serving.starts_with_world { "on" } else { "off" }.into());
+    },
+    ..Tool::NONE
+};
+
+enum Started {
+    Running(Server),
+    PortUsed { port: u16, next: Option<u16> },
+}
+
+/// What was asked for while people are connected.
+pub enum Leaving {
+    CloseWindow,
+    CloseWorld,
+    OpenAnother(Task, PathBuf),
+}
+
+pub struct State {
+    /// Since when it runs.
+    pub server: Option<(Server, Millis)>,
+    starting: Reading<Result<Started, String>>,
+    /// It finishes the requests in progress.
+    stopping: Option<JoinHandle<()>>,
+    port: u16,
+    starts_with_world: bool,
+    /// The world only closes to be filled from a file: its server starts again with it.
+    pub comes_back: bool,
+    is_dialog_open: bool,
+    /// The port that is used, and the next free one.
+    port_used: Option<(u16, Option<u16>)>,
+    leaving: Option<Leaving>,
+    pub connect: Option<ConnectDialog>,
+}
+
+impl Default for State {
+    fn default() -> State {
+        State {
+            server: None,
+            starting: Reading::default(),
+            stopping: None,
+            port: USUAL_PORT,
+            starts_with_world: false,
+            comes_back: false,
+            is_dialog_open: false,
+            port_used: None,
+            leaving: None,
+            connect: None,
+        }
+    }
+}
+
+impl State {
+    /// Running, or about to.
+    pub fn is_on(&self) -> bool {
+        self.server.is_some() || self.starting.is_running()
+    }
+
+    /// For whoever closes its world: the server is to be dropped before.
+    pub fn take_server(&mut self) -> Option<Server> {
+        if let Some(Ok(Started::Running(server))) = std::mem::take(&mut self.starting).wait() {
+            return Some(server);
+        }
+        self.server.take().map(|running| running.0)
+    }
+
+    fn stop(&mut self) {
+        let Some(server) = self.take_server() else { return };
+        self.wait_for_stop();
+        self.stopping = Some(std::thread::spawn(move || server.stop()));
+    }
+
+    pub fn wait_for_stop(&mut self) {
+        if let Some(stopping) = self.stopping.take() {
+            let _ = stopping.join();
+        }
+    }
+
+    pub fn visitors(&self) -> Vec<Visitor> {
+        self.server.as_ref().map(|running| running.0.visitors()).unwrap_or_default()
+    }
+
+    /// Programs seen lately, but for browsers that only look at the map.
+    fn editors(&self) -> Vec<Visitor> {
+        self.visitors().into_iter().filter(|visitor| visitor.last_deed != Deed::LookedAtMap && store::now() - visitor.at < CONNECTED).collect()
+    }
+}
+
+/// "rosm, alice".
+fn visitor_text(visitor: &Visitor) -> String {
+    let program = if visitor.program.is_empty() { visitor.address.to_string() } else { visitor.program.clone() };
+    visitor.user.as_ref().map_or(program.clone(), |user| format!("{program}, {user}"))
+}
+
+/// People, or their programs when they did not log in; each once.
+fn names_of(editors: &[Visitor]) -> Vec<String> {
+    let mut names: Vec<String> = editors.iter().map(|visitor| visitor.user.clone().unwrap_or_else(|| visitor_text(visitor))).collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
+fn listed(names: &[String]) -> String {
+    match names {
+        [first @ .., last] if !first.is_empty() => tr!("{names} and {name}", names = first.join(", "), name = last),
+        _ => names.concat(),
+    }
+}
+
+impl App {
+    /// Where editors find the open world; None while its server is off.
     pub fn server_address(&self) -> Option<String> {
-        None
+        self.tools.serving.server.as_ref().map(|(server, _)| server.network_address().unwrap_or_else(|| server.address()))
+    }
+
+    pub fn start_server(&mut self, ctx: &Context) {
+        let Some(world) = self.world.as_ref().filter(|_| !self.tools.serving.is_on()) else { return };
+        let (world, tiles, port, stopping) = (world.world.clone(), world.tiles.clone(), self.tools.serving.port, self.tools.serving.stopping.take());
+        self.tools.serving.starting = Reading::start(ctx, move || {
+            // it may still hold the port
+            if let Some(stopping) = stopping {
+                let _ = stopping.join();
+            }
+            let settings = world.read().and_then(|snapshot| snapshot.settings()).map_err(|e| e.to_string())?;
+            let options = Options { port, reach: Reach::ThisComputer, limits: Limits::of(&settings), ..Default::default() };
+            match Server::start_with(world, options, Extras { tiles: Some(tiles), ..Default::default() }) {
+                Ok(server) => Ok(Started::Running(server)),
+                Err(StartError::PortInUse(port)) => Ok(Started::PortUsed { port, next: server::next_free_port(options) }),
+                Err(e) => Err(e.to_string()),
+            }
+        });
+    }
+
+    /// Whether nobody is connected; else asks first, and does it later.
+    pub fn may_leave(&mut self, leaving: Leaving) -> Result<(), ()> {
+        if self.tools.serving.editors().is_empty() {
+            return Ok(());
+        }
+        self.tools.serving.leaving = Some(leaving);
+        Err(())
+    }
+
+    /// The server's cell of the status bar.
+    pub fn server_cell_text(&self) -> String {
+        let serving = &self.tools.serving;
+        match (&serving.server, serving.editors().len()) {
+            (None, _) if serving.starting.is_running() => tr!("Starting…").into(),
+            (None, _) => tr!("Server stopped").into(),
+            (_, count) => tr!("Running · {count} connected", count = count),
+        }
+    }
+
+    fn serving_frame(&mut self, ctx: &Context) {
+        match self.tools.serving.starting.finished() {
+            Some(Ok(Started::Running(server))) => self.tools.serving.server = Some((server, store::now())),
+            Some(Ok(Started::PortUsed { port, next })) => self.tools.serving.port_used = Some((port, next)),
+            Some(Err(e)) => self.status = Some((tr!("The server cannot start: {error}", error = e), true)),
+            None => {}
+        }
+        if ctx.input(|input| input.viewport().close_requested()) && self.may_leave(Leaving::CloseWindow).is_err() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        }
+        self.server_dialog(ctx);
+        connect::show(self, ctx);
+        self.port_dialog(ctx);
+        self.leaving_dialog(ctx);
+    }
+
+    fn server_dialog(&mut self, ctx: &Context) {
+        if !self.tools.serving.is_dialog_open {
+            return;
+        }
+        let header = DialogHeader::new(tr!("Server")).icon(icon!("cloud-sync"), dialog::ICON_BLUE);
+        let (_, x_clicked) = dialog::modal(ctx, "server", 510.0, header, |ui| {
+            dialog::body(ui, |ui| {
+                egui::Grid::new("server").num_columns(2).min_col_width(104.0).spacing([16.0, 8.0]).show(ui, |ui| self.server_rows(ui));
+                ui.add_space(4.0);
+                let visitors = self.tools.serving.visitors();
+                if visitors.is_empty() {
+                    dialog::hint(ui, tr!("Nobody has used the server since it started."));
+                } else {
+                    egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
+                        dialog::list_box(ui, |ui| {
+                            for (i, visitor) in visitors.iter().enumerate() {
+                                dialog::row(ui, i == 0, None, &visitor_text(visitor), false, &format!("{}, {}", visitor.last_deed, time_text(visitor.at)));
+                            }
+                        })
+                    });
+                }
+            });
+            dialog::footer(ui, |ui| {
+                self.footer_button(ui, Action::ConnectEditor);
+                dialog::spacer(ui, 200.0);
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    self.footer_button(ui, Action::Users);
+                    self.footer_button(ui, Action::ActivityLog);
+                });
+            });
+        });
+        // another dialog was asked for
+        let is_left = self.pending.iter().any(|action| matches!(action, Action::ConnectEditor | Action::Users | Action::ActivityLog));
+        if x_clicked || is_left || ctx.input(|input| input.key_pressed(Key::Escape)) {
+            self.tools.serving.is_dialog_open = false;
+        }
+    }
+
+    /// A button that asks for an action, under a dialog or a panel.
+    pub fn footer_button(&mut self, ui: &mut Ui, action: Action) {
+        use ui::keymap::Action as _;
+        let unavailable = self.unavailable(action);
+        if dialog::button(ui, action.label(), ButtonKind::Plain, unavailable.is_none()).on_disabled_hover_text(unavailable.unwrap_or_default()).clicked() {
+            self.pending.push(action);
+        }
+    }
+
+    fn server_rows(&mut self, ui: &mut Ui) {
+        dialog::label(ui, tr!("State"));
+        ui.horizontal(|ui| {
+            let serving = &self.tools.serving;
+            let state = match &serving.server {
+                Some((_, since)) => tr!("Running since {time}", time = time_text(*since)),
+                None if serving.starting.is_running() => tr!("Starting…").into(),
+                None => tr!("Stopped").into(),
+            };
+            ui.label(state);
+            let is_on = serving.is_on();
+            let unavailable = self.unavailable(Action::ToggleServer);
+            if dialog::button(ui, if is_on { tr!("Stop") } else { tr!("Start") }, ButtonKind::Plain, unavailable.is_none()).on_disabled_hover_text(unavailable.unwrap_or_default()).clicked() {
+                self.pending.push(Action::ToggleServer);
+            }
+        });
+        ui.end_row();
+        if let Some((server, _)) = &self.tools.serving.server {
+            connect::value_to_copy(ui, tr!("Address"), &server.address());
+        } else {
+            dialog::label(ui, tr!("Port"));
+            ui.add_enabled(!self.tools.serving.starting.is_running(), egui::DragValue::new(&mut self.tools.serving.port).range(1..=u16::MAX).speed(0.2));
+            ui.end_row();
+        }
+        dialog::label(ui, tr!("Who can reach it"));
+        ui.label(tr!("This computer"));
+        ui.end_row();
+    }
+
+    fn port_dialog(&mut self, ctx: &Context) {
+        let Some((port, next)) = self.tools.serving.port_used else { return };
+        let title = tr!("Port {port} is already used", port = port);
+        let (choice, x_clicked) = dialog::modal(ctx, "port_used", 510.0, DialogHeader::new(&title), |ui| {
+            dialog::body(ui, |ui| match next {
+                Some(next) => {
+                    ui.label(tr!("Another program on this computer answers there. landleft can use {port} instead.", port = next));
+                    dialog::hint(ui, tr!("Editors already connected will need the new address: {address}", address = format!("http://127.0.0.1:{next}")));
+                }
+                None => {
+                    ui.label(tr!("Another program on this computer answers there. Choose another port in the Server dialog."));
+                }
+            });
+            dialog::footer(ui, |ui| {
+                let leave = dialog::button(ui, tr!("Leave the Server Off"), ButtonKind::Plain, true).clicked().then_some(None);
+                let use_next = next.filter(|next| dialog::button(ui, &tr!("Use {port}", port = next), ButtonKind::Primary, true).clicked());
+                leave.or(use_next.map(Some))
+            })
+        });
+        if let Some(Some(next)) = choice {
+            self.tools.serving.port = next;
+            self.start_server(ctx);
+        }
+        if choice.is_some() || x_clicked || ctx.input(|input| input.key_pressed(Key::Escape)) {
+            self.tools.serving.port_used = None;
+        }
+    }
+
+    fn leaving_dialog(&mut self, ctx: &Context) {
+        if self.tools.serving.leaving.is_none() {
+            return;
+        }
+        let names = names_of(&self.tools.serving.editors());
+        let title = if names.len() > 1 { tr!("{count} people are connected", count = names.len()) } else { tr!("Someone is connected").into() };
+        let (stops, x_clicked) = dialog::modal(ctx, "leaving", 510.0, DialogHeader::new(&title), |ui| {
+            dialog::body(ui, |ui| {
+                let world = self.world.as_ref().map_or("", |world| &world.name);
+                ui.label(tr!("Working on {world}: {names}. If the server stops, their next upload will fail.", world = world, names = listed(&names)));
+            });
+            dialog::footer(ui, |ui| {
+                let cancelled = dialog::button(ui, tr!("Cancel"), ButtonKind::Plain, true).clicked().then_some(false);
+                cancelled.or(dialog::button(ui, tr!("Stop the Server"), ButtonKind::Danger, true).clicked().then_some(true))
+            })
+        });
+        if stops.is_none() && !x_clicked && !ctx.input(|input| input.key_pressed(Key::Escape)) {
+            return;
+        }
+        let Some(leaving) = self.tools.serving.leaving.take().filter(|_| stops == Some(true)) else { return };
+        self.tools.serving.stop();
+        match leaving {
+            Leaving::CloseWindow => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Leaving::CloseWorld => self.pending.push(Action::CloseWorld),
+            Leaving::OpenAnother(task, path) => self.start(ctx, task, path),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn people_are_named_once() {
+        let visitor = |user: Option<&str>, program: &str| Visitor {
+            user: user.map(str::to_string),
+            program: program.into(),
+            address: std::net::Ipv4Addr::LOCALHOST.into(),
+            last_deed: Deed::DownloadedArea,
+            at: 0,
+        };
+        let names = names_of(&[visitor(Some("mvan"), "rosm"), visitor(Some("alice"), "JOSM"), visitor(Some("mvan"), "JOSM"), visitor(None, "rosm"), visitor(None, "")]);
+        assert_eq!(names, ["127.0.0.1", "alice", "mvan", "rosm"]);
+        assert_eq!((listed(&names[..1]), listed(&names[1..])), ("127.0.0.1".into(), "alice, mvan and rosm".into()));
     }
 }

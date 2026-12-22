@@ -4,6 +4,7 @@ use crate::action::Action;
 use crate::job::{Done, Job, Task};
 use crate::open_world::{first_view, LeftViews, OpenWorld};
 use crate::panels::{self, Layout};
+use crate::serving::Leaving;
 use crate::tool::{self, Tool};
 use crate::view::{lat_lon, spot_of, Spot};
 use crate::{map_ui, welcome, Args};
@@ -26,7 +27,6 @@ const MODES: [Action; 6] = [Action::ModeInspect, Action::ModeStylePicker, Action
 const OSM_EXTENSIONS: [&str; 5] = ["osm", "pbf", "xml", "gz", "bz2"];
 
 pub struct App {
-    #[allow(dead_code)] // until a tool keeps something
     pub tools: tool::States,
     pub world: Option<OpenWorld>,
     /// A world being opened or filled.
@@ -172,11 +172,6 @@ impl App {
             }
         };
         match action {
-            Action::NewWorld => {
-                if let Some(path) = ask_new_world(tr!("New World")) {
-                    self.start(ctx, Task::Create, path);
-                }
-            }
             Action::OpenWorld => {
                 if let Some(path) = rfd::FileDialog::new().add_filter(tr!("landleft worlds"), &["landleft"]).pick_file() {
                     self.open_file(ctx, &path);
@@ -188,6 +183,9 @@ impl App {
                 }
             }
             Action::CloseWorld => {
+                if self.may_leave(Leaving::CloseWorld).is_err() {
+                    return;
+                }
                 self.close_world(ctx);
                 self.welcome = Some(welcome::load_backdrop(ctx));
             }
@@ -241,17 +239,22 @@ impl App {
         }
     }
 
-    fn start(&mut self, ctx: &egui::Context, task: Task, path: PathBuf) {
-        self.status = None;
+    pub fn start(&mut self, ctx: &egui::Context, task: Task, path: PathBuf) {
         // a file is only filled once nobody reads it
         let is_open = matches!(task, Task::Import(_)) && self.world.as_ref().is_some_and(|world| world.world.path() == path);
+        if !is_open && self.may_leave(Leaving::OpenAnother(task.clone(), path.clone())).is_err() {
+            return;
+        }
+        self.status = None;
+        self.tools.serving.comes_back = is_open && self.tools.serving.is_on();
         let closing = if is_open { self.take_world(ctx) } else { None };
         self.job = Some(Job::start(task, path, closing, ctx));
     }
 
     fn take_world(&mut self, ctx: &egui::Context) -> Option<OpenWorld> {
-        let world = self.world.take()?;
+        let mut world = self.world.take()?;
         self.left_views.remember(&world);
+        world.server = self.tools.serving.take_server();
         tool::ALL.iter().for_each(|tool| (tool.on_world)(self, ctx));
         ctx.send_viewport_cmd(egui::ViewportCommand::Title("landleft".into()));
         Some(world)
@@ -270,7 +273,7 @@ impl App {
         match result {
             Ok(Done { mut world, message }) => {
                 self.close_world(ctx);
-                let left_at = self.asked_view.take().or_else(|| self.left_views.of(world.world.id()));
+                let left_at = self.asked_view.take().or_else(|| self.left_views.of(world.world.id())).or(world.first_view);
                 world.view = Some(first_view(self.map_rect, left_at, world.content.area));
                 splash::remember(&mut self.recent_worlds, &job.path, splash::unix_now());
                 ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!("landleft — {}", world.name)));
@@ -305,7 +308,12 @@ impl App {
     fn menu_choice(&mut self, ui: &mut Ui, action: Action, selected: bool) {
         let shortcut = self.keymap.text(ui.ctx(), action);
         let unavailable = self.unavailable(action);
-        let line = bars::menu_line(ui, action.icon(), action.label(), shortcut, unavailable.is_none(), selected);
+        let label = match action {
+            Action::ToggleServer if self.tools.serving.is_on() => tr!("Stop the Server"),
+            Action::ToggleServer => tr!("Start the Server"),
+            _ => action.label(),
+        };
+        let line = bars::menu_line(ui, action.icon(), label, shortcut, unavailable.is_none(), selected);
         if line.on_disabled_hover_text(unavailable.unwrap_or_default()).clicked() {
             self.pending.push(action);
         }
@@ -334,7 +342,7 @@ impl App {
                 ui.menu_button(tr!("View"), |ui| self.view_menu(ui)).response,
                 ui.menu_button(tr!("World"), |ui| self.menu_groups(ui, &[&[WorldProperties, TagDictionary], &[CheckProblems, ObjectHistory], &[RestorePoints, NewRestorePoint]])).response,
                 ui.menu_button(tr!("Style"), |ui| self.style_menu(ui)).response,
-                ui.menu_button(tr!("Server"), |ui| self.menu_groups(ui, &[&[ToggleServer, OpenToNetwork], &[ConnectEditor], &[Users, ActivityLog]])).response,
+                ui.menu_button(tr!("Server"), |ui| self.menu_groups(ui, &[&[ServerSettings, ToggleServer, OpenToNetwork], &[ConnectEditor], &[Users, ActivityLog]])).response,
                 ui.menu_button(tr!("Help"), |ui| self.menu_groups(ui, &[&[Shortcuts], &[About]])).response,
             ];
             bars::open_menus_on_hover(ui, &titles);
@@ -404,7 +412,8 @@ impl App {
                     bars::group_separator(ui);
                 }
                 for &action in group {
-                    self.tool_button(ui, action, action == FollowEdits && self.tools.follow.is_on);
+                    let is_on = action == FollowEdits && self.tools.follow.is_on || action == ToggleServer && self.tools.serving.is_on();
+                    self.tool_button(ui, action, is_on);
                     if action == CheckProblems && self.world.is_some() && self.problem_count() > 0 {
                         ui.label(i18n::group_digits(self.problem_count() as i64));
                     }
@@ -445,7 +454,10 @@ impl App {
         for (width, text) in [(92.0, coordinate("lat", pointed.map(|at| at.0))), (92.0, coordinate("lon", pointed.map(|at| at.1))), (70.0, map_ui::zoom_text(view)), (197.0, self.tools.object_panel.pointed_name.clone())] {
             cells.cell(ui, width, None, &text, theme::STATUS_TEXT, None);
         }
-        cells.cell(ui, 149.0, Some(icons::icon!("cloud-sync")), tr!("Server stopped"), theme::STATUS_TEXT, None);
+        let opens_dialog = self.world.is_some().then_some(tr!("Address, and who is connected"));
+        if cells.cell(ui, 149.0, Some(icons::icon!("cloud-sync")), &self.server_cell_text(), theme::STATUS_TEXT, opens_dialog).clicked() {
+            self.pending.push(Action::ServerSettings);
+        }
         let tiles = match &self.world {
             None => String::new(),
             Some(world) if world.drawing == 0 => tr!("Up to date").into(),
@@ -676,14 +688,17 @@ impl eframe::App for App {
     /// Worlds are closed before the program ends: each is then a single file.
     fn on_exit(&mut self) {
         self.job = None;
+        drop(self.tools.serving.take_server());
+        self.tools.serving.wait_for_stop();
         self.world = None;
+        self.tools.new_world.copying = Default::default();
         for closing in self.closing.drain(..) {
             let _ = closing.join();
         }
     }
 }
 
-/// Where to save a new world.
+/// Where to save a world made from a file.
 fn ask_new_world(name: &str) -> Option<PathBuf> {
     rfd::FileDialog::new().add_filter(tr!("landleft worlds"), &["landleft"]).set_file_name(format!("{name}.landleft")).save_file()
 }

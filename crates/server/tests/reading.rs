@@ -282,3 +282,31 @@ fn a_large_download() {
         assert_eq!(reply.status, 200);
     }
 }
+
+#[test]
+fn a_used_port_gives_the_next_free_one() {
+    let test = start();
+    let used = Options { port: test.server.port(), ..Default::default() };
+    assert!(matches!(server::Server::start(test.world.clone(), used), Err(server::StartError::PortInUse(port)) if port == used.port));
+    let next = server::next_free_port(used).unwrap();
+    assert!(next > used.port);
+    let options = Options { port: next, ..used };
+    assert_eq!(server::Server::start(test.world.clone(), options).unwrap().port(), next);
+}
+
+#[test]
+fn a_world_sets_its_limits_and_its_credit() {
+    let test = start();
+    let mut settings = test.world.read().unwrap().settings().unwrap();
+    assert_eq!(server::Limits::of(&settings), server::Limits::default());
+    (settings.largest_area, settings.most_nodes) = (Some(2.0), Some(70_000));
+    assert_eq!(server::Limits::of(&settings), server::Limits { area: 2.0, nodes: 70_000 });
+    (settings.credit, settings.first_view) = ("© <us>".into(), Some([12.0, 43.6, 3.87]));
+    let (mapped, _tiles) = start_with_map(Options::default(), |_| ());
+    let mut edit = mapped.world.write().unwrap();
+    edit.set_settings(&settings).unwrap();
+    edit.commit().unwrap();
+    let page = mapped.send("GET", "/", &[], "");
+    let page = page.text();
+    assert!(page.contains("data-view=\"12/43.6/3.87\"") && page.contains("© &lt;us&gt;"), "{page}");
+}

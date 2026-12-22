@@ -14,10 +14,10 @@ const side = z => TILE * 2 ** z;
 const latitude = row => Math.atan(Math.sinh(Math.PI * (1 - 2 * row))) * 180 / Math.PI;
 const row = degrees => (1 - Math.asinh(Math.tan(degrees * Math.PI / 180)) / Math.PI) / 2;
 
-// ---- where to start: the address of the page, or the whole world
+// ---- where to start: the address of the page, the first view chosen for this world, or the whole of it
 
-function readAddress() {
-  const [z, lat, lon, style] = location.hash.slice(1).split('/');
+function readAddress(address = location.hash.slice(1)) {
+  const [z, lat, lon, style] = address.split('/');
   if ([...choice.options].some(option => option.value === decodeURIComponent(style || ''))) choice.value = decodeURIComponent(style);
   if (lon === undefined || ![z, lat, lon].every(text => text !== '' && isFinite(text))) return false;
   [zoom, x, y] = [clamp(Math.round(z), 0, LAST), clamp(lon / 360 + 0.5, 0, 1), clamp(row(clamp(+lat, -85, 85)), 0, 1)];
@@ -256,7 +256,7 @@ function follow() {
   };
 }
 
-if (!readAddress()) showAll();
+if (!readAddress() && !readAddress(document.body.dataset.view)) showAll();
 draw();
 map.focus({ preventScroll: true });
 follow();

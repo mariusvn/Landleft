@@ -10,10 +10,10 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 use store::Step;
 
+#[derive(Clone)]
 pub enum Task {
     Open,
-    /// An ocean named after its file.
-    Create,
+    Create { name: String, base: store::Base },
     /// This file, into the world, made if it does not exist. The world must not be open elsewhere in the window.
     Import(PathBuf),
 }
@@ -105,7 +105,7 @@ fn run(task: &Task, path: &std::path::Path, shared: &Shared, ctx: &egui::Context
     let mut message = None;
     match task {
         Task::Open => {}
-        Task::Create => drop(command::create(path, None, store::Base::Ocean, None).map_err(explain)?),
+        Task::Create { name, base } => drop(command::create(path, Some(name.clone()), *base, None).map_err(explain)?),
         Task::Import(file) => {
             let report = command::fill(path, file, &mut |step, done| {
                 *shared.progress.lock().unwrap_or_else(PoisonError::into_inner) = Some((step, done));
@@ -148,9 +148,10 @@ mod tests {
         let cancelled = Shared { is_cancelled: true.into(), ..Default::default() };
         assert_eq!(run(&Task::Import(file.clone()), &path, &cancelled, &ctx).err().unwrap(), "import cancelled");
         assert!(!path.exists());
-        let made = wait(start(Task::Create, None), &ctx).ok().unwrap();
-        assert_eq!((made.world.name.as_str(), made.world.content.is_empty), ("w", true));
-        assert!(wait(start(Task::Create, None), &ctx).err().unwrap().contains("already exists"));
+        let create = || Task::Create { name: "Bréval".into(), base: store::Base::Land };
+        let made = wait(start(create(), None), &ctx).ok().unwrap();
+        assert_eq!((made.world.name.as_str(), made.world.base, made.world.content.is_empty), ("Bréval", store::Base::Land, true));
+        assert!(wait(start(create(), None), &ctx).err().unwrap().contains("already exists"));
         // into the world that is open
         let filled = wait(start(Task::Import(file.clone()), Some(made.world)), &ctx).ok().unwrap();
         assert!(!filled.world.content.is_empty && filled.message.unwrap().contains('1'));

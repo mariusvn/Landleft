@@ -25,7 +25,7 @@ pub fn page(shared: &Shared, call: &Call) -> Result<Answer, Refusal> {
     let user = access::identify(shared, call, &db)?;
     access::check(shared, call, user.as_ref(), Action::Read)?;
     shared.activity.record(call, user.as_ref(), Deed::LookedAtMap);
-    let settings = db.settings()?;
+    let (settings, credit) = (db.settings()?, db.credit()?);
     let styles = tiles.styles();
     let options: String = styles
         .iter()
@@ -38,17 +38,19 @@ pub fn page(shared: &Shared, call: &Call) -> Result<Answer, Refusal> {
     let frame = extent(&db)?.map_or(String::new(), |Frame { min, max }| format!("{} {} {} {}", min[0], min[1], max[0], max[1]));
     let html = format!(
         "<!doctype html><html lang=\"{language}\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>{world}</title><style>{css}</style></head>\
-        <body data-frame=\"{frame}\" data-revision=\"{revision}\">\
+        <body data-frame=\"{frame}\" data-view=\"{first_view}\" data-revision=\"{revision}\">\
         <div id=\"map\" tabindex=\"0\" role=\"application\" aria-label=\"{map}\"></div>\
         <header><h1>{world}</h1><span id=\"live\" role=\"status\" data-on=\"{live}\" data-off=\"{lost}\"></span><select id=\"style\" aria-label=\"{style}\">{options}</select></header>\
         <div id=\"zoom\"><button id=\"in\" aria-label=\"{zoom_in}\" title=\"{zoom_in}\">+</button><button id=\"out\" aria-label=\"{zoom_out}\" title=\"{zoom_out}\">\u{2212}</button></div>\
-        <div id=\"scale\"><span></span></div>\
+        <div id=\"scale\"><span></span></div>{credit}\
         <script>{js}</script></body></html>",
         css = *STYLE,
         js = *SCRIPT,
         language = i18n::language().code(),
         world = escaped(&settings.name),
         revision = db.revision,
+        first_view = settings.first_view.map_or(String::new(), |[zoom, lat, lon]| format!("{zoom}/{lat}/{lon}")),
+        credit = if credit.is_empty() { String::new() } else { format!("<div id=\"credit\">{}</div>", escaped(&credit)) },
         map = escaped(tr!("Map")),
         live = escaped(tr!("Live")),
         lost = escaped(tr!("Connecting…")),

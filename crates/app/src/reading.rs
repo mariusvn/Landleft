@@ -36,6 +36,11 @@ impl<T: Send + 'static> Reading<T> {
         self.result.is_some()
     }
 
+    /// Its result as soon as there is one, for whoever cannot go on without it.
+    pub fn wait(mut self) -> Option<T> {
+        self.result.take()?.recv().ok()
+    }
+
     /// Its result, once.
     pub fn finished(&mut self) -> Option<T> {
         match self.result.as_ref()?.try_recv() {

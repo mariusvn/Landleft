@@ -63,7 +63,8 @@ fn creates_opens_and_refuses() {
     drop(test.world);
     let world = World::open(&test.path).unwrap();
     let snapshot = world.read().unwrap();
-    assert_eq!(snapshot.settings().unwrap(), Settings { name: "Bréval".into(), base: Base::Ocean });
+    let settings = Settings { name: "Bréval".into(), base: Base::Ocean, credit: "".into(), licence: "".into(), first_view: None, largest_area: None, most_nodes: None };
+    assert_eq!(snapshot.settings().unwrap(), settings);
     assert_eq!((snapshot.counts().unwrap(), snapshot.revision), (Counts::default(), 0));
     let owner = &snapshot.users().unwrap()[0];
     assert_eq!((owner.name.as_str(), owner.role, &owner.password), ("mvan", Role::Owner, &None));
@@ -233,6 +234,34 @@ fn a_dropped_edit_leaves_no_trace() {
     });
     upload(&test.world, &[node(2, 1, 0, 0)]);
     assert_eq!(test.world.read().unwrap().settings().unwrap().name, "Bréval");
+}
+
+#[test]
+fn settings_are_kept_and_copies_are_whole() {
+    let test = new_world();
+    let (_, revision) = upload(&test.world, &[node(1, 1, 0, 0)]);
+    let mut settings = test.world.read().unwrap().settings().unwrap();
+    assert_eq!(test.world.read().unwrap().credit().unwrap(), "");
+    settings = Settings { name: "Neuville".into(), licence: "CC BY 4.0".into(), credit: " the Bréval group".into(), first_view: Some([14.5, -43.25, 3.7]), largest_area: Some(1.5), most_nodes: Some(200_000), ..settings };
+    let mut edit = test.world.write().unwrap();
+    edit.set_settings(&settings).unwrap();
+    edit.commit().unwrap();
+    assert_eq!(test.world.read().unwrap().settings().unwrap(), settings);
+    assert_eq!(test.world.read().unwrap().credit().unwrap(), "the Bréval group · CC BY 4.0");
+
+    let (backup, separate) = (test.path.with_file_name("backup.landleft"), test.path.with_file_name("it's another.landleft"));
+    test.world.duplicate(&backup, None).unwrap();
+    test.world.duplicate(&separate, Some("Another")).unwrap();
+    assert!(matches!(test.world.duplicate(&backup, None), Err(Error::AlreadyExists(_))));
+    // an upload to the first one stays out of the copies
+    upload(&test.world, &[node(2, 1, 0, 0)]);
+    for (path, name, same_world) in [(&backup, "Neuville", true), (&separate, "Another", false)] {
+        let copy = World::open(path).unwrap();
+        assert_eq!((copy.read().unwrap().settings().unwrap().name.as_str(), copy.id() == test.world.id()), (name, same_world));
+        assert_eq!((copy.read().unwrap().revision, copy.read().unwrap().counts().unwrap().nodes), (revision, 1));
+        upload(&copy, &[node(3, 1, 0, 0)]);
+    }
+    assert_eq!(std::fs::read_dir(test.path.parent().unwrap()).unwrap().filter(|entry| entry.as_ref().unwrap().path().extension().is_some_and(|extension| extension == "part")).count(), 0);
 }
 
 #[test]

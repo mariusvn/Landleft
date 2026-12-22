@@ -62,7 +62,9 @@ fn a_world_from_its_making_to_its_server() {
     assert_eq!((run(&["serve", &other, "--style", &path("not.style")], "").0, run(&["serve", &other, "--style", "absent"], "").0), (1, 1));
     let mut server = program().args(["serve", &other, "--port", "0", "--lang", "en", "--style", &style]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
     let mut line = String::new();
-    BufReader::new(server.stdout.take().unwrap()).read_line(&mut line).unwrap();
+    // kept to the end: a program whose output nobody reads any more stops
+    let mut output = BufReader::new(server.stdout.take().unwrap());
+    output.read_line(&mut line).unwrap();
     let address = line.trim().strip_prefix("Bréval is served at http://").unwrap_or_else(|| panic!("{line}")).to_string();
     let get = |path: &str| {
         let mut stream = std::net::TcpStream::connect(&address).unwrap();

@@ -41,7 +41,7 @@ impl Panel {
     /// Where it opens, and its height in a column.
     fn place(self) -> (Dock, f32) {
         match self {
-            Panel::World => (Dock::Right, 132.0),
+            Panel::World => (Dock::Right, 110.0),
             Panel::Changesets => (Dock::Right, 200.0),
             Panel::Problems => (Dock::Right, 160.0),
             Panel::Style => (Dock::Left, 300.0),
@@ -118,7 +118,7 @@ impl PanelHost for App {
     }
 
     fn panel_fit(&self, panel: PanelId) -> Fit {
-        if matches!(ALL[panel], Panel::Problems | Panel::Style | Panel::Rule | Panel::Object) { Fit::Stretch } else { Fit::Scroll }
+        if matches!(ALL[panel], Panel::Changesets | Panel::Problems | Panel::Style | Panel::Rule | Panel::Object) { Fit::Stretch } else { Fit::Scroll }
     }
 }
 

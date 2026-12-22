@@ -63,6 +63,14 @@ pub struct Limits {
     pub nodes: usize,
 }
 
+impl Limits {
+    /// Those a world asks for.
+    pub fn of(settings: &store::Settings) -> Limits {
+        let usual = Limits::default();
+        Limits { area: settings.largest_area.unwrap_or(usual.area), nodes: settings.most_nodes.map_or(usual.nodes, |nodes| nodes as usize) }
+    }
+}
+
 impl Default for Limits {
     fn default() -> Limits {
         Limits { area: 0.25, nodes: 50_000 }
@@ -269,6 +277,11 @@ impl Drop for Server {
     fn drop(&mut self) {
         self.shut_down();
     }
+}
+
+/// The first free port after the one of `options`, for whoever finds that one used.
+pub fn next_free_port(options: Options) -> Option<u16> {
+    (options.port.saturating_add(1)..=u16::MAX).take(100).find(|&port| listen(Options { port, ..options }).is_ok())
 }
 
 // shortcut: IPv4 only; add an IPv6 listener once someone's network has nothing else

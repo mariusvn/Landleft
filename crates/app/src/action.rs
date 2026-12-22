@@ -49,6 +49,7 @@ pub enum Action {
     PublishStyle,
     DiscardStyle,
     OpenStyleFile,
+    ServerSettings,
     ToggleServer,
     OpenToNetwork,
     ConnectEditor,
@@ -65,8 +66,7 @@ impl Action {
     pub fn is_built(self) -> bool {
         matches!(
             self,
-            NewWorld
-                | OpenWorld
+            OpenWorld
                 | Import
                 | CloseWorld
                 | ZoomIn
@@ -132,7 +132,7 @@ impl ui::keymap::Action for Action {
         NewWorld, OpenWorld, DuplicateWorld, Import, Export, SaveImage, CloseWorld, Exit, Undo, Redo, CopyCoordinates, Search, CommandPalette, Preferences, ZoomIn, ZoomOut,
         ZoomWorld, GoToCoordinates, FollowEdits, HidePanels, LayoutWatch, LayoutStyle, LayoutHistory, ModeInspect, ModeStylePicker, ModeCompare, ModeZoom, ModeMeasure, ModeArea,
         EditInRosm, WorldProperties, TagDictionary, CheckProblems, ObjectHistory, RestorePoints, NewRestorePoint, NewStyle, ImportStyle, ExportStyle, PublishStyle, DiscardStyle,
-        OpenStyleFile, ToggleServer, OpenToNetwork, ConnectEditor, Users, ActivityLog, Shortcuts, About,
+        OpenStyleFile, ServerSettings, ToggleServer, OpenToNetwork, ConnectEditor, Users, ActivityLog, Shortcuts, About,
     ];
 
     fn label(self) -> &'static str {
@@ -179,7 +179,8 @@ impl ui::keymap::Action for Action {
             PublishStyle => "Publish",
             DiscardStyle => "Discard Changes",
             OpenStyleFile => "Open the Text File",
-            ToggleServer => "Start the Server",
+            ServerSettings => "Server…",
+            ToggleServer => "Start or Stop the Server",
             OpenToNetwork => "Open to My Network",
             ConnectEditor => "Connect an Editor…",
             Users => "Users…",
