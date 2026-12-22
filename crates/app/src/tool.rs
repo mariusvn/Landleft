@@ -65,12 +65,13 @@ impl Tool {
 }
 
 /// In the order in which they draw over the map.
-pub static ALL: [Tool; 22] = [
+pub static ALL: [Tool; 23] = [
     crate::timeline::TOOL,
     crate::tile_grid::TOOL,
     crate::styling::TOOL,
     crate::rule_panel::TOOL,
     crate::compare::TOOL,
+    crate::card::TOOL,
     crate::world_panels::TOOL,
     crate::new_world::TOOL,
     crate::serving::TOOL,
@@ -100,6 +101,7 @@ pub struct States {
     pub styling: crate::styling::State,
     pub rule_panel: crate::rule_panel::State,
     pub compare: crate::compare::State,
+    pub card: crate::card::State,
     pub world_panels: crate::world_panels::State,
     pub new_world: crate::new_world::State,
     pub serving: crate::serving::State,

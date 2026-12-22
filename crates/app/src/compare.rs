@@ -11,7 +11,7 @@ use crate::tool::Tool;
 use crate::view::MapView;
 use egui::{pos2, vec2, Align2, Color32, Context, Id, Rect, Sense, Stroke, StrokeKind, Ui};
 use i18n::tr;
-use map::{Fonts, Icons, Style, TileLimits, Tiles};
+use map::{Engine, Fonts, Icons, Style, TileLimits, Tiles};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use store::{Millis, Revision, World};
@@ -94,13 +94,14 @@ impl Side {
 }
 
 impl OtherMap {
-    fn open(world: &Arc<World>, ctx: &Context) -> OtherMap {
+    fn open(world: &Arc<World>, engine: Option<Arc<Engine>>, ctx: &Context) -> OtherMap {
         let (world, ctx) = (world.clone(), ctx.clone());
         // fonts and files are read: not for the window's thread
         let opening = std::thread::spawn(move || {
             let limits = TileLimits { file: if cfg!(test) { None } else { crate::command::tile_file() }, memory: MEMORY, ..Default::default() };
             let tiles = Tiles::with(world, None, Fonts::usual(), Icons::default(), limits);
             if let Ok(tiles) = &tiles {
+                tiles.draw_window_with(engine);
                 tiles.on_picture({
                     let ctx = ctx.clone();
                     move || ctx.request_repaint()
@@ -212,7 +213,7 @@ impl App {
             if matches!(side.shown, Shown::Window | Shown::Xyz) {
                 gone.extend(side.map.take());
             }
-            side.draw(&ctx, ui, world, view, half);
+            side.draw(&ctx, ui, world, self.tools.card.engine(), view, half);
         }
         map_ui::corners(&ui.painter_at(view.rect), world, view);
 
@@ -243,7 +244,7 @@ impl App {
 }
 
 impl Side {
-    fn draw(&mut self, ctx: &Context, ui: &Ui, world: &OpenWorld, view: &MapView, half: Rect) {
+    fn draw(&mut self, ctx: &Context, ui: &Ui, world: &OpenWorld, engine: Option<Arc<Engine>>, view: &MapView, half: Rect) {
         let painter = ui.painter_at(half);
         // the map of the window is already there
         if self.shown == Shown::Xyz {
@@ -252,7 +253,7 @@ impl Side {
                 xyz.draw(ctx, &painter, view);
             }
         } else if self.shown != Shown::Window {
-            let map = self.map.get_or_insert_with(|| OtherMap::open(&world.world, ctx));
+            let map = self.map.get_or_insert_with(|| OtherMap::open(&world.world, engine, ctx));
             map.show(&self.shown, world);
             painter.rect_filled(half, 0.0, theme::MAP_BG);
             if let Some(tiles) = map.tiles.as_ref().filter(|_| map.told.is_some()) {

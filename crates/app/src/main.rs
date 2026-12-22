@@ -4,6 +4,7 @@
 mod action;
 mod activity_log;
 mod app;
+mod card;
 mod claim;
 mod closing;
 mod command;

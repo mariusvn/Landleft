@@ -125,4 +125,8 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("The address starts with https://", "L'adresse commence par https://"),
     ("The address holds {z}, {x} and {y}", "L'adresse contient {z}, {x} et {y}"),
     ("an unexpected error", "une erreur inattendue"),
+    // drawing
+    ("Map drawing", "Dessin de la carte"),
+    ("Processor", "Processeur"),
+    ("Graphics card", "Carte graphique"),
 ];

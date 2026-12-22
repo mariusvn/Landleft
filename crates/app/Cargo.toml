@@ -26,6 +26,9 @@ rfd = "0.16"
 # only to recognise the errors of `store`
 rusqlite = "0.44"
 ureq = "3"
+# the last versions made for the wgpu of eframe
+pollster = "0.4"
+vello = "0.10"
 
 # build.rs runs it only when building for Windows, but must compile on every host
 [build-dependencies]

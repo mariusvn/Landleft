@@ -11,7 +11,7 @@
 
 use crate::disk::{self, Disk, Moment};
 use crate::view::{blocks_touched, MAX_MARGIN};
-use crate::{Block, Compression, Fonts, Icons, Image, Painter, Style, TILE};
+use crate::{Block, Compression, DrawingList, Fonts, Icons, Image, Painter, Style, TILE};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -30,6 +30,9 @@ pub struct Picture {
     /// False once the world or the style changed: better than nothing until the next one comes.
     pub is_current: bool,
 }
+
+/// Draws a list instead of the processor. None: it cannot, and the processor does.
+pub type Engine = dyn Fn(&DrawingList) -> Option<Image> + Send + Sync;
 
 /// The file of a tile.
 pub type Png = Result<Arc<Vec<u8>>, Arc<store::Error>>;
@@ -144,6 +147,8 @@ struct State {
     own: Option<Look>,
     /// Number of the look the window shows: a served one if it is the same style.
     window_look: u32,
+    /// Draws what the window shows, and nothing else.
+    engine: Option<Arc<Engine>>,
     moment: Moment,
     base: Base,
     pictures: HashMap<Key, Drawn>,
@@ -218,6 +223,8 @@ impl State {
     #[must_use]
     fn settle_window(&mut self) -> Vec<Drawn> {
         self.window_look = match &self.own {
+            // what another engine draws is never served
+            Some(_) if self.engine.is_some() => OWN,
             Some(own) => self.looks.iter().find(|look| look.style == own.style).map_or(OWN, |look| look.number),
             None => self.looks[0].number,
         };
@@ -418,6 +425,7 @@ impl Tiles {
             published,
             own: None,
             window_look: OWN,
+            engine: None,
             moment,
             base,
             pictures: HashMap::new(),
@@ -598,12 +606,32 @@ impl Tiles {
             return;
         }
         state.own = style.map(|style| Look { number: OWN, address: String::new(), style: Arc::new(style), kept: None });
+        self.shared.show_again(state);
+    }
+
+    /// Has the window's pictures drawn by something else than the processor; None: by the processor. What is served never is.
+    pub fn draw_window_with(&self, engine: Option<Arc<Engine>>) {
+        let mut state = lock(&self.shared.state);
+        if state.engine.is_none() && engine.is_none() {
+            return;
+        }
+        if state.own.is_none() {
+            state.own = Some(Look { number: OWN, kept: None, ..state.looks[0].clone() });
+        }
+        state.engine = engine;
+        self.shared.show_again(state);
+    }
+}
+
+impl Shared {
+    /// The look of the window changed: its pictures stay until others come.
+    fn show_again(self: &Arc<Self>, mut state: MutexGuard<State>) {
         state.pictures.iter_mut().filter(|(key, _)| key.look == OWN).for_each(|(_, drawn)| drawn.picture.is_current = false);
         let gone = state.settle_window();
-        self.shared.wake(&mut state);
+        self.wake(&mut state);
         drop(state);
         drop(gone);
-        self.shared.tell_window();
+        self.tell_window();
     }
 }
 
@@ -764,10 +792,11 @@ impl Shared {
             state.drawing.insert(key, 0);
             let (moment, base) = (state.moment.clone(), state.base);
             let is_for_window = state.wanted.contains(&key);
+            let engine = state.engine.clone().filter(|_| key.look == OWN);
             // someone else can start on what remains
             self.wake(&mut state);
             drop(state);
-            let made = catch_unwind(AssertUnwindSafe(|| self.make(&mut painter, &look, key, moment, base, cores, is_for_window))).unwrap_or_else(|_| {
+            let made = catch_unwind(AssertUnwindSafe(|| self.make(&mut painter, &look, key, moment, base, cores, is_for_window, engine.as_deref()))).unwrap_or_else(|_| {
                 // whatever it was doing is unfinished
                 painter = Painter::new(&self.fonts, &self.icons);
                 Err(store::Error::Damaged(format!("{key:?} cannot be drawn")))
@@ -791,7 +820,7 @@ impl Shared {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn make(&self, painter: &mut Painter, look: &Look, key: Key, moment: Moment, base: Base, cores: usize, is_for_window: bool) -> store::Result<Made> {
+    fn make(&self, painter: &mut Painter, look: &Look, key: Key, moment: Moment, base: Base, cores: usize, is_for_window: bool, engine: Option<&Engine>) -> store::Result<Made> {
         // the server has looked there already
         if let (Some(disk), Some(kept), true, None) = (&self.disk, &look.kept, is_for_window, key.at) {
             let place = disk::Place { look: kept, block: key.block, scale: key.scale };
@@ -813,7 +842,8 @@ impl Shared {
             Ok(())
         })?;
         drop(snapshot);
-        let image = painter.draw(&look.style, base_now, view, &shapes, cores);
+        let list = painter.list(&look.style, base_now, view, &shapes);
+        let image = engine.and_then(|engine| engine(&list)).unwrap_or_else(|| painter.draw_list(&list, cores));
         // `look` is known to the disk with the other base
         Ok(Made { image, moment, is_kept: self.disk.is_none() || look.kept.is_none() || base_now != base || key.at.is_some(), is_drawn: true })
     }

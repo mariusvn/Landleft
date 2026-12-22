@@ -383,3 +383,34 @@ fn a_draft_is_only_in_the_window() {
     edit(&|edit| edit.publish_style("mine", Some(&Style::night().to_string()), false).unwrap());
     assert!(served(&tiles) != published && tiles.styles()[0].0 == "mine" && tiles.style("atlas").is_some());
 }
+
+#[test]
+fn another_engine_only_draws_for_the_window() {
+    let directory = tempfile::tempdir().unwrap();
+    let world = new_world(directory.path());
+    let tiles = tiles(&world, TileLimits { file: Some(directory.path().join("tiles.sqlite")), ..Default::default() });
+    let (told, news) = channel();
+    tiles.on_picture(move || told.send(()).unwrap_or_default());
+    let (block, _) = Block::of_tile(16, 32768, 32767);
+    let see = || {
+        tiles.want(&[block], 1);
+        wait_for(&news, || tiles.picture(block, 1).is_some_and(|picture| picture.is_current));
+        tiles.picture(block, 1).unwrap().image
+    };
+    let usual = see();
+    let served = tiles.png(16, 32768, 32767, 1).unwrap();
+    let red = |list: &map::DrawingList| Some(map::Image { width: list.width, height: list.height, rgba: [255, 0, 0, 255].repeat((list.width * list.height) as usize) });
+    tiles.draw_window_with(Some(Arc::new(red)));
+    assert_eq!(see().pixel(9, 9), [255, 0, 0]);
+    assert!(tiles.png(16, 32768, 32767, 1).unwrap() == served);
+    // changed while the engine is there: the server never gets its pictures
+    build(&world, 1, 0, 0);
+    tiles.world_changed().unwrap();
+    assert_eq!(see().pixel(9, 9), [255, 0, 0]);
+    let drawn = tiles.png(16, 32768, 32767, 1).unwrap();
+    // one that gives up
+    tiles.draw_window_with(Some(Arc::new(|_: &map::DrawingList| None)));
+    let seen = see();
+    tiles.draw_window_with(None);
+    assert!(see() == seen && seen != usual && tiles.png(16, 32768, 32767, 1).unwrap() == drawn);
+}
