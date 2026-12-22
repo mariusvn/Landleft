@@ -139,6 +139,8 @@ pub struct Extras {
     pub on_upload: Option<Listener>,
     /// With it, only HTTPS is spoken.
     pub certificate: Option<Certificate>,
+    /// For tests: the rules of `Reach::Network`, but only this computer is heard, so that no firewall asks the user.
+    pub is_kept_local: bool,
 }
 
 impl Shared {
@@ -179,7 +181,7 @@ impl Server {
     }
 
     pub fn start_with(world: Arc<World>, options: Options, extras: Extras) -> Result<Server, StartError> {
-        let listener = listen(options)?;
+        let listener = listen(options, extras.is_kept_local)?;
         let port = listener.local_addr().map_err(StartError::Io)?.port();
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -288,11 +290,11 @@ impl Drop for Server {
 
 /// The first free port after the one of `options`, for whoever finds that one used.
 pub fn next_free_port(options: Options) -> Option<u16> {
-    (options.port.saturating_add(1)..=u16::MAX).take(100).find(|&port| listen(Options { port, ..options }).is_ok())
+    (options.port.saturating_add(1)..=u16::MAX).take(100).find(|&port| listen(Options { port, ..options }, false).is_ok())
 }
 
 // shortcut: IPv4 only; add an IPv6 listener once someone's network has nothing else
-fn listen(options: Options) -> Result<TcpListener, StartError> {
+fn listen(options: Options, is_kept_local: bool) -> Result<TcpListener, StartError> {
     let port = options.port;
     // Windows lets two programs share a port when one listens to all networks and the other to this computer only: each
     // would then get some of the requests
@@ -301,8 +303,8 @@ fn listen(options: Options) -> Result<TcpListener, StartError> {
         return Err(StartError::PortInUse(port));
     }
     let interface = match options.reach {
-        Reach::ThisComputer => Ipv4Addr::LOCALHOST,
-        Reach::Network => Ipv4Addr::UNSPECIFIED,
+        Reach::Network if !is_kept_local => Ipv4Addr::UNSPECIFIED,
+        _ => Ipv4Addr::LOCALHOST,
     };
     let listener = TcpListener::bind((interface, port)).map_err(|e| match e.kind() {
         std::io::ErrorKind::AddrInUse => StartError::PortInUse(port),

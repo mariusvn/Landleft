@@ -72,7 +72,7 @@ pub fn start_with(options: Options) -> Test {
         ],
     );
     save(&world, 1, &[deleted(&old_way, Data::Way(vec![])), deleted(&old_node, old_node.data.clone()), object(1, 2, &[], Data::Node { lat: LAT + 7, lon: LON })]);
-    let server = Server::start(world.clone(), Options { port: 0, ..options }).unwrap();
+    let server = Server::start_with(world.clone(), Options { port: 0, ..options }, server::Extras { is_kept_local: true, ..Default::default() }).unwrap();
     Test { server, world, _directory: directory }
 }
 
@@ -208,7 +208,7 @@ pub fn tiles_of(world: &Arc<World>) -> Arc<map::Tiles> {
 pub fn start_with_map(options: Options, on_upload: impl Fn(&server::Uploaded) + Send + Sync + 'static) -> (Test, Arc<map::Tiles>) {
     let mut test = start_with(options);
     let tiles = tiles_of(&test.world);
-    let extras = server::Extras { tiles: Some(tiles.clone()), on_upload: Some(Box::new(on_upload)), ..Default::default() };
+    let extras = server::Extras { tiles: Some(tiles.clone()), on_upload: Some(Box::new(on_upload)), is_kept_local: true, ..Default::default() };
     test.server = Server::start_with(test.world.clone(), Options { port: 0, ..options }, extras).unwrap();
     (test, tiles)
 }
