@@ -13,12 +13,6 @@ fn new_world(folder: &Path) -> Arc<World> {
     Arc::new(World::create(&folder.join("w.landleft"), &NewWorld { name: "W", base: Base::Land, owner: "o" }).unwrap())
 }
 
-fn fonts() -> Fonts {
-    let mut fonts = Fonts::new();
-    fonts.add_system();
-    fonts
-}
-
 fn tiles(world: &Arc<World>, limits: TileLimits) -> Tiles {
     Tiles::with(world.clone(), Style::atlas(), Fonts::new(), Icons::default(), limits).unwrap()
 }
@@ -54,7 +48,7 @@ fn wait_for(news: &Receiver<()>, is_there: impl Fn() -> bool) {
 fn an_upload_shows() {
     let directory = tempfile::tempdir().unwrap();
     let world = new_world(directory.path());
-    let tiles = Tiles::new(world.clone(), Style::atlas(), fonts(), Icons::default()).unwrap();
+    let tiles = Tiles::new(world.clone(), Style::atlas(), Fonts::usual(), Icons::default()).unwrap();
     let (told, news) = channel();
     tiles.on_picture(move || told.send(()).unwrap_or_default());
     let empty = tiles.png(16, 32768, 32767, 1).unwrap();

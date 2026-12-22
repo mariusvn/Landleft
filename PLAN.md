@@ -179,17 +179,37 @@ personal address holding a key (ROADMAP 2): to try in block A3.
   changing a colour or a width does not.
 - Each upload knows which areas it touched, before and after. The world file records them in the same transaction, so
   the tile cache can always catch up, even after a crash.
-- A stale tile is rebuilt **when someone looks at it**.
+- A stale tile is rebuilt **when someone looks at it**. What an upload changed gives, for each zoom, the few blocks whose
+  frame it meets, the reach of the style included (half a motorway's width, a shore line): the others stay as they are.
+- Tiles are kept in memory (512 MB of pictures) and in one file for all worlds (2 GB), which can be deleted at any time. That
+  file knows the upload it stands for: a world restored from an older copy never shows the tiles of its other history.
+- Half of the processor's cores draw, one block each; several on one block when it is the only one awaited.
 - Tiles are drawn in blocks of 8×8. A label belongs to one block and is nudged to stay inside it: no name cut in half,
   no visible seam (`trials/chart-11.png` is two blocks side by side).
 
 - **PNG** at `/tiles/{style}/{z}/{x}/{y}.png` (and `@2x`), the main output. rosm and JOSM can use it as a background.
+  Zooms 0 to 20; map programs enlarge the last ones by themselves. A browser keeps tiles but asks each time whether they
+  changed.
+- **A page at `/`** shows the map to friends who have no editor, and follows the edits by itself.
 - **The landleft window shows these same tiles**, with the code rosm already has for its imagery. What you see is
   exactly what the others get, and there is only one renderer to write.
 - **Vector tiles** at `/tiles/{z}/{x}/{y}.mvt`, for MapLibre, QGIS and other tools. Standard tags follow the
   **Shortbread 1.0** layers (documented, CC0, free styles exist); invented tags go in an extra layer with all their
   tags. A MapLibre style is generated from the landleft style for colours, widths and labels; effects MapLibre lacks
   are simplified there, never in the PNG.
+
+**Measured** (2026-12-22, `landleft serve`, all of Languedoc, 20 cores of which 10 draw, 35 tiles around the centre of a town,
+nothing kept beforehand):
+
+| | zoom 9 | zoom 12 | zoom 14 | zoom 16 |
+|---|---|---|---|---|
+| First view, one request at a time | 0.4 s | 0.6 s | 1.2 s | 0.7 s |
+| First view, 8 at a time (another town) | (same block) | 0.4 s | 0.6 s | 0.3 s |
+| After a restart, from the disk | 30 ms | 90 ms | 120 ms | 130 ms |
+| A tile seen before | 0.4 ms | 0.7 ms | 1 ms | 1 ms |
+
+A node moved in Montpellier: the upload takes 10 to 20 ms, its new tile at zoom 16 comes 0.2 to 0.3 s later. 800 blocks (51,200
+tiles) of zoom 15 take 9 s and 760 MB on the disk. After that the program holds 1.4 GB of memory and no longer grows.
 
 ### 3.4 Rendering: our own, straight from the data
 The first version of this plan relied on MapLibre (`mln-rs`). Dropped, for two reasons:
@@ -408,7 +428,7 @@ Done: storage, drawing library, text, every zoom from 5 to 18, block edges, real
 
 Left, checked along the way:
 - **macOS**: same images as on Windows (block D2, on the CI).
-- **A full large country** at zooms 5 to 9, and a world larger than memory (block D3).
+- **A full large country** at zooms 5 to 9, and a world larger than memory (not measured in D3: Languedoc only).
 
 To run them again: `cargo run --release --bin world shapes <file.pbf>`, then `--bin map block atlas 14 43.6 3.9`, from `trials/`.
 
@@ -421,7 +441,7 @@ To run them again: `cargo run --release --bin world shapes <file.pbf>`, then `--
 | Low zooms slower on a large country | shown from a later zoom, or drawn in the background while the old tile is served |
 | Our renderer grows without end | fixed list of effects for the first release: fills, hatching, lines, outlines, dashes, symbols, labels, icons, shore lines |
 | `vello_cpu` changes or stalls | pinned version, three functions used, `tiny-skia` already works in its place |
-| SQLite slow beyond the computer's memory | measured in block D3; shapes are already stored by neighbourhood |
+| SQLite slow beyond the computer's memory | to measure on a larger world; shapes are already stored by neighbourhood |
 | Subtle incompatibility with JOSM | tests with rosm's client, exact error sentences, manual JOSM session in block A4 and before the release |
 | Losing a world | one transaction per upload, automatic copy before a format change, restore point before an import |
 | Moving rosm to shared crates breaks it | done alone, with no new feature, on a branch; the docked panels follow later (ROADMAP, F2) |

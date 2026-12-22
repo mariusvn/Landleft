@@ -22,12 +22,6 @@ fn shape(id: i64, geometry: Geometry, tags: &[(&str, &str)], parts: &[&[(i64, i6
     Shape { kind: Kind::Way, id, geometry, tags, parts: parts.iter().map(|part| part.iter().map(place).collect()).collect() }
 }
 
-fn fonts() -> Fonts {
-    let mut fonts = Fonts::new();
-    fonts.add_system();
-    fonts
-}
-
 fn draw(style: &Style, view: View, shapes: &[Shape]) -> Image {
     Painter::new(&Fonts::new(), &Icons::default()).draw(style, Base::Land, view, shapes, 1)
 }
@@ -171,7 +165,7 @@ fn every_effect_draws_something() {
         ("point", "icon auto, colour #ff0000"),
         ("point", "label name, colour #ff0000, halo #ffffff"),
     ];
-    let fonts = fonts();
+    let fonts = Fonts::usual();
     for (geometry, effect) in effects {
         let shown = if geometry == "area" { &[(30i64, 30i64), (230, 30), (230, 230), (30, 230)][..] } else { &[(20, 128), (236, 128)] };
         let shape = match geometry {
@@ -182,8 +176,7 @@ fn every_effect_draws_something() {
         let style = style(&format!("rule a A\n  for {geometry} a=b\n  {effect}"));
         let image = Painter::new(&fonts, &Icons::default()).draw(&style, Base::Land, VIEW, &[shape], 1);
         let red = image.rgba.as_chunks::<4>().0.iter().filter(|pixel| pixel[0] > 200 && pixel[1] < 170).count();
-        let needs_font = effect.contains("label") || effect.contains("shield");
-        assert!(red > 8 || needs_font && fonts.families().is_empty(), "{geometry}: {effect}");
+        assert!(red > 8, "{geometry}: {effect}");
     }
 }
 
@@ -227,7 +220,7 @@ fn reverse(shapes: &mut Vec<Shape>) {
 
 #[test]
 fn the_order_of_shapes_and_the_number_of_cores_change_nothing() {
-    let (fonts, view) = (fonts(), View { left: VIEW.left - 256, top: VIEW.top - 256, width: 1024, height: 1024, ..VIEW });
+    let (fonts, view) = (Fonts::usual(), View { left: VIEW.left - 256, top: VIEW.top - 256, width: 1024, height: 1024, ..VIEW });
     let mut shapes = town();
     for style in [Style::atlas(), Style::chart(), Style::night()] {
         let mut painter = Painter::new(&fonts, &Icons::default());
@@ -285,7 +278,7 @@ fn views_that_overlap_draw_the_same_thing() {
 #[test]
 fn names_are_whole_in_their_view() {
     use kurbo::Shape as _;
-    let fonts = fonts();
+    let fonts = Fonts::usual();
     let view = View { left: VIEW.left - 128, top: VIEW.top - 128, width: 512, height: 512, ..VIEW };
     // names alone: letters and icons are the only fills
     let mut style = Style::atlas();
@@ -301,7 +294,7 @@ fn names_are_whole_in_their_view() {
             names += 1;
         }
     }
-    assert!(names >= 5 || fonts.families().is_empty(), "{names}");
+    assert!(names >= 5, "{names}");
 }
 
 #[test]

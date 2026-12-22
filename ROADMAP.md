@@ -110,6 +110,11 @@ Until R1, rosm connects with the `ROSM_SERVER` variable.
 | D5 | Land and sea, open coastlines | 2 | D1 | 6 | a broken coastline is reported and floods nothing |
 | **D6** | Live: upload → shapes → stale tiles → new image, tag counts | 2 | S3 D3 | **0** | the change shows by itself; after 1,000 random uploads the shapes equal a full rebuild |
 
+**D2, D3 and D6 are built** (2026-12-22). `landleft serve town.landleft` shows the world at `http://127.0.0.1:8080/`, with
+`--style chart`, `night` or a style file. After 1,000 random uploads over HTTP, coastlines and block edges included, every tile
+served is the one that would be drawn from nothing (`crates/server/tests/live.rs`; twenty other worlds with `--ignored`). Still to
+do for D2: look at the pictures on macOS and Linux.
+
 Shapes live in `store`, not in `map`: they change in the same transaction as the objects, so the map can never be out of step
 with the data. `map` only draws them.
 

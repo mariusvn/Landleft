@@ -167,10 +167,8 @@ fn read_style(name: Option<&str>) -> Result<Style, Box<dyn std::error::Error>> {
 fn serve(path: &Path, port: u16, reach: Reach, style: Option<&str>) -> Outcome {
     let style = read_style(style)?;
     let world = Arc::new(World::open(path)?);
-    let mut fonts = Fonts::new();
-    fonts.add_system();
     let limits = TileLimits { file: tile_file(), ..Default::default() };
-    let tiles = Arc::new(Tiles::with(world.clone(), style, fonts, Icons::default(), limits)?);
+    let tiles = Arc::new(Tiles::with(world.clone(), style, Fonts::usual(), Icons::default(), limits)?);
     let (name, open_owners) = {
         let snapshot = world.read()?;
         let owners: Vec<String> = snapshot.users()?.into_iter().filter(server::needs_no_password).map(|user| user.name).collect();

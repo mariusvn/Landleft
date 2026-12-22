@@ -3,8 +3,7 @@
 //! ```no_run
 //! # fn shapes_of(frame: store::Frame) -> Vec<store::Shape> { vec![] }
 //! let (style, errors) = map::Style::parse(&std::fs::read_to_string("my.style").unwrap());
-//! let mut fonts = map::Fonts::new();
-//! fonts.add_system();
+//! let fonts = map::Fonts::usual();
 //! let mut painter = map::Painter::new(&fonts, &map::Icons::default()); // one per thread, kept
 //! let (block, rank) = map::Block::of_tile(16, 33473, 23928);
 //! let view = block.view(1);

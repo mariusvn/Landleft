@@ -2,7 +2,9 @@
 
 mod common;
 
+use base64::prelude::*;
 use common::*;
+use sha2::{Digest, Sha256};
 use server::{Options, Reach};
 use std::io::{BufRead, BufReader, Write};
 use std::sync::mpsc::channel;
@@ -90,7 +92,13 @@ fn the_page_needs_nothing_from_outside() {
     let text = page.text();
     assert!(text.contains("<title>Bréval &amp; co</title>") && text.contains("<option value=\"chart\"") && text.contains("data-ground=\"#a9cfe0\""), "{text}");
     assert!(!text.contains("http:") && !text.contains("https:") && !text.contains("src=\""));
-    assert!(page.header("content-security-policy").unwrap().starts_with("default-src 'none'; style-src 'sha256-"));
+    // the browser runs what is announced, byte for byte once the line ends are its own
+    let policy = page.header("content-security-policy").unwrap();
+    assert!(policy.starts_with("default-src 'none';") && !text.contains('\r'));
+    for (directive, element) in [("style-src", "style"), ("script-src", "script")] {
+        let inside = text.split_once(&format!("<{element}>")).unwrap().1.split_once(&format!("</{element}>")).unwrap().0;
+        assert!(policy.contains(&format!("{directive} 'sha256-{}'", BASE64_STANDARD.encode(Sha256::digest(inside)))), "{element}");
+    }
     // the first view: from node 3 in the south to node 1
     let frame: Vec<u32> = text.split("data-frame=\"").nth(1).unwrap().split('"').next().unwrap().split(' ').map(|place| place.parse().unwrap()).collect();
     let [x, y] = project(LAT, LON);

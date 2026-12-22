@@ -80,9 +80,8 @@ fn draw(world: &World, painter: &mut Painter, style: &Style, block: Block) -> Im
 
 fn play(uploads: usize, compare_every: usize, seed: u64) {
     let directory = tempfile::tempdir().unwrap();
-    let world = Arc::new(World::create(&directory.path().join("w.landleft"), &NewWorld { name: "W", base: if seed % 2 == 0 { Base::Land } else { Base::Ocean }, owner: "o" }).unwrap());
-    let mut fonts = Fonts::new();
-    fonts.add_system();
+    let world = Arc::new(World::create(&directory.path().join("w.landleft"), &NewWorld { name: "W", base: if seed.is_multiple_of(2) { Base::Land } else { Base::Ocean }, owner: "o" }).unwrap());
+    let fonts = Fonts::usual();
     let style = Style::chart();
     let mut painter = Painter::new(&fonts, &Icons::default());
     // little memory: most tiles come and go through the disk

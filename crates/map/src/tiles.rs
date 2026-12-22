@@ -145,7 +145,9 @@ struct State {
     last_number: u64,
     /// Blocks drawn since the start.
     drawn: u64,
+    /// Some may have left; `threads` is how many are there.
     workers: Vec<JoinHandle<()>>,
+    threads: usize,
     idle: usize,
     is_closing: bool,
 }
@@ -318,6 +320,7 @@ impl Tiles {
             last_number: 0,
             drawn: 0,
             workers: Vec::new(),
+            threads: 0,
             idle: 0,
             is_closing: false,
         };
@@ -343,7 +346,7 @@ impl Tiles {
 
     pub fn usage(&self) -> Usage {
         let state = lock(&self.shared.state);
-        Usage { memory: state.bytes, drawn: state.drawn, threads: state.workers.len() }
+        Usage { memory: state.bytes, drawn: state.drawn, threads: state.threads }
     }
 
     /// The file of a tile in the usual style, up to date. Waits for it. `scale`: 2 for `@2x`.
@@ -522,13 +525,18 @@ impl Shared {
         }
     }
 
-    /// Threads come as they are needed: each one keeps the letters it has drawn, which takes memory.
+    /// Threads come as they are needed and leave when they are not: each one keeps a canvas and the letters it has drawn, a
+    /// hundred megabytes in a dense town.
     fn wake(self: &Arc<Self>, state: &mut State) {
         let has_work = state.must_look || state.next_for_server().is_some() || state.next_for_window().is_some();
-        if has_work && state.idle == 0 && state.workers.len() < self.limits.cores.max(1) && !state.is_closing {
+        if has_work && state.idle == 0 && state.threads < self.limits.cores.max(1) && !state.is_closing {
             let shared = self.clone();
             match std::thread::Builder::new().name("drawing".into()).spawn(move || shared.work()) {
-                Ok(worker) => state.workers.push(worker),
+                Ok(worker) => {
+                    state.workers.retain(|worker| !worker.is_finished());
+                    state.workers.push(worker);
+                    state.threads += 1;
+                }
                 Err(e) => log::error!("no thread to draw: {e}"),
             }
         }
@@ -592,6 +600,7 @@ impl Shared {
 
     fn work(self: Arc<Self>) {
         let mut painter = Painter::new(&self.fonts, &self.icons);
+        let mut has_waited = false;
         let mut state = lock(&self.state);
         while !state.is_closing {
             if std::mem::take(&mut state.must_look) {
@@ -601,12 +610,18 @@ impl Shared {
                 continue;
             }
             let Some(key) = state.next() else {
+                // one stays, for what failed and must be tried again without being asked
+                if has_waited && state.threads > 1 {
+                    break;
+                }
                 state.idle += 1;
-                // what failed is tried again without being asked
-                state = self.news.wait_timeout(state, FAILURE_PAUSE).unwrap_or_else(PoisonError::into_inner).0;
+                let (after, wait) = self.news.wait_timeout(state, FAILURE_PAUSE).unwrap_or_else(PoisonError::into_inner);
+                state = after;
                 state.idle -= 1;
+                has_waited = wait.timed_out();
                 continue;
             };
+            has_waited = false;
             // alone: the other cores would do nothing
             let is_alone = state.drawing.is_empty() && !state.waiters.iter().map(|waiter| &waiter.key).chain(&state.wanted).any(|other| *other != key && !state.is_current(other));
             let cores = if is_alone { self.limits.cores.clamp(1, MOST_CORES_FOR_ONE) } else { 1 };
@@ -624,6 +639,7 @@ impl Shared {
             self.deliver(key, &look, made);
             state = lock(&self.state);
         }
+        state.threads -= 1;
     }
 
     fn look_at_world(self: &Arc<Self>) {

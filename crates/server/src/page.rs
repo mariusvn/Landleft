@@ -9,10 +9,12 @@ use axum::http::{header, HeaderValue, StatusCode};
 use base64::prelude::*;
 use i18n::tr;
 use sha2::{Digest, Sha256};
+use std::sync::LazyLock;
 use store::{Db, Frame, Geometry};
 
-const STYLE: &str = include_str!("page/map.css");
-const SCRIPT: &str = include_str!("page/map.js");
+/// Git may give these files the line ends of Windows; browsers undo them before they check that a text is the one announced.
+static STYLE: LazyLock<String> = LazyLock::new(|| include_str!("page/map.css").replace("\r\n", "\n"));
+static SCRIPT: LazyLock<String> = LazyLock::new(|| include_str!("page/map.js").replace("\r\n", "\n"));
 
 pub fn page(shared: &Shared, call: &Call) -> Result<Answer, Refusal> {
     let tiles = shared.tiles.as_ref().ok_or_else(|| Refusal::not_found("There is nothing at this address"))?;
@@ -35,13 +37,15 @@ pub fn page(shared: &Shared, call: &Call) -> Result<Answer, Refusal> {
         .collect();
     let frame = extent(&db)?.map_or(String::new(), |Frame { min, max }| format!("{} {} {} {}", min[0], min[1], max[0], max[1]));
     let html = format!(
-        "<!doctype html><html lang=\"{language}\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>{world}</title><style>{STYLE}</style></head>\
+        "<!doctype html><html lang=\"{language}\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>{world}</title><style>{css}</style></head>\
         <body data-frame=\"{frame}\" data-revision=\"{revision}\">\
         <div id=\"map\" tabindex=\"0\" role=\"application\" aria-label=\"{map}\"></div>\
         <header><h1>{world}</h1><span id=\"live\" role=\"status\" data-on=\"{live}\" data-off=\"{lost}\"></span><select id=\"style\" aria-label=\"{style}\">{options}</select></header>\
         <div id=\"zoom\"><button id=\"in\" aria-label=\"{zoom_in}\" title=\"{zoom_in}\">+</button><button id=\"out\" aria-label=\"{zoom_out}\" title=\"{zoom_out}\">\u{2212}</button></div>\
         <div id=\"scale\"><span></span></div>\
-        <script>{SCRIPT}</script></body></html>",
+        <script>{js}</script></body></html>",
+        css = *STYLE,
+        js = *SCRIPT,
         language = i18n::language().code(),
         world = escaped(&settings.name),
         revision = db.revision,
@@ -56,8 +60,8 @@ pub fn page(shared: &Shared, call: &Call) -> Result<Answer, Refusal> {
     // the script moves its pictures by their style, which this allows
     let policy = format!(
         "default-src 'none'; style-src 'sha256-{}'; script-src 'sha256-{}'; img-src blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
-        of(STYLE),
-        of(SCRIPT)
+        of(&STYLE),
+        of(&SCRIPT)
     );
     let mut answer = answer("text/html; charset=utf-8", html.into_bytes());
     let headers = answer.headers_mut();

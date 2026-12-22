@@ -36,9 +36,7 @@ fn main() {
     let world = World::open(std::path::Path::new(&arguments[1])).unwrap();
     let base = world.read().unwrap().settings().unwrap().base;
     let style = style_named(&arguments[2]);
-    let mut fonts = Fonts::new();
-    fonts.add_system();
-    let mut painter = Painter::new(&fonts, &Icons::default());
+    let mut painter = Painter::new(&Fonts::usual(), &Icons::default());
     let milliseconds = |since: Instant| since.elapsed().as_secs_f64() * 1e3;
     if arguments[0] == "picture" {
         let (zoom, width, height) = (number(3) as u8, number(6) as u32, number(7) as u32);
