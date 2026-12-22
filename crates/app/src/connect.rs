@@ -159,10 +159,12 @@ pub fn show(app: &mut App, ctx: &Context) {
                 (connecting.waiting_since, connecting.arrived) = (None, None);
             }
             ui.add_space(4.0);
+            // these two may be on another computer, once the server is open to the network
+            let shared = app.server_address().unwrap_or(address.clone());
             match connecting.page {
                 0 => rosm_page(app, ui, &mut connecting, &address),
-                1 => josm_page(app, ui, &mut connecting, &address),
-                _ => other_page(app, ui, &mut connecting, &address),
+                1 => josm_page(app, ui, &mut connecting, &shared),
+                _ => other_page(app, ui, &mut connecting, &shared),
             }
             if let Some(error) = &connecting.error {
                 dialog::error_line(ui, error);
@@ -292,14 +294,14 @@ fn josm_page(app: &App, ui: &mut Ui, connecting: &mut ConnectDialog, address: &s
     let Some(personal) = personal_address(app, ui, connecting, address) else { return };
     values(ui, "josm_address", &[(tr!("Address"), format!("{personal}/api"))]);
     dialog::hint(ui, tr!("This address is only shown now: a new one can be made at any time."));
-    step(ui, 3, tr!("To see the world's map under your edits: under Imagery, add a TMS source with this address."));
-    values(ui, "josm_tiles", &[(tr!("Tiles"), format!("{personal}/{{zoom}}/{{x}}/{{y}}.png"))]);
+    step(ui, 3, tr!("Add the world's own tags under Tagging Presets, and its map under Imagery, as a TMS source."));
+    values(ui, "josm_tiles", &[(tr!("Presets"), format!("{personal}/presets.xml")), (tr!("Tiles"), format!("{personal}/{{zoom}}/{{x}}/{{y}}.png"))]);
     step(ui, 4, tr!("Click Test here, then download an area of this world in JOSM."));
 }
 
 fn other_page(app: &App, ui: &mut Ui, connecting: &mut ConnectDialog, address: &str) {
     ui.label(tr!("Editors log in with a landleft name and password:"));
-    values(ui, "other_address", &[(tr!("Editors"), format!("{address}/api")), (tr!("Tiles"), format!("{address}/{{z}}/{{x}}/{{y}}.png")), (tr!("Browser"), format!("{address}/"))]);
+    values(ui, "other_address", &[(tr!("Editors"), format!("{address}/api")), (tr!("Tiles"), format!("{address}/{{z}}/{{x}}/{{y}}.png")), (tr!("Presets"), format!("{address}/presets.xml")), (tr!("Browser"), format!("{address}/"))]);
     ui.label(tr!("For programs that cannot log in, a personal address:"));
     if let Some(personal) = personal_address(app, ui, connecting, address) {
         values(ui, "personal_address", &[(tr!("Editors"), format!("{personal}/api")), (tr!("Tiles"), format!("{personal}/{{z}}/{{x}}/{{y}}.png"))]);

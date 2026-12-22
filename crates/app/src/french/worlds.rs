@@ -202,9 +202,10 @@ pub const ENTRIES: &[(&str, &str)] = &[
         "Cette adresse n'est affichée que maintenant : on peut en créer une nouvelle à tout moment.",
     ),
     (
-        "To see the world's map under your edits: under Imagery, add a TMS source with this address.",
-        "Pour voir la carte du monde sous vos modifications : sous Imagerie, ajoutez une source TMS avec cette adresse.",
+        "Add the world's own tags under Tagging Presets, and its map under Imagery, as a TMS source.",
+        "Ajoutez les tags du monde sous Attributs prédéfinis, et sa carte sous Imagerie, comme source TMS.",
     ),
+    ("Presets", "Attributs prédéfinis"),
     ("Tiles", "Tuiles"),
     ("Click Test here, then download an area of this world in JOSM.", "Cliquez ici sur Tester, puis téléchargez une zone de ce monde dans JOSM."),
     ("Editors log in with a landleft name and password:", "Les éditeurs se connectent avec un nom et un mot de passe landleft :"),
