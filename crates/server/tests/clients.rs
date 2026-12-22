@@ -83,11 +83,11 @@ fn rosm_draws_a_street_from_login_to_download() {
     edit.set_tag(way, "surface", Some("cobblestone"));
     edit.delete(unused);
     assert!(edit.commit("a street"));
-    assert_eq!(data.upload_problems(), Vec::<String>::new());
+    assert_eq!(data.upload_problems(rosm.limits.way_nodes), Vec::<String>::new());
     let review = api::fetch_for_review(&rosm, Some(&token), &osm::review::objects_to_check(&data)).unwrap();
     assert!(!osm::review::review(&data, &review).iter().any(|warning| warning.contains("version") || warning.contains("missing")), "{:?}", osm::review::review(&data, &review));
 
-    let prepared = api::Prepared::new(&data).unwrap();
+    let prepared = api::Prepared::new(&data, &rosm).unwrap();
     let uploaded = api::upload(&rosm, &token, &prepared, &comment("a street")).unwrap();
     assert_eq!((prepared.count, uploaded.diff.len()), (6, 6));
     assert!(test.server.visitors().iter().any(|visitor| visitor.last_deed == server::Deed::Uploaded { objects: 6 }));
@@ -116,7 +116,7 @@ fn rosm_tells_two_mappers_that_they_changed_the_same_node() {
         edit.add_node(osm::latlon_to_mercator(43.6, lon), Tags::default());
         edit.move_node(node, osm::latlon_to_mercator(43.6, lon));
         edit.commit("move");
-        api::Prepared::new(&data).unwrap()
+        api::Prepared::new(&data, &rosm).unwrap()
     };
     let (first, second) = (prepare(&alice, 3.871), prepare(&bob, 3.872));
     api::upload(&rosm, &alice, &first, &comment("alice")).unwrap();
@@ -132,6 +132,29 @@ fn rosm_tells_two_mappers_that_they_changed_the_same_node() {
     let viewer = token_of(&test, test.add("victor", Role::Viewer, None));
     let error = api::upload(&rosm, &viewer, &prepare(&viewer, 3.873), &comment("victor")).unwrap_err();
     assert!(error.downcast_ref::<api::Unknown>().is_none() && format!("{error:#}").contains("403"), "{error:#}");
+}
+
+/// Two worlds that hold the same objects, as copies do: only their identity tells them apart.
+#[test]
+fn rosm_never_uploads_to_another_world() {
+    let (home, other) = (start(), start());
+    let [here, there] = [&home, &other].map(|test| api::Server::local(&test.server.address()));
+    let token = token_of(&home, home.add("alice", Role::Editor, None));
+    let other_token = token_of(&other, other.add("alice", Role::Editor, None));
+    let mut data = api::download(&here, Some(&token), BOX).unwrap();
+    let Some(Primitive::Node(node)) = data.by_id(Kind::Node, 1) else { panic!("node 1") };
+    let mut edit = data.edit();
+    edit.move_node(node, osm::latlon_to_mercator(43.6, 3.871));
+    edit.commit("move");
+
+    // before the first answer of the other server, only that server can tell
+    let prepared = api::Prepared::new(&data, &there).unwrap();
+    let before = other.world.read().unwrap().current_revision().unwrap();
+    let error = api::upload(&there, &other_token, &prepared, &comment("lost")).unwrap_err();
+    assert!(error.downcast_ref::<api::Unknown>().is_none() && format!("{error:#}").contains("another world"), "{error:#}");
+    assert_eq!((other.world.read().unwrap().current_revision().unwrap(), other.get("changeset/3").status), (before, 404));
+    // its own world takes it, wherever it is served
+    api::upload(&here, &token, &api::Prepared::new(&data, &here).unwrap(), &comment("home")).unwrap();
 }
 
 // ---------------- JOSM ----------------

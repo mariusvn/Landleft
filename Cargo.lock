@@ -250,7 +250,7 @@ checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 [[package]]
 name = "api"
 version = "0.1.0"
-source = "git+https://github.com/mariusvn/Casing?rev=42217bb51f324a572a9f2d9989db365843cb94c5#42217bb51f324a572a9f2d9989db365843cb94c5"
+source = "git+https://github.com/mariusvn/Casing?rev=3a54bc8b07658ec34f255ea04d6eb55303a82f08#3a54bc8b07658ec34f255ea04d6eb55303a82f08"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -2299,7 +2299,7 @@ dependencies = [
 [[package]]
 name = "i18n"
 version = "0.1.0"
-source = "git+https://github.com/mariusvn/Casing?rev=42217bb51f324a572a9f2d9989db365843cb94c5#42217bb51f324a572a9f2d9989db365843cb94c5"
+source = "git+https://github.com/mariusvn/Casing?rev=3a54bc8b07658ec34f255ea04d6eb55303a82f08#3a54bc8b07658ec34f255ea04d6eb55303a82f08"
 
 [[package]]
 name = "icu_collections"
@@ -3425,7 +3425,7 @@ dependencies = [
 [[package]]
 name = "osm"
 version = "0.1.0"
-source = "git+https://github.com/mariusvn/Casing?rev=42217bb51f324a572a9f2d9989db365843cb94c5#42217bb51f324a572a9f2d9989db365843cb94c5"
+source = "git+https://github.com/mariusvn/Casing?rev=3a54bc8b07658ec34f255ea04d6eb55303a82f08#3a54bc8b07658ec34f255ea04d6eb55303a82f08"
 dependencies = [
  "ahash",
  "anyhow",
@@ -5100,7 +5100,7 @@ dependencies = [
 [[package]]
 name = "ui"
 version = "0.1.0"
-source = "git+https://github.com/mariusvn/Casing?rev=42217bb51f324a572a9f2d9989db365843cb94c5#42217bb51f324a572a9f2d9989db365843cb94c5"
+source = "git+https://github.com/mariusvn/Casing?rev=3a54bc8b07658ec34f255ea04d6eb55303a82f08#3a54bc8b07658ec34f255ea04d6eb55303a82f08"
 dependencies = [
  "ahash",
  "dirs",

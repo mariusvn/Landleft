@@ -96,7 +96,7 @@ own time: nothing here waits for that.
 **A1 to A4 are built** (2026-12-22), but for the real JOSM session. The real rosm window logged in, downloaded a town, uploaded a new way,
 and a second one found it. To try it: `landleft import town.landleft extract.osm`, then `landleft serve town.landleft`.
 
-**R1 is built** (2026-12-22), on the branches `feature/private-server` of rosm and Casing: Preferences → Connection → Private
+**R1 is built** and merged (2026-12-22): Preferences → Connection → Private
 server. Data stays tied to the world it came from (`Landleft-World`, sent with every answer), so two worlds served in turn at one
 address are never mixed. The button of landleft that calls rosm comes with W1 ("Connect an Editor").
 
