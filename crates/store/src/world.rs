@@ -90,11 +90,12 @@ impl World {
     fn fill(path: &Path, new: &NewWorld) -> Result<()> {
         let db = Connection::open(path)?;
         db.execute_batch(&format!(
-            "PRAGMA page_size=8192; PRAGMA journal_mode=WAL; BEGIN; PRAGMA application_id={}; PRAGMA user_version={}; {} {}",
+            "PRAGMA page_size=8192; PRAGMA journal_mode=WAL; BEGIN; PRAGMA application_id={}; PRAGMA user_version={}; {} {} {}",
             schema::APPLICATION_ID,
             schema::VERSION,
             schema::TABLES,
-            schema::NODE_SQUARE_INDEX
+            schema::NODE_SQUARE_INDEX,
+            schema::SHAPE_OBJECT_INDEX
         ))?;
         let mut setting = db.prepare("INSERT INTO setting VALUES(?, ?)")?;
         setting.execute(("name", new.name))?;

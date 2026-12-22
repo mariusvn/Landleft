@@ -46,6 +46,24 @@ CREATE TABLE change(revision INTEGER, kind INTEGER, id INTEGER, version INTEGER,
 -- how many visible objects carry a tag; `value` is '' for the total of a key (see `counted_value`)
 CREATE TABLE tag_use(key TEXT, value TEXT, uses INTEGER NOT NULL, PRIMARY KEY(key, value)) WITHOUT ROWID;
 
+-- What is drawn (see shape.rs), prepared from the objects by each upload. An object has at most one row per band of zooms;
+-- `zoom`, the first one where it shows, tells which. After an import, neighbours on the map follow each other.
+CREATE TABLE shape(id INTEGER PRIMARY KEY, kind INTEGER NOT NULL, object INTEGER NOT NULL, revision INTEGER NOT NULL, zoom INTEGER NOT NULL, data BLOB NOT NULL);
+CREATE VIRTUAL TABLE shape_box USING rtree_i32(id, min_x, max_x, min_y, max_y, min_zoom, max_zoom);
+
+-- superseded shapes, drawn from `revision` until the revision `until`, that one excluded. Apart, so that the present never
+-- reads them. `data` may only hold what differs from the shape that came next (see blob.rs, `splice`).
+CREATE TABLE old_shape(
+    id INTEGER PRIMARY KEY, kind INTEGER NOT NULL, object INTEGER NOT NULL, revision INTEGER NOT NULL, until INTEGER NOT NULL,
+    zoom INTEGER NOT NULL, data BLOB NOT NULL);
+CREATE INDEX old_shape_object ON old_shape(kind, object, revision);
+CREATE VIRTUAL TABLE old_shape_box USING rtree_i32(id, min_x, max_x, min_y, max_y, min_zoom, max_zoom, first_revision, last_revision);
+
+-- where each upload changed the drawing, and at which zooms
+CREATE TABLE redrawn(
+    revision INTEGER, number INTEGER, min_x INTEGER NOT NULL, min_y INTEGER NOT NULL, max_x INTEGER NOT NULL, max_y INTEGER NOT NULL,
+    first_zoom INTEGER NOT NULL, last_zoom INTEGER NOT NULL, PRIMARY KEY(revision, number)) WITHOUT ROWID;
+
 CREATE TABLE user(
     id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE, role TEXT NOT NULL, password TEXT,
     disabled INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL, last_visit INTEGER);
@@ -55,3 +73,5 @@ CREATE TABLE token(
 
 /// Built apart: an import fills the table first, which is much faster.
 pub const NODE_SQUARE_INDEX: &str = "CREATE INDEX node_square ON node(square) WHERE visible;";
+/// Also built apart by an import.
+pub const SHAPE_OBJECT_INDEX: &str = "CREATE INDEX shape_object ON shape(kind, object);";

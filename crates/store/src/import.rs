@@ -5,18 +5,18 @@
 //! 1. the objects, as the file gives them, while the references they make are put aside (see `pairs`);
 //! 2. the references, in order, next to the ids that exist: those that are found become the reverse lookups, the others
 //!    are taken out of the objects that made them;
-//! 3. the index of places.
+//! 3. what is drawn (see shape/build.rs) and the index of places.
 
-mod pairs;
 mod read;
 
 use crate::edit::Edit;
 use crate::query::{counted_value, Counts};
 use crate::types::*;
 use crate::world::{Journal, World};
+use crate::shape::build::{build, Located};
+use crate::sort::{Pair, Sorter};
 use crate::{blob, schema, square, Error, Result};
 use i18n::tr;
-use pairs::Pairs;
 use rusqlite::ErrorCode;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 pub enum Step {
     Reading,
     Writing,
-    /// Building the indexes.
+    /// Preparing what is drawn and building the indexes.
     Finishing,
 }
 
@@ -68,9 +68,11 @@ struct Import<'w> {
     /// Of temporary files: next to the world, where there must be room for it anyway.
     directory: PathBuf,
     /// (node, way)
-    way_nodes: Pairs,
+    way_nodes: Sorter<Pair>,
     /// (member, relation), for each kind of member.
-    members: [Pairs; 3],
+    members: [Sorter<Pair>; 3],
+    /// The nodes of the ways once they are known to exist.
+    located: Sorter<Located>,
     /// Largest id of each kind in the file; read only if it has negative ones.
     largest: Option<[i64; 3]>,
     counts: [i64; 3],
@@ -90,13 +92,14 @@ impl<'w> Import<'w> {
         let name = file.file_name().unwrap_or_default().to_string_lossy();
         let changeset = edit.open_changeset(user, &vec![("comment".into(), format!("Import of {name}"))])?;
         let revision = edit.begin_upload(changeset)?;
-        edit.0.execute_batch("DROP INDEX node_square")?;
+        edit.0.execute_batch("DROP INDEX node_square; DROP INDEX shape_object")?;
         let directory = std::path::absolute(world.path())?.parent().map(Path::to_path_buf).unwrap_or_default();
         let mut import = Import {
             edit,
             revision,
-            way_nodes: Pairs::new(&directory),
-            members: [Pairs::new(&directory), Pairs::new(&directory), Pairs::new(&directory)],
+            way_nodes: Sorter::new(&directory),
+            members: [Sorter::new(&directory), Sorter::new(&directory), Sorter::new(&directory)],
+            located: Sorter::new(&directory),
             directory,
             largest: None,
             counts: [0; 3],
@@ -132,8 +135,10 @@ impl<'w> Import<'w> {
             import.write_references(Kind::Relation, kind, members, &mut one_more)?;
         }
         progress(Step::Finishing, 0.0)?;
+        let located = std::mem::take(&mut import.located);
+        build(&import.edit, revision, located, &import.directory, &mut |done| progress(Step::Finishing, 0.9 * done))?;
+        progress(Step::Finishing, 0.9)?;
         import.edit.0.execute_batch(schema::NODE_SQUARE_INDEX)?;
-        progress(Step::Finishing, 0.5)?;
         import.finish(changeset)
     }
 
@@ -191,19 +196,27 @@ impl<'w> Import<'w> {
 
     /// Writes the reverse lookups of references (what is referred to, who refers to it), and removes from their owners those
     /// to nothing. `one_more` is called for each reference.
-    fn write_references(&mut self, owner_kind: Kind, kind: Kind, references: Pairs, one_more: &mut dyn FnMut() -> Result<()>) -> Result<()> {
+    fn write_references(&mut self, owner_kind: Kind, kind: Kind, references: Sorter<Pair>, one_more: &mut dyn FnMut() -> Result<()>) -> Result<()> {
         // (owner, what it refers to in vain)
-        let mut missing = Pairs::new(&self.directory);
+        let mut missing = Sorter::new(&self.directory);
         {
-            let mut existing = Existing { edit: &self.edit, kind, ids: Vec::new() };
+            let mut existing = Existing { edit: &self.edit, kind, found: Vec::new() };
             let mut add = self.edit.0.prepare_cached(match owner_kind {
                 Kind::Way => "INSERT INTO way_node VALUES(?2, ?3)",
                 _ => "INSERT INTO relation_member VALUES(?1, ?2, ?3)",
             })?;
+            let mut last = None;
             for reference in references.sorted()? {
                 let (id, owner) = reference?;
-                if existing.contains(id)? {
+                // a way may go through a node twice
+                if last.replace((id, owner)) == Some((id, owner)) {
+                    continue;
+                }
+                if let Some((lat, lon)) = existing.find(id)? {
                     add.execute((kind as i64, id, owner))?;
+                    if owner_kind == Kind::Way {
+                        self.located.push(Located { way: owner, node: id, lat, lon })?;
+                    }
                     one_more()?;
                 } else {
                     missing.push((owner, id))?;
@@ -320,21 +333,23 @@ fn renumber(object: &mut Object, largest: &[i64; 3]) -> Result<()> {
     })
 }
 
-/// Tells which ids exist, when asked in growing order. Reads them by small groups, which suits both the nodes of ways
-/// (almost every node is asked for) and those of relations (one in hundreds).
+/// Finds objects asked for in growing order. Reads them by small groups, which suits both the nodes of ways (almost every
+/// node is asked for) and those of relations (one in hundreds).
 struct Existing<'e, 'w> {
     edit: &'e Edit<'w>,
     kind: Kind,
-    /// Every id from the first to the last of these.
-    ids: Vec<i64>,
+    /// Every object from the first to the last of these, with its place (0, 0 when it is not a node).
+    found: Vec<(i64, i32, i32)>,
 }
 
 impl Existing<'_, '_> {
-    fn contains(&mut self, id: i64) -> Result<bool> {
-        if self.ids.last().is_none_or(|&last| last < id) {
-            self.ids = self.edit.rows(&format!("SELECT id FROM {} WHERE id>=? ORDER BY id LIMIT 100", self.kind.name()), [id], |row| Ok(row.get(0)?))?;
+    /// Its place; None if it does not exist.
+    fn find(&mut self, id: i64) -> Result<Option<(i32, i32)>> {
+        if self.found.last().is_none_or(|last| last.0 < id) {
+            let place = if self.kind == Kind::Node { "lat, lon" } else { "0, 0" };
+            self.found = self.edit.rows(&format!("SELECT id, {place} FROM {} WHERE id>=? ORDER BY id LIMIT 100", self.kind.name()), [id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
         }
-        Ok(self.ids.binary_search(&id).is_ok())
+        Ok(self.found.binary_search_by_key(&id, |found| found.0).ok().map(|at| (self.found[at].1, self.found[at].2)))
     }
 }
 

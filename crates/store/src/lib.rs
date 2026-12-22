@@ -5,6 +5,7 @@
 //! - Everything that lasts is dated with a **revision**: a number that grows by one at each upload. Two uploads never
 //!   share one, whatever the clock says, and "the world at a date" is "the world at revision n" (`revision_at`).
 //! - Every past version is kept, for ever.
+//! - What is drawn (`Shape`) is prepared by the upload itself, in the same transaction: the map is never out of step.
 
 mod blob;
 mod edit;
@@ -14,6 +15,7 @@ mod people;
 mod query;
 mod schema;
 mod shape;
+mod sort;
 mod square;
 mod types;
 mod upload;
@@ -24,7 +26,8 @@ pub use error::{Error, Result};
 pub use import::{ImportReport, Step};
 pub use people::{NewUser, Role, Token, User};
 pub use query::{counted_value, Changeset, ChangesetFilter, Counts, Db, MapData, RevisionInfo};
-pub use shape::{project, units_per_pixel, Frame, Geometry, Place, Shape, BANDS};
+pub use shape::rules::{first_zoom, is_area};
+pub use shape::{project, units_per_pixel, Frame, Geometry, OpenRing, Place, Redrawn, Shape, BANDS, LAST_ZOOM};
 pub use types::*;
 pub use upload::{Action, Change, Outcome, Refusal, MAX_MEMBERS, MAX_TEXT, MAX_WAY_NODES};
 pub use world::{Base, NewWorld, Settings, Snapshot, World};

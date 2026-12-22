@@ -23,6 +23,8 @@ struct Upload {
     modified: u32,
     deleted: u32,
     area: Option<Area>,
+    /// What it wrote, as it was before: None for what did not exist.
+    touched: HashMap<(Kind, i64), Option<Object>>,
 }
 
 impl std::ops::Deref for Edit<'_> {
@@ -94,10 +96,11 @@ impl<'w> Edit<'w> {
         // the clock of the computer may be set back; the history may not
         self.0.execute("INSERT INTO revision(at, changeset) SELECT max(?, coalesce((SELECT max(at) FROM revision), 0)), ?", (now(), changeset))?;
         let revision = self.0.last_insert_rowid();
-        self.upload = Some(Upload { revision, changeset, created: 0, modified: 0, deleted: 0, area: None });
+        self.upload = Some(Upload { revision, changeset, created: 0, modified: 0, deleted: 0, area: None, touched: HashMap::new() });
         Ok(revision)
     }
 
+    /// The shapes follow once all is written: several changes often touch the same ones.
     fn end_upload(&mut self) -> Result<()> {
         let Some(upload) = self.upload.take() else { return Ok(()) };
         self.0.execute("UPDATE changeset SET created=created+?, modified=modified+?, deleted=deleted+? WHERE id=?", (upload.created, upload.modified, upload.deleted, upload.changeset))?;
@@ -107,7 +110,7 @@ impl<'w> Edit<'w> {
                 (area.min_lat, area.min_lon, area.max_lat, area.max_lon, upload.changeset),
             )?;
         }
-        Ok(())
+        self.update_shapes(upload.revision, upload.touched)
     }
 
     /// A number no object of this kind ever had.
@@ -162,12 +165,14 @@ impl<'w> Edit<'w> {
             None => [self.extent(object, object)?, None],
         };
         let upload = self.upload.as_mut().expect("checked above");
-        match before {
+        match &before {
             _ if !object.visible => upload.deleted += 1,
             None => upload.created += 1,
             Some(_) => upload.modified += 1,
         }
         upload.area = touched.into_iter().flatten().chain(upload.area).reduce(Area::union);
+        // the first time, before this upload
+        upload.touched.entry((kind, object.id)).or_insert(before);
         Ok(())
     }
 

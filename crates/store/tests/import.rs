@@ -40,6 +40,9 @@ impl Test {
         for table in ["setting", "node", "way", "relation", "way_node", "relation_member", "old_version", "tag_use", "token"] {
             add(&format!("SELECT * FROM {table}"));
         }
+        // in any order; `redrawn` is a single frame for an import
+        add("SELECT kind, object, revision, zoom, data, min_x, max_x, min_y, max_y, min_zoom, max_zoom FROM shape JOIN shape_box USING(id)");
+        add("SELECT object FROM shape INDEXED BY shape_object WHERE kind>=0");
         // through the index, which must hold the same nodes
         add("SELECT id FROM node INDEXED BY node_square WHERE visible AND square>=0");
         add("SELECT id, changeset FROM revision");
@@ -123,6 +126,7 @@ fn the_same_state_as_uploads() {
     // nodes: 98 twice, 97, 98, 4 in ways, 99 in a relation; ways 21, 22; relation 77
     assert_eq!(report, ImportReport { imported: Counts { nodes: 3, ways: 1, relations: 3 }, changeset: 1, missing: 9 });
     assert_eq!(test.dump(), saved("a.osm", &extract()));
+    assert!(test.dump().iter().any(|row| row.contains("FROM shape JOIN")));
     let snapshot = test.world.read().unwrap();
     assert_eq!(snapshot.changes_of(1).unwrap(), []);
     assert_eq!(snapshot.changeset(1).unwrap().unwrap().tags, tags(&[("comment", "Import of a.osm")]));
@@ -286,12 +290,13 @@ fn cancelling_leaves_no_trace() {
     xml += "</osm>";
     let file = test.file("a.osm", xml.as_bytes());
     let bytes = std::fs::read(test.world.path()).unwrap();
-    for stop in [Step::Reading, Step::Writing, Step::Finishing] {
+    // at the start of each step, then while shapes are prepared, then while they are written
+    for (stop, from) in [(Step::Reading, 0.0), (Step::Writing, 0.0), (Step::Finishing, 0.0), (Step::Finishing, 0.1), (Step::Finishing, 0.54)] {
         let result = test.world.import(&file, 1, &mut |step, done| {
             assert!((0.0..=1.0).contains(&done));
-            step != stop
+            step != stop || done < from
         });
-        assert!(matches!(result, Err(Error::Cancelled)), "{stop:?}");
+        assert!(matches!(result, Err(Error::Cancelled)), "{stop:?} {from}");
         assert_eq!(test.dump(), before);
         // the first 100 bytes count the times the journal was changed
         assert!(std::fs::read(test.world.path()).unwrap()[100..] == bytes[100..], "not even in the file");
