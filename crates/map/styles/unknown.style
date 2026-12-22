@@ -1,0 +1,20 @@
+// Used for tags that no rule of a style knows, when it has no rule of its own for any tag ("*").
+style Unknown
+
+group Invented tags
+
+rule unknown-area Other areas
+  for area *
+  fill #808080 12%
+  outline #808080 70%, width 0.8, dash 4 3
+  label name, colour #606060, halo #ffffff 75%, italic, zooms 12-20
+
+rule unknown-line Other lines
+  for line *
+  line #808080, width 10:0.8 18:3
+  label name, colour #606060, halo #ffffff 75%, italic, zooms 13-20
+
+rule unknown-point Other points
+  for point *
+  label name, colour #606060, halo #ffffff 75%, italic, zooms 12-20
+  icon shape/dot, colour #808080, size 12:3 17:6, halo #ffffff 75%

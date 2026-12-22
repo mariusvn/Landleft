@@ -1,0 +1,686 @@
+// Dark, for a screen at night. The rules are those of Atlas: nearly all the difference is in the palette.
+style Night
+font Noto Sans | Segoe UI
+background land $land
+background ocean $sea
+
+colour land #20252d
+colour sea #17304a
+colour shore #2c4d6b
+colour water-ink #7fb0d6
+
+// text, and what surrounds it
+colour ink #cdd4dc
+colour soft #8b95a1
+colour strong #f1f4f7
+colour paper #14181e
+colour shield-ink #f4f1ea
+
+colour residential #262b34
+colour commercial #302b31
+colour industrial #282a36
+colour farmland #23282c
+colour farmyard #2a2b2b
+colour vineyard #252d2a
+colour grass #23302b
+colour forest #20342b
+colour forest-ink #35523f
+colour scrub #232f2b
+colour sand #33322b
+colour rock #2c2f33
+colour park #243c2d
+colour pitch #26402f
+colour pitch-edge #3b5e47
+colour cemetery #28342d
+colour site #2d2d2f
+colour parking #2a2f38
+colour wetland #3d5f7d
+colour ice #35454f
+colour green-ink #83ab84
+
+colour building #313743
+colour building-edge #434b59
+colour building-notable #3d4350
+colour shadow #000000
+
+colour road #48505e
+colour road-edge #171b21
+colour pedestrian #394050
+colour path #7d6a5e
+colour cycleway #5e6f9e
+colour track #6f6552
+colour tertiary #545c6a
+colour tertiary-edge #171b21
+colour secondary #6b6450
+colour secondary-edge #191a1c
+colour primary #8a7446
+colour primary-edge #1c1a17
+colour trunk #916a38
+colour trunk-edge #6d4a1f
+colour motorway #a65c44
+colour motorway-edge #7a3c28
+colour runway #3c4252
+colour rail #6c7685
+colour ferry #45698a
+
+colour border #a184b4
+colour border-soft #6f5f80
+colour reserve #456b48
+
+colour food #e0a060
+colour shop #c68fd0
+colour visit #78b0e6
+colour civic #a4aebb
+colour health #ee7f74
+colour peak #c39a70
+colour unknown #8f959d
+
+group Land
+
+// land and sea are always under the rest
+rule land Land
+  for area natural=land
+  fill $land
+  outline $shore, width 6:0.6 14:1
+
+group Water
+
+rule sea Sea
+  for area natural=sea
+  fill $sea
+  outline $shore, width 6:0.6 14:1
+
+group Land
+
+rule residential Houses
+  for area landuse=residential
+  zooms 8-20
+  fill $residential
+
+rule commercial Shops and offices
+  for area landuse=commercial,retail
+  zooms 10-20
+  fill $commercial
+
+rule industrial Industry
+  for area landuse=industrial,railway,port,quarry,landfill,construction,brownfield | man_made=works,wastewater_plant | power=plant,substation
+  zooms 10-20
+  fill $industrial
+
+rule farmland Fields
+  for area landuse=farmland,greenhouse_horticulture
+  zooms 9-20
+  fill $farmland
+
+rule farmyard Farms
+  for area landuse=farmyard
+  zooms 11-20
+  fill $farmyard
+
+rule vineyard Vineyards and orchards
+  for area landuse=vineyard,orchard,plant_nursery
+  zooms 8-20
+  fill $vineyard
+  pattern shape/vine, colour $forest-ink 80%, size 14:0 15:7 18:12, spacing 15:22 18:40
+
+rule grass Grass
+  for area landuse=grass,meadow,recreation_ground,village_green,flowerbed,allotments | natural=grassland
+  zooms 9-20
+  fill $grass
+
+rule scrub Scrub and heath
+  for area natural=scrub,heath,fell,tundra
+  zooms 8-20
+  fill $scrub
+  pattern shape/tuft, colour $forest-ink 70%, size 14:0 15:7 18:11, spacing 15:26 18:44
+
+rule forest Forests
+  for area landuse=forest | natural=wood
+  zooms 5-20
+  fill $forest
+  pattern shape/tree, colour $forest-ink 65%, size 14:0 15:8 18:14, spacing 15:26 18:46
+  label name, size 12:10.5 16:12, colour $green-ink, halo $paper 70%, italic, zooms 12-20
+
+rule sand Beaches and dunes
+  for area natural=sand,beach,shoal,dune
+  zooms 10-20
+  fill $sand
+  label name, size 11, colour $track, halo $paper 80%, italic, zooms 14-20
+
+rule rock Bare rock
+  for area natural=bare_rock,scree,shingle,cliff,rock,stone,blockfield
+  zooms 9-20
+  fill $rock
+
+rule ice Glaciers
+  for area natural=glacier
+  zooms 5-20
+  fill $ice
+  outline $sea, width 0.7
+  label name, size 11, colour $water-ink, halo $paper 70%, italic, zooms 10-20
+
+rule cemetery Cemeteries
+  for area landuse=cemetery | amenity=grave_yard
+  zooms 12-20
+  fill $cemetery
+  label name, size 10.5, colour $green-ink, halo $paper 80%, italic, zooms 16-20
+
+rule park Parks and gardens
+  for area leisure=park,garden,golf_course,nature_reserve,dog_park,common
+  zooms 10-20
+  fill $park
+  label name, size 11, colour $green-ink, halo $paper 80%, italic, zooms 13-20
+
+rule leisure Play and camp grounds
+  for area leisure=playground,water_park,horse_riding,miniature_golf,fitness_station,outdoor_seating | tourism=camp_site,caravan_site,theme_park,zoo,picnic_site
+  zooms 13-20
+  fill $park
+  label name, size 10.5, colour $green-ink, halo $paper 80%, italic, zooms 15-20
+
+rule sport Sports grounds
+  for area leisure=pitch,track,stadium,sports_centre
+  zooms 13-20
+  fill $pitch
+  outline $pitch-edge, width 14:0.4 18:1
+  label name, size 10.5, colour $green-ink, halo $paper 80%, italic, zooms 15-20
+
+rule site Schools and hospitals
+  for area amenity=school,university,college,kindergarten,hospital,clinic,prison,townhall | landuse=education,religious,military
+  zooms 12-20
+  fill $site
+  label name, size 14:10 17:11.5, colour $soft, halo $paper 80%, zooms 14-20
+
+rule parking Car parks
+  for area amenity=parking,motorcycle_parking,bicycle_parking,marketplace
+  zooms 15-20
+  fill $parking
+  outline $road-edge, width 0.5
+  icon auto, colour $soft 80%, size 12, zooms 17-20
+
+rule parking-space Parking and camp pitches
+  for area amenity=parking_space | tourism=camp_pitch | aeroway=parking_position
+  zooms 18-20
+  outline $road-edge, width 0.5
+
+rule airport Airports
+  for area aeroway=aerodrome,apron,heliport
+  zooms 10-20
+  fill $industrial
+  label name, size 11, colour $soft, halo $paper 80%, zooms 11-20
+
+group Water
+
+rule lake Lakes and ponds
+  for area natural=water | landuse=reservoir,basin,salt_pond | waterway=riverbank,dock
+  zooms 5-20
+  fill $sea
+  label name, size 9:10.5 15:13, colour $water-ink, halo $paper 55%, italic, zooms 9-20
+
+rule bay Bays and straits
+  for area natural=bay,strait
+  label name, size 9:10.5 15:13, colour $water-ink, halo $paper 40%, italic, zooms 9-20
+
+rule bay-point Bays, straits and capes
+  for point natural=bay,strait,cape | place=sea,ocean
+  zooms 10-20
+  label name, size 11.5, colour $water-ink, halo $paper 55%, italic
+
+rule wetland Wetlands
+  for area natural=wetland,mud | landuse=salt_marsh
+  zooms 9-20
+  fill $sea 25%
+  pattern shape/tuft, colour $wetland 85%, size 9:0 11:6 18:13, spacing 11:18 18:46
+
+rule swimming-pool Swimming pools
+  for area leisure=swimming_pool | amenity=fountain
+  zooms 16-20
+  fill $sea
+  outline $shore, width 0.6
+
+rule pier Piers and jetties
+  for area man_made=pier,breakwater,groyne,bridge
+  zooms 12-20
+  fill $land
+  outline $road-edge, width 0.6
+
+rule marina Marinas
+  for area leisure=marina
+  zooms 13-20
+  outline $shore, width 0.8, dash 5 3
+  label name, size 11, colour $water-ink, halo $paper 70%, italic, zooms 14-20
+
+rule aquaculture Fish and oyster farms
+  for area landuse=aquaculture
+  zooms 13-20
+  outline $shore, width 0.6, dash 3 2
+
+// where the sea stops, also when the coast is still open and no sea can be filled
+rule coast Coastline
+  for line natural=coastline
+  line $shore, width 6:0.6 14:1
+
+group Invented tags
+
+rule unknown-area Other areas
+  for area *
+  fill $unknown 9%
+  outline $unknown 60%, width 0.8, dash 4 3
+  label name, size 10.5, colour $unknown, halo $paper 80%, italic, zooms 12-20
+
+rule unknown-line Other lines
+  for line *
+  line $unknown 80%, width 10:0.8 18:3
+  label name, size 10.5, colour $unknown, halo $paper 80%, italic, zooms 13-20
+
+rule unknown-point Other points
+  for point *
+  zooms 14-20
+  label name, size 10.5, colour $unknown, halo $paper 80%, italic
+  icon shape/dot, colour $unknown, size 14:3 18:6, halo $paper 80%
+
+group Buildings
+
+rule building Buildings
+  for area building=* | building:part=*
+  zooms 13-20
+  fill $building
+  outline $building-edge, width 13:0 14:0.3 16:0.7
+  shadow $shadow 28%, offset 14:0 15:0.8 18:3
+
+rule building-notable Public buildings
+  for area building=church,cathedral,chapel,mosque,synagogue,temple,public,civic,castle | building=* & amenity=place_of_worship,townhall,theatre,library,courthouse | building=* & historic=* | building=* & tourism=museum | building=* & railway=station
+  zooms 13-20
+  fill $building-notable
+  outline $building-edge, width 13:0 14:0.4 16:0.9
+  shadow $shadow 34%, offset 14:0 15:1 18:3.5
+  label name, size 10.5, colour $civic, halo $paper 85%, zooms 16-20
+  icon auto, colour $civic, size 13, halo $paper 85%, zooms 16-20
+
+rule building-shop Buildings with a shop or a service
+  for area building=* & shop=* | building=* & amenity=restaurant,cafe,bar,pub,fast_food,cinema,pharmacy,bank,police,post_office,fire_station,hospital | building=* & tourism=hotel,hostel
+  zooms 13-20
+  fill $building
+  outline $building-edge, width 13:0 14:0.3 16:0.7
+  shadow $shadow 28%, offset 14:0 15:0.8 18:3
+  label name, size 10.5, colour $civic, halo $paper 85%, zooms 17-20
+  icon auto, colour $civic, size 13, halo $paper 85%, zooms 17-20
+
+rule wall Walls and fences
+  for line barrier=wall,fence,hedge,city_wall,retaining_wall,guard_rail
+  zooms 16-20
+  line $building-edge, width 16:0.5 18:1.1
+
+group Land
+
+rule cliff Cliffs and banks
+  for line natural=cliff,ridge,arete | man_made=embankment,dyke
+  zooms 13-20
+  line $soft 60%, width 0.8
+  ticks $soft 60%, length 14:3 18:6, width 0.8, spacing 14:4 18:8
+
+rule left-out-lines Details left out, lines
+  for line barrier=gate,kerb,bollard,block,ditch,chain,jersey_barrier,handrail,rope,cable_barrier,log,swing_gate,sliding_gate,lift_gate,debris,planter,turnstile,cattle_grid,cycle_barrier,height_restrictor,entrance,bump_gate,tank_trap,yes | railway=razed,proposed | highway=proposed | bench=* | natural=valley | playground=* | boundary=* & admin_level=*
+  hidden
+
+rule tree-row Rows of trees
+  for line natural=tree_row
+  zooms 16-20
+  symbols shape/dot, colour $forest-ink 70%, size 16:5 18:11, spacing 16:7 18:17
+
+rule power-line Power lines
+  for line power=line,minor_line
+  zooms 14-20
+  line $soft 45%, width 0.7
+
+group Water
+
+rule stream Streams and ditches
+  for line waterway=stream,ditch,drain,brook,tidal_channel
+  zooms 12-20
+  line $sea, width 12:0.6 14:1.1 18:4
+  label name, size 10.5, colour $water-ink, halo $paper 70%, italic, zooms 15-20
+
+rule canal Canals
+  for line waterway=canal
+  zooms 9-20
+  line $sea, width 9:0.8 14:3 18:12
+  label name, size 11, colour $water-ink, halo $paper 70%, italic, zooms 12-20
+
+rule river Rivers
+  for line waterway=river
+  zooms 6-20
+  line $sea, width 6:0.6 8:1 11:2 14:4 18:14
+  label name, size 9:9.5 14:12, colour $water-ink, halo $paper 70%, italic, every 9:420 14:620, zooms 9-20
+
+rule dam Dams and weirs
+  for line waterway=dam,weir | man_made=pier,breakwater,groyne
+  zooms 13-20
+  line $road-edge, width 13:1 18:5
+
+group Boundaries
+
+rule boundary-area Limits known by their edges
+  for area boundary=administrative,political,postal_code,census,statistical,local_authority,religious_administration,historic,forest,forest_compartment,hazard,maritime,timezone,urban,limited_traffic_zone,low_emission_zone,place,civil,vice_county,water_protection_area,public_transport,police,judicial,disused | admin_level=* | place=country,state,region,province,county,district,municipality,city,town,village,hamlet,suburb,quarter,neighbourhood,borough,locality,isolated_dwelling,farm,city_block,block,plot,square,continent
+  hidden
+
+rule reserve Nature reserves
+  for area boundary=national_park,protected_area | landuse=winter_sports
+  zooms 8-15
+  outline $reserve 70%, width 8:1 14:2.5
+  label name, size 11, colour $green-ink, halo $paper 80%, italic, zooms 9-14
+
+rule town-border Towns
+  for line admin_level=7,8,9,10
+  zooms 12-20
+  line $border-soft 80%, width 0.8, dash 3 3
+
+rule county-border Counties
+  for line admin_level=5,6
+  zooms 7-20
+  line $border-soft, width 7:0.7 12:1.3, dash 6 3
+
+rule region-border Regions
+  for line admin_level=3,4
+  zooms 5-20
+  line $border, width 5:0.8 10:1.5 14:2, dash 8 3 2 3
+
+rule country-border Countries
+  for line admin_level=1,2 | boundary=administrative
+  line $border, width 2:0.8 6:1.4 10:2.4 14:3, dash 10 3 2 3
+
+group Points of interest
+
+// Named one by one: a value invented for a world is never left out.
+rule left-out Details left out
+  for point highway=crossing,traffic_signals,stop,give_way,turning_circle,turning_loop,mini_roundabout,motorway_junction,street_lamp,speed_camera,speed_display,passing_place,milestone,elevator,toll_gantry,traffic_mirror,emergency_bay,steps,ladder,trailhead,cyclist_waiting_aid,platform,stop_line | barrier=gate,bollard,lift_gate,swing_gate,sliding_gate,wicket_gate,hampshire_gate,kissing_gate,cycle_barrier,motorcycle_barrier,block,kerb,stile,entrance,toll_booth,cattle_grid,chain,jersey_barrier,turnstile,full-height_turnstile,sally_port,height_restrictor,log,debris,rope,border_control,bus_trap,spikes,planter,wall,fence,yes | power=pole,tower,transformer,substation,generator,switch,portal,terminal,connection,catenary_mast,insulator | railway=level_crossing,crossing,tram_level_crossing,tram_crossing,railway_crossing,switch,signal,buffer_stop,stop,milestone,subway_entrance,train_station_entrance,derail,owner_change,radio,junction,site,yard,service_station,vacancy_detection,facility,platform,defect_detector,isolated_track_section | emergency=fire_hydrant,defibrillator,phone,assembly_point,siren,fire_alarm_box,fire_extinguisher,fire_hose,life_ring,access_point,water_tank,suction_point,first_aid_kit,yes | man_made=surveillance,street_cabinet,manhole,utility_pole,survey_point,monitoring_station,storage_tank,silo,water_well,water_tap,flagpole,antenna,cross,beacon,planter,reservoir_covered,pump,pumping_station,marker,maypole,advertising,insect_hotel,beehive,snow_cannon,gasometer,pipeline | public_transport=stop_position,platform,station,stop_area,entrance | crossing=* | traffic_calming=* | noexit=* | entrance=* | addr:housenumber=* | playground=* | cycleway=* | traffic_sign=* | street_cabinet=*
+  hidden
+
+rule tree Trees
+  for point natural=tree
+  zooms 17-20
+  icon shape/dot, colour $forest-ink 60%, size 17:6 20:28
+
+rule furniture Benches, bins, letter boxes
+  for point amenity=bench,waste_basket,post_box,recycling,telephone,bicycle_parking,drinking_water,parking,toilets,shelter,atm,charging_station,parcel_locker,public_bookcase,bbq,water_point,vending_machine,motorcycle_parking,bicycle_repair_station,waste_disposal,parking_entrance,parking_space,clock,hunting_stand,letter_box,shower,watering_place,vacuum_cleaner,reception_desk,compressed_air,car_sharing
+  zooms 18-20
+  icon auto, colour $soft 85%, size 11, halo $paper 70%
+
+rule station-point Stops
+  for point highway=bus_stop | railway=tram_stop
+  zooms 17-20
+  label name, size 10, colour $visit, halo $paper 85%, zooms 18-20
+  icon auto, colour $visit, size 11, halo $paper 85%
+
+rule shop-point Shops
+  for point shop=* | craft=* | office=*
+  zooms 17-20
+  label name, size 10.5, colour $shop, halo $paper 85%
+  icon auto, colour $shop, size 13, halo $paper 85%
+
+rule food Restaurants and cafés
+  for point amenity=restaurant,cafe,bar,pub,fast_food,ice_cream,biergarten,food_court,nightclub
+  zooms 17-20
+  label name, size 10.5, colour $food, halo $paper 85%
+  icon auto, colour $food, size 13, halo $paper 85%
+
+rule visit To see and to sleep
+  for point tourism=* | historic=* | leisure=* | natural=cave_entrance,spring,waterfall
+  zooms 16-20
+  label name, size 10.5, colour $visit, halo $paper 85%, zooms 17-20
+  icon auto, colour $visit, size 13, halo $paper 85%
+
+rule civic Public services
+  for point amenity=place_of_worship,townhall,library,theatre,cinema,arts_centre,community_centre,courthouse,police,fire_station,post_office,prison,school,university,college,kindergarten,bank,marketplace,embassy,social_facility,casino,public_bath,fuel,bus_station,ferry_terminal,car_rental,bicycle_rental,taxi,veterinary,fountain,grave_yard,conference_centre,events_venue,exhibition_centre,childcare,social_centre,crematorium,monastery,studio,driving_school,language_school,music_school,internet_cafe,car_wash,boat_rental,vehicle_inspection | man_made=lighthouse,windmill,water_tower,tower,mast,chimney,wind_turbine,telescope,crane | military=bunker
+  zooms 16-20
+  label name, size 10.5, colour $civic, halo $paper 85%, zooms 17-20
+  icon auto, colour $civic, size 13, halo $paper 85%
+
+rule health Hospitals and pharmacies
+  for point amenity=hospital,pharmacy,doctors,clinic,dentist
+  zooms 16-20
+  label name, size 10.5, colour $health, halo $paper 85%, zooms 17-20
+  icon auto, colour $health, size 13, halo $paper 85%
+
+rule peak Peaks and passes
+  for point natural=peak,volcano,saddle | mountain_pass=yes
+  zooms 11-20
+  label name, size 11:10 15:11.5, colour $peak, halo $paper 85%
+  icon shape/triangle, colour $peak, size 11:5 15:8, halo $paper 85%
+
+group Roads
+
+rule ferry Ferries
+  for line route=ferry
+  zooms 8-20
+  line $ferry, width 1, dash 5 4
+  label name, size 10.5, colour $ferry, halo $paper 70%, italic, zooms 12-20
+
+rule square Squares and pedestrian areas
+  for area highway=* | area:highway=* | public_transport=platform | railway=platform
+  zooms 14-20
+  fill $pedestrian
+  outline $road-edge, width 0.6
+  label name, size 11, colour $ink, halo $paper 85%, zooms 16-20
+
+rule construction Roads under construction
+  for line highway=construction
+  zooms 13-20
+  line $road-edge, width 13:0.8 16:4 18:9, dash 8 6
+  label name, size 10.5, colour $soft, halo $paper 85%, zooms 16-20
+
+rule platform Platforms
+  for line railway=platform | public_transport=platform
+  zooms 16-20
+  line $pedestrian, width 16:2 18:5
+  outline $road-edge, width 0.6
+
+rule track Tracks
+  for line highway=track
+  zooms 13-20
+  line $track, width 13:0.6 16:1.3 18:2.4, dash 6 2.5
+  label name, size 10.5, colour $ink, halo $paper 85%, zooms 16-20
+
+rule path Paths and stairs
+  for line highway=footway,path,bridleway,corridor,via_ferrata
+  zooms 14-20
+  line $path, width 14:0.6 16:1 18:1.8, dash 3 2.5
+  label name, size 10.5, colour $ink, halo $paper 85%, zooms 16-20
+
+rule steps Stairs
+  for line highway=steps
+  zooms 15-20
+  line $path, width 15:1.5 18:5, dash 1.2 1.2
+
+rule cycleway Cycleways
+  for line highway=cycleway
+  zooms 13-20
+  line $cycleway, width 13:0.6 16:1.1 18:2, dash 4 2
+  label name, size 10.5, colour $ink, halo $paper 85%, zooms 16-20
+
+rule service Service roads
+  for line highway=service,raceway,busway,escape
+  zooms 13-20
+  line $road, width 13:0.7 15:1.8 16:3 18:7
+  outline $road-edge, width 15:0.5 18:0.8
+
+rule pedestrian Pedestrian streets
+  for line highway=pedestrian
+  zooms 13-20
+  line $pedestrian, width 13:1 15:3.5 16:5.5 18:13
+  outline $road-edge, width 0.8
+  label name, size 15:10.5 18:13, colour $ink, halo $paper 85%, zooms 15-20
+
+rule residential-road Streets
+  for line highway=residential,living_street,unclassified,road
+  zooms 11-20
+  line $road, width 11:0.6 12:1 14:3 16:8 18:18
+  outline $road-edge, width 12:0.4 14:0.7 18:1
+  arrows $road-edge, size 9, spacing 150
+  label name, size 14:10 16:11.5 18:14, colour $ink, halo $paper 85%, zooms 14-20
+
+rule tertiary Tertiary roads
+  for line highway=tertiary,tertiary_link
+  zooms 9-20
+  line $tertiary, width 9:0.6 10:0.9 12:2.2 14:5 16:10 18:22
+  outline $tertiary-edge, width 9:0.4 12:0.7 18:1
+  arrows $tertiary-edge, size 9, spacing 160
+  label name, size 14:11 18:14.5, colour $ink, halo $paper 85%, zooms 14-20
+
+rule secondary-link Secondary slip roads
+  for line highway=secondary_link
+  zooms 12-20
+  line $secondary, width 12:1.5 14:3.5 16:7 18:15
+  outline $secondary-edge, width 0.8
+
+rule secondary Secondary roads
+  for line highway=secondary
+  zooms 8-20
+  line $secondary, width 8:0.7 10:1.4 12:2.8 14:6 16:12 18:25
+  outline $secondary-edge, width 8:0.4 12:0.8 18:1.1
+  arrows $secondary-edge, size 9, spacing 170
+  label name, size 14:11 18:14.5, colour $ink, halo $paper 85%, zooms 13-20
+  shield ref, size 11:8 15:9, colour $ink, fill $secondary, outline $secondary-edge, every 520, zooms 12-20
+
+rule primary-link Primary slip roads
+  for line highway=primary_link
+  zooms 11-20
+  line $primary, width 11:1.1 14:4 16:8 18:16
+  outline $primary-edge, width 0.8
+
+rule primary Primary roads
+  for line highway=primary
+  zooms 7-20
+  line $primary, width 7:0.7 10:1.8 12:3.4 14:7 16:13 18:27
+  outline $primary-edge, width 7:0.4 11:0.8 18:1.1
+  arrows $primary-edge, size 10, spacing 180
+  label name, size 13:11 18:14.5, colour $ink, halo $paper 85%, zooms 13-20
+  shield ref, size 10:8 15:9.5, colour $ink, fill $primary, outline $primary-edge, every 480, zooms 10-20
+
+rule trunk-link Trunk slip roads
+  for line highway=trunk_link
+  zooms 11-20
+  line $trunk, width 11:1.2 14:4.5 16:8 18:17
+  outline $trunk-edge, width 0.8
+
+rule trunk Trunk roads
+  for line highway=trunk
+  zooms 5-20
+  line $trunk, width 5:0.6 7:1 10:2.2 12:4 14:8 16:14 18:28
+  outline $trunk-edge, width 7:0.4 10:0.8 18:1.1
+  label name, size 13:11 18:14.5, colour $ink, halo $paper 85%, zooms 14-20
+  shield ref, size 9:8 15:10, colour $shield-ink, fill $trunk-edge, every 420, zooms 9-20
+
+rule motorway-link Motorway slip roads
+  for line highway=motorway_link
+  zooms 10-20
+  line $motorway, width 10:0.9 12:2 14:4.5 16:8 18:17
+  outline $motorway-edge, width 11:0.6 18:1
+
+rule motorway Motorways
+  for line highway=motorway
+  zooms 5-20
+  line $motorway, width 5:0.9 8:1.6 10:2.6 12:4.4 14:8.5 16:15 18:30
+  outline $motorway-edge, width 6:0.4 10:0.8 18:1.2
+  label name, size 14:11 18:14.5, colour $ink, halo $paper 85%, zooms 15-20
+  shield ref, size 8:8 15:10.5, colour $shield-ink, fill $motorway-edge, every 420, zooms 8-20
+
+group Rail
+
+rule runway Runways
+  for line aeroway=runway,taxiway,taxilane
+  zooms 10-20
+  line $runway, width 10:1 13:5 16:26 18:60
+  outline $rail 60%, width 0.6
+
+rule old-rail Unused railways
+  for line railway=disused,abandoned,construction,narrow_gauge,preserved
+  zooms 13-20
+  line $rail 60%, width 13:0.7 18:2, dash 5 3
+
+rule tram Trams
+  for line railway=tram,light_rail,subway,monorail,funicular
+  zooms 12-20
+  line $rail, width 12:0.6 16:1.2 18:2
+
+rule rail-yard Sidings
+  for line railway=rail & service=*
+  zooms 13-20
+  line $rail 70%, width 13:0.4 16:1 18:2
+  ticks $rail 70%, length 14:0 15:4 18:8, width 1, spacing 6
+
+rule rail Railways
+  for line railway=rail
+  zooms 7-20
+  line $rail, width 7:0.5 10:0.9 14:1.6 18:3
+  ticks $rail, length 10:0 11:3 14:5.5 18:9, width 1, spacing 11:9 14:7
+
+rule cable Cable cars
+  for line aerialway=*
+  zooms 12-20
+  line $soft, width 0.8
+  symbols shape/dot, colour $soft, size 4, spacing 40
+
+rule station Stations
+  for point railway=station,halt | aeroway=aerodrome
+  zooms 13-20
+  label name, size 13:10 16:12, colour $visit, halo $paper 85%, bold, zooms 14-20
+  icon shape/square, colour $visit, size 13:5 16:8, halo $paper 85%
+
+group Places
+
+rule landform Mountains, valleys and plains
+  for area natural=mountain_range,massif,hill,valley,plateau,plain,peninsula,isthmus,desert,gorge
+  zooms 7-15
+  label name, size 7:10 12:14, colour $peak, halo $paper 70%, italic, spacing 7:1 12:3
+
+rule hamlet Hamlets
+  for point place=hamlet,locality,isolated_dwelling,farm,islet,plot
+  zooms 14-18
+  label name, size 14:10.5 17:12, colour $soft, halo $paper 85%, italic
+
+rule quarter Quarters
+  for point place=quarter,neighbourhood,city_block
+  zooms 14-17
+  label name, size 14:9.5 17:11.5, colour $soft, halo $paper 80%, capitals, spacing 1
+
+rule suburb Suburbs
+  for point place=suburb,borough
+  zooms 12-17
+  label name, size 12:9.5 16:12.5, colour $soft, halo $paper 80%, capitals, spacing 1.2
+
+rule island Islands
+  for point place=island,archipelago
+  zooms 9-17
+  label name, size 9:10.5 14:13, colour $ink, halo $paper 80%, italic
+
+rule island-area Islands known by their coast
+  for area place=island,archipelago,islet
+  zooms 9-17
+  label name, size 9:10.5 14:13, colour $ink, halo $paper 80%, italic
+
+rule village Villages
+  for point place=village
+  zooms 11-17
+  label name, size 11:10 13:11.5 15:14.5, colour $ink, halo $paper 88%
+
+rule town Towns
+  for point place=town
+  zooms 8-16
+  label name, size 8:10 11:13 14:18, colour $ink, halo $paper 88%, bold
+  icon shape/dot, colour $ink, size 8:4 10:5, halo $paper 88%, zooms 8-10
+
+rule city Cities
+  for point place=city
+  zooms 5-15
+  label name, size 5:11.5 8:14 12:23, colour $strong, halo $paper 90%, bold
+  icon shape/bullseye, colour $strong, size 5:6 10:8, halo $paper 90%, zooms 5-10
+
+rule region-name Regions
+  for point place=state,region,province,county
+  zooms 5-8
+  label name, size 5:10 8:14, colour $border, halo $paper 70%, capitals, spacing 2
+
+rule country Countries
+  for point place=country,continent
+  zooms 0-7
+  label name, size 2:9 4:12 7:20, colour $strong, halo $paper 85%, bold, capitals, spacing 1.5

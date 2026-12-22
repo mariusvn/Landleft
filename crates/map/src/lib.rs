@@ -1,0 +1,42 @@
+//! Pictures of a world: shapes and a style go in, tiles come out. No database here: the caller reads the shapes.
+//!
+//! ```no_run
+//! # fn shapes_of(frame: store::Frame) -> Vec<store::Shape> { vec![] }
+//! let (style, errors) = map::Style::parse(&std::fs::read_to_string("my.style").unwrap());
+//! let mut fonts = map::Fonts::new();
+//! fonts.add_system();
+//! let mut painter = map::Painter::new(&fonts, &map::Icons::default()); // one per thread, kept
+//! let (block, rank) = map::Block::of_tile(16, 33473, 23928);
+//! let view = block.view(1);
+//! let shapes = shapes_of(view.frame(&style));
+//! let image = painter.draw(&style, store::Base::Land, view, &shapes, 1);
+//! let tile = &image.tiles_png(map::TILE * view.scale, map::Compression::Fast)[rank];
+//! ```
+//!
+//! - `Style`: the rules, and their text (`format` describes it). `Style::rules_for` alone says which rules draw a shape: one per group
+//!   at most.
+//! - `Painter`: from shapes to a `DrawingList`, then to an `Image`. The same input gives the same bytes on the same computer,
+//!   whatever the order of the shapes, and what crosses the edge of two blocks is the same in both.
+//! - Under everything is the world's base, `Base::Land` or `Ocean`; then the areas `natural=land` and `natural=sea`, one per
+//!   closed coast, the largest first.
+
+mod cpu;
+mod draw;
+pub mod format;
+mod geometry;
+mod icon;
+mod image;
+mod label;
+mod list;
+pub mod style;
+mod text;
+mod view;
+
+pub use draw::Painter;
+pub use format::StyleError;
+pub use icon::Icons;
+pub use image::{Compression, Image};
+pub use list::{DrawingList, Op, Rgba, Stroke};
+pub use style::{Group, Rule, Style};
+pub use text::Fonts;
+pub use view::{Block, View, BLOCK_TILES, TILE};

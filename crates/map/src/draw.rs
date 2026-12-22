@@ -1,0 +1,518 @@
+//! From shapes to a drawing list. The order of the shapes given does not count, and what crosses the edge between two views
+//! is the same in both: patterns and dashes start from the world or from the shape, never from the view.
+
+use crate::cpu::{self, Canvas};
+use crate::geometry::{bounds, cut_line, cut_ring, length, path, spans, thin, Track};
+use crate::icon::{Drawing, Icons};
+use crate::label;
+use crate::list::{DrawingList, Op, Rgba, Stroke};
+use crate::style::{Caps, Colour, Group, Hatch, Icon, Rule, Shore, Size, Style};
+use crate::text::{add, Fonts, Writer};
+use crate::view::{pixels_per_metre, View};
+use crate::Image;
+use kurbo::{Affine, BezPath, Point, Rect, Vec2};
+use std::cmp::Reverse;
+use std::rc::Rc;
+use std::sync::Arc;
+use store::{Base, Geometry, Kind, Shape};
+
+/// Draws views. It remembers letters, names and icons, so one is kept per thread rather than made for each picture.
+pub struct Painter {
+    pub(crate) writer: Writer,
+    pub(crate) icons: Icons,
+    canvas: Option<Canvas>,
+}
+
+/// A shape and one of the rules that draw it.
+pub(crate) struct Item<'a> {
+    pub shape: &'a Shape,
+    pub rule: &'a Rule,
+    /// Of the rule in the style; the built-in ones come after.
+    pub rank: usize,
+    form: Rc<Form>,
+}
+
+/// A shape in the picture.
+pub(crate) struct Form {
+    /// Pixels of the picture for a metre on the ground there.
+    pub metre: f64,
+    /// The whole shape in pixels.
+    pub lines: Vec<Vec<Point>>,
+    /// The part to draw.
+    visible: Visible,
+    /// Bridges are above 0, tunnels below.
+    layer: i8,
+    /// In square units of the world.
+    pub extent: u64,
+}
+
+impl std::ops::Deref for Item<'_> {
+    type Target = Form;
+
+    fn deref(&self) -> &Form {
+        &self.form
+    }
+}
+
+enum Visible {
+    /// `cut`: its rings when some of them leave the view.
+    Area { cut: Option<Vec<Vec<Point>>>, path: Arc<BezPath> },
+    /// Each piece with its distance from the start of its line.
+    Line(Vec<(Vec<Point>, f64)>),
+    Point,
+}
+
+/// How the sizes of a style become pixels of the picture.
+#[derive(Clone, Copy)]
+pub(crate) struct Scale {
+    pub zoom: u8,
+    pub pixels: f64,
+}
+
+impl Scale {
+    pub fn of(self, size: &Size, item: &Item) -> f64 {
+        size.at(self.zoom, item.metre / self.pixels) * self.pixels
+    }
+
+    fn dash(self, dash: &[f64]) -> Vec<f64> {
+        dash.iter().map(|length| length * self.pixels).collect()
+    }
+}
+
+/// Lines are not drawn thinner, but paler.
+const THINNEST: f64 = 0.6;
+
+fn paler([r, g, b, a]: Rgba, part: f64) -> Rgba {
+    [r, g, b, (a as f64 * part.clamp(0.0, 1.0)).round() as u8]
+}
+
+fn says_yes(shape: &Shape, key: &str) -> bool {
+    shape.tag(key).is_some_and(|value| value != "no")
+}
+
+impl Painter {
+    pub fn new(fonts: &Fonts, icons: &Icons) -> Painter {
+        Painter { writer: Writer::new(fonts), icons: icons.clone(), canvas: None }
+    }
+
+    /// `shapes`: at least those of `View::frame`, in any order. `cores`: 1 when many views are drawn at once, one per core; more
+    /// when someone waits for this one.
+    pub fn draw(&mut self, style: &Style, base: Base, view: View, shapes: &[Shape], cores: usize) -> Image {
+        let list = self.list(style, base, view, shapes);
+        self.draw_list(&list, cores)
+    }
+
+    pub fn draw_list(&mut self, list: &DrawingList, cores: usize) -> Image {
+        cpu::draw(list, cores, &mut self.canvas)
+    }
+
+    /// The same, before any pixel is drawn.
+    pub fn list(&mut self, style: &Style, base: Base, view: View, shapes: &[Shape]) -> DrawingList {
+        let scale = Scale { zoom: view.zoom, pixels: view.scale as f64 };
+        let (width, height) = (view.width * view.scale, view.height * view.scale);
+        let margin = view.margin(style) * scale.pixels;
+        let near = Rect::new(-margin, -margin, width as f64 + margin, height as f64 + margin);
+        let mut items: Vec<Item> = shapes.iter().flat_map(|shape| prepare(style, view, near, shape)).collect();
+        let steps = drawing_steps(style);
+        let step = |rank: usize| steps.get(rank).copied().unwrap_or(rank);
+        // two shapes of the same object, if any, are told apart by the rest
+        items.sort_by(|a, b| {
+            let key = |item: &Item| (step(item.rank), Reverse(item.extent), item.rank, item.shape.kind, item.shape.id);
+            key(a).cmp(&key(b)).then_with(|| (&a.shape.parts, &a.shape.tags).cmp(&(&b.shape.parts, &b.shape.tags)))
+        });
+
+        let mut drawing = Drawer { style, scale, icons: &self.icons, view, near, ops: Vec::new() };
+        let (ground, areas): (Vec<&Item>, Vec<&Item>) = items.iter().filter(|item| item.shape.geometry == Geometry::Area).partition(|item| is_ground(item.shape));
+        drawing.ground(base, ground);
+        for together in areas.chunk_by(|a, b| step(a.rank) == step(b.rank)) {
+            // a shadow falls on the ground, not on the next building
+            together.iter().for_each(|item| drawing.area_shadow(item));
+            together.iter().for_each(|item| drawing.area(item));
+        }
+        let mut lines: Vec<&Item> = items.iter().filter(|item| item.shape.geometry == Geometry::Line).collect();
+        lines.sort_by_key(|item| item.layer);
+        for level in lines.chunk_by(|a, b| a.layer == b.layer) {
+            // all the edges, then all the insides: roads open into each other
+            level.iter().for_each(|item| drawing.line_shadow(item));
+            level.iter().for_each(|item| drawing.line_outline(item));
+            level.iter().for_each(|item| drawing.line(item));
+        }
+        let mut ops = drawing.ops;
+        ops.extend(label::place(self, style, scale, Rect::new(0.0, 0.0, width as f64, height as f64), &items));
+        let [r, g, b, _] = style.rgba(style.background(base));
+        DrawingList { width, height, background: [r, g, b], ops }
+    }
+}
+
+/// For each rule, the first of those whose areas are drawn together with its own: neighbours of the group Land.
+fn drawing_steps(style: &Style) -> Vec<usize> {
+    let mut first_of_run = None;
+    let steps = style.rules().iter().enumerate().map(|(rank, rule)| match (rule.geometry, rule.group) {
+        (Geometry::Area, Group::Land) => *first_of_run.get_or_insert(rank),
+        (Geometry::Area, _) => {
+            first_of_run = None;
+            rank
+        }
+        _ => rank,
+    });
+    steps.collect()
+}
+
+/// Land in the ocean, a sea inside the land, an island in that sea: what the coasts make.
+fn is_ground(shape: &Shape) -> bool {
+    shape.geometry == Geometry::Area && matches!(shape.tag("natural"), Some("land" | "sea"))
+}
+
+fn prepare<'a>(style: &'a Style, view: View, near: Rect, shape: &'a Shape) -> Vec<Item<'a>> {
+    let rules = style.find(shape, view.zoom);
+    // most shapes of a dense block are drawn by nothing at this zoom, or by one rule
+    let Some(form) = (!rules.is_empty()).then(|| form(view, near, shape)).flatten().map(Rc::new) else { return Vec::new() };
+    rules.into_iter().map(|(rank, rule)| Item { shape, rule, rank, form: form.clone() }).collect()
+}
+
+fn form(view: View, near: Rect, shape: &Shape) -> Option<Form> {
+    let first = *shape.parts.first()?.first()?;
+    let lines: Vec<Vec<Point>> = shape.parts.iter().map(|part| thin(part.iter().map(|&place| view.project(place)))).filter(|line| !line.is_empty()).collect();
+    let (visible, layer, extent) = match shape.geometry {
+        Geometry::Point => (Visible::Point, 0, 0),
+        Geometry::Line => {
+            let pieces: Vec<_> = lines.iter().flat_map(|line| cut_line(line, near)).collect();
+            if pieces.is_empty() {
+                return None;
+            }
+            let usual = says_yes(shape, "bridge") as i8 - (says_yes(shape, "tunnel") || says_yes(shape, "covered")) as i8;
+            // `layer` alone may only say how two canals cross
+            let layer = if usual == 0 { 0 } else { shape.tag("layer").and_then(|layer| layer.parse().ok()).filter(|layer: &i8| layer.signum() == usual).unwrap_or(usual).clamp(-5, 5) };
+            (Visible::Line(pieces), layer, 0)
+        }
+        Geometry::Area => {
+            let whole = bounds(&lines);
+            let cut = (near.intersect(whole) != whole).then(|| lines.iter().map(|ring| cut_ring(ring.clone(), near)).collect::<Vec<_>>());
+            let path = Arc::new(path(cut.as_ref().unwrap_or(&lines).iter().filter(|ring| ring.len() > 2).map(Vec::as_slice), true));
+            if path.elements().is_empty() {
+                return None;
+            }
+            (Visible::Area { cut, path }, 0, shape.parts.iter().map(|ring| ring_extent(ring)).max().unwrap_or(0))
+        }
+    };
+    let metre = pixels_per_metre(view.zoom, first[1]) * view.scale as f64;
+    Some(Form { metre, lines, visible, layer, extent })
+}
+
+/// Surface of a ring, whatever its direction.
+fn ring_extent(ring: &[store::Place]) -> u64 {
+    let Some(&origin) = ring.first() else { return 0 };
+    let from_origin = |place: store::Place| [place[0] as i128 - origin[0] as i128, place[1] as i128 - origin[1] as i128];
+    let twice: i128 = ring.windows(2).map(|ends| (from_origin(ends[0]), from_origin(ends[1]))).map(|(a, b)| a[0] * b[1] - a[1] * b[0]).sum();
+    u64::try_from(twice.abs() / 2).unwrap_or(u64::MAX)
+}
+
+/// The outlines of an icon at each of these places, as few fills as possible. `colour`: instead of its own ones.
+pub(crate) fn icon_ops(drawing: &Drawing, places: &[Affine], colour: Option<Rgba>) -> Vec<Op> {
+    let part = |(outline, own, even_odd): &(BezPath, Rgba, bool)| {
+        let mut path = BezPath::new();
+        places.iter().for_each(|&place| add(&mut path, outline, place));
+        Op::Fill { path: Arc::new(path), colour: colour.unwrap_or(*own), even_odd: *even_odd }
+    };
+    if places.is_empty() { Vec::new() } else { drawing.0.iter().map(part).collect() }
+}
+
+struct Drawer<'a> {
+    style: &'a Style,
+    scale: Scale,
+    icons: &'a Icons,
+    view: View,
+    near: Rect,
+    ops: Vec<Op>,
+}
+
+impl Drawer<'_> {
+    /// Paints land and sea, the largest first since they are inside each other, then the coasts.
+    fn ground(&mut self, base: Base, mut items: Vec<&Item>) {
+        items.sort_by_key(|item| Reverse(item.extent));
+        let mut coasts = BezPath::new();
+        for item in &items {
+            let Visible::Area { cut, path } = &item.visible else { continue };
+            // unknown to the style, they have the colours of its backgrounds
+            if item.rank >= self.style.rules().len() || item.rule.any_of.iter().any(Vec::is_empty) {
+                let base = if item.shape.tag("natural") == Some("land") { Base::Land } else { Base::Ocean };
+                self.ops.push(Op::Fill { path: path.clone(), colour: self.style.rgba(self.style.background(base)), even_odd: true });
+            } else {
+                self.area_inside(item, cut.as_ref().unwrap_or(&item.lines), path);
+            }
+            coasts.extend(path.elements().iter().copied());
+        }
+        if coasts.elements().is_empty() {
+            return;
+        }
+        // the rule of the sea draws the shore lines, also where the sea is only the background
+        let sea = Shape { kind: Kind::Relation, id: 0, geometry: Geometry::Area, tags: vec![("natural".into(), "sea".into())], parts: Vec::new() };
+        let shore = self.style.find(&sea, self.scale.zoom).into_iter().find_map(|(_, rule)| Some((rule.shore.as_ref()?, self.style.rgba(&rule.fill.as_ref()?.colour))));
+        if let Some((shore, fill)) = shore.filter(|(_, fill)| fill[3] == 255) {
+            // each coast goes from land to sea or back: what is under water is on the inside of an odd number of them
+            let mut water = coasts.clone();
+            if base == Base::Ocean {
+                water.extend(kurbo::Shape::path_elements(&self.near, 0.1));
+            }
+            let middle = ((self.view.top as f64 + self.view.height as f64 / 2.0) * store::units_per_pixel(self.scale.zoom)) as u32;
+            self.shore(pixels_per_metre(self.scale.zoom, middle), &Arc::new(water), &Arc::new(coasts), shore, fill);
+        }
+        items.iter().for_each(|item| self.area_outline(item));
+    }
+
+    fn area_shadow(&mut self, item: &Item) {
+        if let (Visible::Area { path, .. }, Some(shadow)) = (&item.visible, &item.rule.shadow) {
+            let offset = self.scale.of(&shadow.offset, item);
+            if offset <= 0.0 {
+                return;
+            }
+            let mut moved = (**path).clone();
+            moved.apply_affine(Affine::translate((offset, offset)));
+            self.ops.push(Op::Fill { path: Arc::new(moved), colour: self.style.rgba(&shadow.colour), even_odd: true });
+        }
+    }
+
+    fn area(&mut self, item: &Item) {
+        if let Visible::Area { cut, path } = &item.visible {
+            self.area_inside(item, cut.as_ref().unwrap_or(&item.lines), path);
+            self.area_outline(item);
+        }
+    }
+
+    fn area_inside(&mut self, item: &Item, rings: &[Vec<Point>], path: &Arc<BezPath>) {
+        let rule = item.rule;
+        if let Some(fill) = &rule.fill {
+            let colour = self.style.rgba(&fill.colour);
+            self.ops.push(Op::Fill { path: path.clone(), colour, even_odd: true });
+            // each line is drawn as wide as its distance to the edge, then covered up to its width by the fill
+            if let Some(shore) = rule.shore.as_ref().filter(|_| colour[3] == 255 && !is_ground(item.shape)) {
+                self.shore(item.metre / self.scale.pixels, path, path, shore, colour);
+            }
+        }
+        if let Some(hatch) = &rule.hatch {
+            self.hatch(item, path, hatch);
+        }
+        if let Some(pattern) = &rule.pattern
+            && let Some(drawing) = self.icons.get(&pattern.icon)
+        {
+            let (size, spacing) = (self.scale.of(&pattern.size, item), self.scale.of(&pattern.spacing, item).max(4.0));
+            let places = if size < 1.0 { Vec::new() } else { self.pattern_places(rings, size, spacing) };
+            self.ops.extend(icon_ops(&drawing, &places, Some(self.style.rgba(&pattern.colour))));
+        }
+    }
+
+    fn area_outline(&mut self, item: &Item) {
+        if let (Visible::Area { path, .. }, Some(outline)) = (&item.visible, &item.rule.outline) {
+            let width = self.scale.of(&outline.width, item);
+            let dash = self.scale.dash(&outline.dash);
+            let caps = if dash.is_empty() { Caps::Round } else { Caps::Flat };
+            let colour = paler(self.style.rgba(&outline.colour), width / THINNEST);
+            if colour[3] > 0 {
+                self.ops.push(Op::Line { path: path.clone(), colour, stroke: Stroke { width: width.max(THINNEST), dash, phase: 0.0, caps } });
+            }
+        }
+    }
+
+    /// Lines along `edges`, in the area `water`, filled with a colour.
+    fn shore(&mut self, metre: f64, water: &Arc<BezPath>, edges: &Arc<BezPath>, shore: &Shore, fill: Rgba) {
+        let (width, colour) = (shore.width.at(self.scale.zoom, metre) * self.scale.pixels, self.style.rgba(&shore.colour));
+        self.ops.push(Op::Clip(water.clone()));
+        for line in (1..=shore.lines).rev() {
+            let distance = shore.distance(line, self.scale.zoom, metre) * self.scale.pixels;
+            let part = (shore.lines + 1 - line) as f64 / shore.lines as f64;
+            self.ops.push(Op::Line { path: edges.clone(), colour: paler(colour, part), stroke: Stroke::solid(2.0 * distance + width) });
+            self.ops.push(Op::Line { path: edges.clone(), colour: fill, stroke: Stroke::solid((2.0 * distance - width).max(0.0)) });
+        }
+        self.ops.push(Op::Unclip);
+    }
+
+    /// Where the picture starts on the map, in pixels of the picture.
+    fn origin(&self) -> Vec2 {
+        Vec2::new(self.view.left as f64, self.view.top as f64) * self.scale.pixels
+    }
+
+    fn hatch(&mut self, item: &Item, path: &Arc<BezPath>, hatch: &Hatch) {
+        let (spacing, width) = (self.scale.of(&hatch.spacing, item).max(2.0), self.scale.of(&hatch.width, item));
+        let colour = paler(self.style.rgba(&hatch.colour), width / THINNEST);
+        if colour[3] == 0 {
+            return;
+        }
+        let area = kurbo::Shape::bounding_box(&**path).intersect(self.near);
+        let corners = [(area.x0, area.y0), (area.x1, area.y0), (area.x0, area.y1), (area.x1, area.y1)].map(Vec2::from);
+        let mut lines = BezPath::new();
+        for turn in [0.0, 90.0].into_iter().take(1 + hatch.crossed as usize) {
+            let along = Vec2::from_angle((hatch.angle + turn).to_radians());
+            let across = Vec2::new(-along.y, along.x);
+            let range = |axis: Vec2| corners.iter().map(|corner| corner.dot(axis)).fold((f64::INFINITY, f64::NEG_INFINITY), |range, at| (range.0.min(at), range.1.max(at)));
+            let ((start, end), (low, high)) = (range(along), range(across));
+            let shift = self.origin().dot(across);
+            let mut rank = ((low + shift) / spacing).ceil();
+            while rank * spacing - shift <= high {
+                let row = across * (rank * spacing - shift);
+                lines.move_to((row + along * start).to_point());
+                lines.line_to((row + along * end).to_point());
+                rank += 1.0;
+            }
+        }
+        self.ops.push(Op::Clip(path.clone()));
+        self.ops.push(Op::Line { path: Arc::new(lines), colour, stroke: Stroke { caps: Caps::Flat, ..Stroke::solid(width.max(THINNEST)) } });
+        self.ops.push(Op::Unclip);
+    }
+
+    /// Every other row is shifted; only whole symbols are kept.
+    fn pattern_places(&self, rings: &[Vec<Point>], size: f64, spacing: f64) -> Vec<Affine> {
+        let (origin, area) = (self.origin(), bounds(rings));
+        let row_height = spacing * 0.75;
+        let mut places = Vec::new();
+        let mut row = ((area.y0 + origin.y) / row_height).ceil();
+        while row * row_height - origin.y <= area.y1 {
+            let y = row * row_height - origin.y;
+            let shift = if row.rem_euclid(2.0) == 1.0 { 0.5 } else { 0.0 };
+            for (from, to) in spans(rings, y) {
+                let mut column = ((from + size * 0.6 + origin.x) / spacing - shift).ceil();
+                while (column + shift) * spacing - origin.x <= to - size * 0.6 {
+                    places.push(Affine::translate(((column + shift) * spacing - origin.x, y)) * Affine::scale(size));
+                    column += 1.0;
+                }
+            }
+            row += 1.0;
+        }
+        places
+    }
+
+    fn stroke(&mut self, item: &Item, colour: Rgba, width: f64, dash: &[f64], caps: Option<Caps>) {
+        let Visible::Line(pieces) = &item.visible else { return };
+        let colour = paler(colour, width / THINNEST);
+        // a size of nothing at this zoom
+        if colour[3] == 0 {
+            return;
+        }
+        let stroke = Stroke { width: width.max(THINNEST), dash: self.scale.dash(dash), phase: 0.0, caps: caps.unwrap_or(if dash.is_empty() { Caps::Round } else { Caps::Flat }) };
+        if dash.is_empty() {
+            self.ops.push(Op::Line { path: Arc::new(path(pieces.iter().map(|piece| piece.0.as_slice()), false)), colour, stroke });
+        } else {
+            let period: f64 = stroke.dash.iter().sum::<f64>() * if stroke.dash.len() % 2 == 1 { 2.0 } else { 1.0 };
+            for (piece, start) in pieces {
+                let stroke = Stroke { phase: start % period, ..stroke.clone() };
+                self.ops.push(Op::Line { path: Arc::new(path([piece.as_slice()], false)), colour, stroke });
+            }
+        }
+    }
+
+    /// The colour of a line, as if seen through the ground when it is in a tunnel.
+    fn seen(&self, item: &Item, colour: &Colour) -> Rgba {
+        let [r, g, b, a] = self.style.rgba(colour);
+        if item.layer >= 0 {
+            [r, g, b, a]
+        } else if self.has_edges(item) {
+            // not transparent: the dashes of its edges are under it
+            let [ground_r, ground_g, ground_b, _] = self.style.rgba(&self.style.land);
+            let mix = |own: u8, ground: u8| ((own as u16 * 2 + ground as u16 * 3) / 5) as u8;
+            [mix(r, ground_r), mix(g, ground_g), mix(b, ground_b), a]
+        } else {
+            paler([r, g, b, a], 0.4)
+        }
+    }
+
+    /// Around a thin line, its outline would be all one sees.
+    fn has_edges(&self, item: &Item) -> bool {
+        item.rule.outline.is_some() && self.line_width(item) > 1.2 * self.scale.pixels
+    }
+
+    fn line_width(&self, item: &Item) -> f64 {
+        item.rule.line.as_ref().map_or(0.0, |line| self.scale.of(&line.width, item))
+    }
+
+    fn line_shadow(&mut self, item: &Item) {
+        if let (Some(shadow), Visible::Line(pieces)) = (&item.rule.shadow, &item.visible) {
+            let offset = self.scale.of(&shadow.offset, item);
+            let mut moved = path(pieces.iter().map(|piece| piece.0.as_slice()), false);
+            moved.apply_affine(Affine::translate((offset, offset)));
+            let edge = item.rule.outline.as_ref().map_or(0.0, |outline| self.scale.of(&outline.width, item));
+            let stroke = Stroke::solid((self.line_width(item) + 2.0 * edge).max(THINNEST));
+            self.ops.push(Op::Line { path: Arc::new(moved), colour: self.style.rgba(&shadow.colour), stroke });
+        }
+    }
+
+    fn line_outline(&mut self, item: &Item) {
+        let Some(outline) = item.rule.outline.as_ref().filter(|_| self.has_edges(item)) else { return };
+        let (width, edge) = (self.line_width(item), self.scale.of(&outline.width, item));
+        let [r, g, b, a] = self.style.rgba(&outline.colour);
+        if item.layer > 0 {
+            // the parapets of a bridge, darker, stop where it does
+            let darker = |channel: u8| (channel as f64 * 0.62) as u8;
+            self.stroke(item, [darker(r), darker(g), darker(b), a], width + 2.4 * edge, &[], Some(Caps::Flat));
+        } else if item.layer < 0 {
+            self.stroke(item, [r, g, b, a], width + 2.0 * edge, &[4.0, 3.0], Some(Caps::Flat));
+        } else {
+            self.stroke(item, [r, g, b, a], width + 2.0 * edge, &outline.dash, None);
+        }
+    }
+
+    fn line(&mut self, item: &Item) {
+        let rule = item.rule;
+        if let Some(line) = &rule.line {
+            let colour = self.seen(item, &line.colour);
+            self.stroke(item, colour, self.scale.of(&line.width, item), &line.dash, line.caps);
+        }
+        if let Some(centre) = &rule.centre {
+            let colour = self.seen(item, &centre.colour);
+            self.stroke(item, colour, self.scale.of(&centre.width, item), &centre.dash, None);
+        }
+        if let Some(ticks) = &rule.ticks {
+            // a very short dash of a very wide line
+            let (length, width, spacing) = (self.scale.of(&ticks.length, item), self.scale.of(&ticks.width, item), self.scale.of(&ticks.spacing, item));
+            let dash = [width, (spacing - width).max(1.0)].map(|part| part / self.scale.pixels);
+            self.stroke(item, self.seen(item, &ticks.colour), length, &dash, Some(Caps::Flat));
+        }
+        if let Some(symbols) = &rule.symbols
+            && let Some(drawing) = self.icons.get(&symbols.icon)
+        {
+            self.along(item, &drawing, self.seen(item, &symbols.colour), &symbols.size, &symbols.spacing, false);
+        }
+        let backwards = match item.shape.tag("oneway") {
+            Some("yes" | "1" | "true") => false,
+            Some("-1" | "reverse") => true,
+            _ => return,
+        };
+        if let Some(arrows) = &rule.arrows
+            && let Some(drawing) = self.icons.get("shape/arrow")
+        {
+            self.along(item, &drawing, self.seen(item, &arrows.colour), &arrows.size, &arrows.spacing, backwards);
+        }
+    }
+
+    /// Symbols at the same distance from each other, as far from both ends.
+    fn along(&mut self, item: &Item, drawing: &Drawing, colour: Rgba, size: &Size, spacing: &Size, backwards: bool) {
+        let (size, spacing) = (self.scale.of(size, item), self.scale.of(spacing, item).max(4.0));
+        let mut places = Vec::new();
+        if size < 1.0 {
+            return;
+        }
+        for line in item.lines.iter().filter(|line| line.len() > 1) {
+            let total = length(line);
+            let count = (total / spacing).round();
+            // not a single one on a short line
+            if count < 1.0 {
+                continue;
+            }
+            let track = Track::new(line.clone());
+            for rank in 0..count as usize {
+                let (place, along) = track.at(total * (rank as f64 + 0.5) / count);
+                if self.near.contains(place) {
+                    let turn = along.atan2() + if backwards { std::f64::consts::PI } else { 0.0 };
+                    places.push(Affine::translate(place.to_vec2()) * Affine::rotate(turn) * Affine::scale(size));
+                }
+            }
+        }
+        self.ops.extend(icon_ops(drawing, &places, Some(colour)));
+    }
+}
+
+/// What a rule's icon is for a shape. A point without any would be left out of the map: it gets a dot.
+pub(crate) fn icon_of(icons: &Icons, icon: &Icon, shape: &Shape) -> Option<(Arc<Drawing>, f64)> {
+    if icon.name != "auto" {
+        return Some((icons.get(&icon.name)?, 1.0));
+    }
+    icons.of_shape(shape).map(|drawing| (drawing, 1.0)).or_else(|| (shape.geometry == Geometry::Point).then(|| icons.get("shape/dot").map(|dot| (dot, 0.4))).flatten())
+}
