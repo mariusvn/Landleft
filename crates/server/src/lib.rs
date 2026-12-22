@@ -3,7 +3,7 @@
 //! - `Server::start` runs on threads of its own; nothing here is async for the caller.
 //! - Each request is answered by one ordinary function (`respond`) on a thread that may block, with one `store::Snapshot`.
 //! - What editors expect to the letter comes from openstreetmap-website and cgimap. Its texts stay in English: editors
-//!   recognise some of them.
+//!   recognise some of them. Only the login page is translated.
 //! - Keys, tokens and passwords never reach a log or `Server::visitors`.
 
 mod access;
@@ -11,6 +11,7 @@ mod activity;
 mod api;
 mod document;
 mod login;
+mod oauth;
 mod request;
 mod time;
 
@@ -95,12 +96,13 @@ pub(crate) struct Shared {
     pub world: Arc<World>,
     pub options: Options,
     pub passwords: login::Passwords,
+    pub logins: oauth::Logins,
     pub activity: activity::Activity,
 }
 
 impl Shared {
     fn new(world: Arc<World>, options: Options) -> Shared {
-        Shared { world, options, passwords: login::Passwords::new(), activity: activity::Activity::default() }
+        Shared { world, options, passwords: login::Passwords::new(), logins: oauth::Logins::new(), activity: activity::Activity::default() }
     }
 }
 
@@ -229,6 +231,10 @@ async fn serve(State(shared): State<Arc<Shared>>, ConnectInfo(peer): ConnectInfo
 pub(crate) fn respond(shared: &Shared, call: &Call) -> Answer {
     let path: Vec<&str> = call.path.iter().map(String::as_str).collect();
     let answer = match path[..] {
+        ["api", "authorize"] | ["oauth2", "authorize"] => oauth::authorize(shared, call),
+        ["api", "token"] | ["oauth2", "token"] => oauth::token(shared, call),
+        ["oauth2", "revoke"] => oauth::revoke(shared, call),
+        [".well-known", "oauth-authorization-server"] => oauth::metadata(call),
         ["api", ref path @ ..] => Ok(api::respond(shared, call, path)),
         _ => Err(Refusal::not_found("There is nothing at this address")),
     };

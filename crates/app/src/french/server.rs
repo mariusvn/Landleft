@@ -1,4 +1,22 @@
 pub const ENTRIES: &[(&str, &str)] = &[
     ("port {port} is already used by another program", "le port {port} est déjà utilisé par un autre programme"),
     ("a password needs at least {count} characters", "un mot de passe doit avoir au moins {count} caractères"),
+    // login page, shown by the browser
+    ("Log in", "Se connecter"),
+    ("Log in to {world}", "Se connecter à {world}"),
+    (
+        "{program} will be able to read this world and to change it in your name, as far as your role allows.",
+        "{program} pourra lire ce monde et le modifier en votre nom, dans la limite de votre rôle.",
+    ),
+    ("Continue as {name}", "Continuer en tant que {name}"),
+    ("Name", "Nom"),
+    ("Password", "Mot de passe"),
+    ("Refuse", "Refuser"),
+    ("Wrong name or password.", "Nom ou mot de passe incorrect."),
+    ("Too many wrong passwords. Try again in {seconds} seconds.", "Trop de mots de passe incorrects. Réessayez dans {seconds} secondes."),
+    ("This page is no longer valid. Log in again from your editor.", "Cette page n'est plus valable. Reconnectez-vous depuis votre éditeur."),
+    (
+        "This program is not known here. In JOSM, the client id is “{id}”.",
+        "Ce programme n'est pas connu ici. Dans JOSM, l'identifiant client est « {id} ».",
+    ),
 ];
