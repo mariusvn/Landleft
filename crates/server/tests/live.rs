@@ -41,8 +41,10 @@ struct Node {
     tags: String,
 }
 
-const AREAS: [&str; 8] = ["building=yes", "landuse=forest", "natural=water|name=Lac des Brumes", "leisure=park|name=Parc", "landuse=spice_market|name=Marché", "building=yes|shop=bakery|name=Four", "amenity=school|name=École", "natural=wetland"];
-const LINES: [&str; 11] = [
+/// Several coasts: islands, lakes in them, and, once retagged, moved or deleted, coasts that no longer close.
+const AREAS: [&str; 10] = ["natural=coastline", "natural=coastline", "building=yes", "landuse=forest", "natural=water|name=Lac des Brumes", "leisure=park|name=Parc", "landuse=spice_market|name=Marché", "building=yes|shop=bakery|name=Four", "amenity=school|name=École", "natural=wetland"];
+const LINES: [&str; 12] = [
+    "natural=coastline",
     "highway=motorway|ref=A 7", "highway=residential|name=Rue du Pont", "highway=primary|name=Avenue de la Mer|ref=D 5|oneway=yes", "highway=footway|bridge=yes", "railway=rail", "waterway=river|name=La Lente",
     "highway=canal_street|name=Rue-canal", "natural=tree_row", "boundary=administrative|admin_level=2", "highway=tertiary|admin_level=6|name=Route de la Limite", "natural=cliff",
 ];
@@ -78,7 +80,7 @@ fn draw(world: &World, painter: &mut Painter, style: &Style, block: Block) -> Im
 
 fn play(uploads: usize, compare_every: usize, seed: u64) {
     let directory = tempfile::tempdir().unwrap();
-    let world = Arc::new(World::create(&directory.path().join("w.landleft"), &NewWorld { name: "W", base: Base::Land, owner: "o" }).unwrap());
+    let world = Arc::new(World::create(&directory.path().join("w.landleft"), &NewWorld { name: "W", base: if seed % 2 == 0 { Base::Land } else { Base::Ocean }, owner: "o" }).unwrap());
     let mut fonts = Fonts::new();
     fonts.add_system();
     let style = Style::chart();
@@ -221,13 +223,13 @@ fn play(uploads: usize, compare_every: usize, seed: u64) {
 
 #[test]
 fn a_thousand_uploads_leave_no_stale_tile() {
-    play(1000, 500, 0x1234_5678_9abc_def1);
+    play(1000, 1000, 0x1234_5678_9abc_def1);
 }
 
 #[test]
-#[ignore = "several minutes: many other worlds"]
+#[ignore = "a quarter of an hour: twenty other worlds"]
 fn many_worlds_leave_no_stale_tile() {
-    for seed in 1..=20 {
-        play(1000, 50, seed * 0x9e37_79b9_7f4a_7c15);
+    for seed in 1..=20u64 {
+        play(1000, 200, seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
     }
 }

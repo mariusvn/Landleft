@@ -129,9 +129,12 @@ fn land_and_sea_are_inside_each_other_and_under_the_rest() {
     );
     let square = |id, value: (&str, &str), from: i64, to: i64| shape(id, Geometry::Area, &[value], &[&[(from, from), (to, from), (to, to), (from, to)]]);
     // an island in the ocean, its inland sea, an island there, a field on the coast
-    let mut shapes = vec![square(1, ("natural", "land"), 100, 160), square(2, ("natural", "sea"), 60, 200), square(3, ("natural", "land"), 30, 230), square(4, ("landuse", "x"), 20, 50)];
-    for _ in 0..4 {
-        shapes.rotate_left(1);
+    let ground = [square(3, ("natural", "land"), 30, 230), square(2, ("natural", "sea"), 60, 200), square(1, ("natural", "land"), 100, 160)];
+    let mut shapes = Vec::new();
+    // in the order they are painted; the field anywhere among them
+    for at in 0..4 {
+        shapes = ground.to_vec();
+        shapes.insert(at, square(4, ("landuse", "x"), 20, 50));
         let image = Painter::new(&Fonts::new(), &Icons::default()).draw(&style, Base::Ocean, VIEW, &shapes, 1);
         assert_eq!([5, 25, 55, 80, 130].map(|at| image.pixel(at, at)), [BLUE, RED, WHITE, BLUE, WHITE]);
         // shore lines on the side of the water, all along each coast
@@ -212,6 +215,16 @@ fn town() -> Vec<Shape> {
     shapes
 }
 
+/// Any order but for land and sea, which keep theirs.
+fn reverse(shapes: &mut Vec<Shape>) {
+    let is_ground = |shape: &Shape| matches!(shape.tag("natural"), Some("land" | "sea"));
+    let ground: Vec<Shape> = shapes.iter().filter(|shape| is_ground(shape)).cloned().collect();
+    shapes.retain(|shape| !is_ground(shape));
+    shapes.reverse();
+    let middle = shapes.len() / 2;
+    shapes.splice(middle..middle, ground);
+}
+
 #[test]
 fn the_order_of_shapes_and_the_number_of_cores_change_nothing() {
     let (fonts, view) = (fonts(), View { left: VIEW.left - 256, top: VIEW.top - 256, width: 1024, height: 1024, ..VIEW });
@@ -220,10 +233,11 @@ fn the_order_of_shapes_and_the_number_of_cores_change_nothing() {
         let mut painter = Painter::new(&fonts, &Icons::default());
         let first = painter.draw(&style, Base::Land, view, &shapes, 1);
         // the same painter, which now remembers names, then a new one
-        shapes.reverse();
+        reverse(&mut shapes);
         assert!(painter.draw(&style, Base::Land, view, &shapes, 1) == first, "{}", style.name);
         let middle = shapes.len() / 3;
         shapes.rotate_left(middle);
+        reverse(&mut shapes);
         assert!(Painter::new(&fonts, &Icons::default()).draw(&style, Base::Land, view, &shapes, 1) == first, "{}", style.name);
         assert!(painter.draw(&style, Base::Land, view, &shapes, 4) == first, "{} on 4 cores", style.name);
     }

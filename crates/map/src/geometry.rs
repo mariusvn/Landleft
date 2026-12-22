@@ -100,6 +100,24 @@ pub fn cut_line(line: &[Point], area: Rect) -> Vec<(Vec<Point>, f64)> {
     pieces
 }
 
+/// The same for a line that may come back to its start, as (points, whether they are a loop, whose last point is then its
+/// first): a loop has no ends, unless the box cuts it.
+pub fn cut_loop(mut line: Vec<Point>, area: Rect) -> Vec<(Vec<Point>, bool)> {
+    if line.len() > 3 && line.first() == line.last() {
+        let is_seen = |ends: &[Point]| !cut_line(ends, area).is_empty();
+        match line.windows(2).position(|ends| !is_seen(ends)) {
+            None => return vec![(line, true)],
+            // start where nobody looks
+            Some(at) => {
+                line.pop();
+                line.rotate_left(at);
+                line.push(line[0]);
+            }
+        }
+    }
+    cut_line(&line, area).into_iter().map(|piece| (piece.0, false)).collect()
+}
+
 /// The parts of a line inside a box, cut on its sides.
 pub fn inside(line: &[Point], area: Rect) -> Vec<Vec<Point>> {
     let mut pieces: Vec<Vec<Point>> = Vec::new();
