@@ -2,32 +2,16 @@
 
 mod common;
 
-use base64::prelude::*;
 use common::*;
 use server::{Options, Reach, MIN_PASSWORD};
 use std::sync::atomic::AtomicBool;
-use store::{NewUser, Role};
+use store::Role;
 
 const OWNER: i64 = 1;
-const PASSWORD: &str = "correct horse";
 /// A name that is not this computer's: whoever sends it may be anywhere.
 const ELSEWHERE: (&str, &str) = ("Host", "world.example:8080");
 
-fn basic(name: &str, password: &str) -> String {
-    format!("Basic {}", BASE64_STANDARD.encode(format!("{name}:{password}")))
-}
-
 impl Test {
-    fn add(&self, name: &str, role: Role, password: Option<&str>) -> i64 {
-        let mut edit = self.world.write().unwrap();
-        let user = edit.add_user(&NewUser { name, role, password: None }).unwrap();
-        edit.commit().unwrap();
-        if let Some(password) = password {
-            server::set_password(&self.world, user, password).unwrap();
-        }
-        user
-    }
-
     fn status(&self, path: &str, headers: &[(&str, &str)]) -> u16 {
         self.send("GET", path, headers, "").status
     }
@@ -117,11 +101,9 @@ fn only_editors_write() {
     let test = start();
     test.add("alice", Role::Editor, Some(PASSWORD));
     test.add("victor", Role::Viewer, Some(PASSWORD));
-    let write = |headers: &[(&str, &str)]| test.send("PUT", "/api/0.6/changeset/create", headers, "<osm/>").status;
+    let write = |headers: &[(&str, &str)]| test.send("PUT", "/api/0.6/changeset/create", headers, "<osm><changeset/></osm>").status;
     let (alice, victor) = (basic("alice", PASSWORD), basic("victor", PASSWORD));
-    assert_eq!((write(&[]), write(&[("Authorization", &victor)])), (401, 403));
-    // block A2 brings the rest
-    assert_eq!(write(&[("Authorization", &alice)]), 405);
+    assert_eq!((write(&[]), write(&[("Authorization", &victor)]), write(&[("Authorization", &alice)])), (401, 403, 200));
     let permissions = |auth: &str| test.send("GET", "/api/0.6/permissions.json", &[("Authorization", auth)], "").json()["permissions"].to_string();
     assert_eq!((permissions(&alice), permissions(&victor)), (r#"["allow_read_prefs","allow_write_api"]"#.into(), r#"["allow_read_prefs"]"#.into()));
 }
@@ -144,7 +126,7 @@ fn a_private_world_is_read_by_its_personal_address() {
     assert_eq!(get(&format!("/k/{key}/tiles")), 404);
 
     let shown = format!("{:?}", test.server.visitors());
-    assert!(shown.contains("GET user/details") && shown.contains("alice") && !shown.contains(&key) && !shown.contains(PASSWORD), "{shown}");
+    assert!(shown.contains("DownloadedArea") && shown.contains("alice") && !shown.contains(&key) && !shown.contains(PASSWORD), "{shown}");
 
     server::take_back_key(&test.world, &key).unwrap();
     assert_eq!(get(&format!("{address}/0.6/node/1")), 403);

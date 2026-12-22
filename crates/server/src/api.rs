@@ -1,27 +1,35 @@
-//! OpenStreetMap's API 0.6: what editors read.
+//! OpenStreetMap's API 0.6: which function answers what, and objects, users and the server itself as editors read them.
 
 use crate::access::{self, Action};
-use crate::document::{content_type, escaped, json_answer, write_xml_tags, xml_answer, Degrees, Document, Output};
+use crate::activity::Deed;
+use crate::changesets::{MAX_CHANGES, MAX_CHANGESETS};
+use crate::document::{content_type, escaped, json_answer, xml_answer, Document, Output};
+use crate::parse::title;
 use crate::request::{Answer, Call, Format, Refusal};
-use crate::{time, Limits, Shared};
+use crate::{changesets, time, upload, Limits, Shared};
 use axum::http::{header, HeaderValue, Method, StatusCode};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::fmt::Write;
-use store::{Area, Changeset, ChangesetFilter, Data, Db, Error, Kind, Millis, Object, User, DEGREE, MAX_MEMBERS, MAX_WAY_NODES};
+use store::{Action as StoreAction, Area, Data, Db, Edit, Error, Kind, Millis, Object, User, DEGREE, MAX_MEMBERS, MAX_WAY_NODES};
 
-/// Changes a changeset may hold.
-const MAX_CHANGES: usize = 10_000;
-/// Changesets listed in one answer.
-const MAX_CHANGESETS: usize = 100;
 /// The last visit written in the world file is precise to this much, so that reading a map does not write each time.
 const VISIT_PRECISION: Millis = 10 * 60 * 1000;
 
 /// `path` is what follows `/api`.
 pub fn respond(shared: &Shared, call: &Call, path: &[&str]) -> Answer {
-    let mut answer = if call.method == Method::OPTIONS { preflight(call) } else { read(shared, call, path).unwrap_or_else(Answer::from) };
-    // any site may use the API, with a token or a personal address its user gave it. What needs neither is not open to
-    // sites: see `Call::is_local` and `access::identify`
+    let answer = if call.method == Method::OPTIONS {
+        preflight(call)
+    } else {
+        let answer = if call.is_reading() { read(shared, call, path) } else { write(shared, call, path) };
+        answer.unwrap_or_else(Answer::from)
+    };
+    open_to_sites(answer)
+}
+
+/// Any site may use the API, with a token or a personal address its user gave it. What needs neither is not open to sites:
+/// see `Call::is_local` and `access::identify`.
+pub fn open_to_sites(mut answer: Answer) -> Answer {
     let headers = answer.headers_mut();
     headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, HeaderValue::from_static("*"));
     headers.insert(header::ACCESS_CONTROL_EXPOSE_HEADERS, HeaderValue::from_static("Error, Retry-After"));
@@ -40,25 +48,32 @@ fn preflight(call: &Call) -> Answer {
     answer
 }
 
+/// What follows the version in the address.
+fn without_version<'a, 'p>(path: &'a [&'p str]) -> Result<&'a [&'p str], Refusal> {
+    match path {
+        ["0.6", path @ ..] => Ok(path),
+        // the only two without a version
+        ["capabilities"] | ["versions"] => Ok(path),
+        _ => Err(nothing_here()),
+    }
+}
+
 fn read(shared: &Shared, call: &Call, path: &[&str]) -> Result<Answer, Refusal> {
     let snapshot = shared.world.read()?;
     let db: &Db = &snapshot;
     let user = access::identify(shared, call, db)?;
-    let is_reading = matches!(call.method, Method::GET | Method::HEAD);
-    let path = match path {
-        ["0.6", path @ ..] => path,
-        // the only two without a version
-        ["capabilities"] | ["versions"] => path,
-        _ => return Err(nothing_here()),
-    };
+    let path = without_version(path)?;
     // JOSM reads the capabilities without saying who it is, even when it has a password for the rest
-    if !matches!(path, ["capabilities" | "versions" | "permissions"]) || !is_reading {
-        access::check(shared, call, user.as_ref(), if is_reading { Action::Read } else { Action::Write })?;
+    if !matches!(path, ["capabilities" | "versions" | "permissions"]) {
+        access::check(shared, call, user.as_ref(), Action::Read)?;
     }
-    if !is_reading {
-        return Err(Refusal::new(StatusCode::METHOD_NOT_ALLOWED, "Only method GET is supported on this URI"));
-    }
-    shared.activity.record(call, user.as_ref(), path);
+    let deed = match path {
+        ["map"] => Deed::DownloadedArea,
+        [.., "history"] | ["changesets" | "changeset", ..] => Deed::ReadHistory,
+        ["node" | "way" | "relation" | "nodes" | "ways" | "relations", ..] => Deed::ReadObjects,
+        _ => Deed::Connected,
+    };
+    shared.activity.record(call, user.as_ref(), deed);
     if let Some(user) = &user {
         note_visit(shared, user);
     }
@@ -74,9 +89,9 @@ fn read(shared: &Shared, call: &Call, path: &[&str]) -> Result<Answer, Refusal> 
         ["nodes"] => objects(db, call, Kind::Node, "nodes"),
         ["ways"] => objects(db, call, Kind::Way, "ways"),
         ["relations"] => objects(db, call, Kind::Relation, "relations"),
-        ["changesets"] => changesets(db, call),
-        ["changeset", id] => changeset(db, call, id),
-        ["changeset", id, "download"] => changeset_download(db, call, id),
+        ["changesets"] => changesets::list(db, call),
+        ["changeset", id] => changesets::show(db, call, number(id)?),
+        ["changeset", id, "download"] => changesets::download(db, call, number(id)?),
         ["user", "details"] => user_details(db, call, user.as_ref()),
         ["user", "preferences"] => preferences(call, user.as_ref()),
         ["user", id] => {
@@ -96,6 +111,41 @@ fn read(shared: &Shared, call: &Call, path: &[&str]) -> Result<Answer, Refusal> 
         }),
         [kind, id, ref rest @ ..] => object(db, call, Kind::from_name(kind).ok_or_else(nothing_here)?, number(id)?, rest),
         _ => Err(nothing_here()),
+    }
+}
+
+/// Whoever may change the world. Asked before the body of a request is read, then again with it.
+pub fn writer(shared: &Shared, call: &Call) -> Result<User, Refusal> {
+    let user = access::identify(shared, call, &*shared.world.read()?)?;
+    access::check(shared, call, user.as_ref(), Action::Write)?;
+    needs_user(user)
+}
+
+/// The only transaction that writes, for this user as they are now: the wait for it can be long.
+pub fn begin<'w>(shared: &'w Shared, user: &User) -> Result<Edit<'w>, Refusal> {
+    let edit = shared.world.write()?;
+    match edit.user(user.id)? {
+        Some(now) if !now.disabled && now.role.may_upload() => Ok(edit),
+        _ => Err(Refusal::new(StatusCode::FORBIDDEN, "You may no longer change this world")),
+    }
+}
+
+fn write(shared: &Shared, call: &Call, path: &[&str]) -> Result<Answer, Refusal> {
+    let user = writer(shared, call)?;
+    note_visit(shared, &user);
+    let kind_named = |name: &str| Kind::from_name(name).ok_or_else(nothing_here);
+    let (is_put, is_post, is_delete) = (call.method == Method::PUT, call.method == Method::POST, call.method == Method::DELETE);
+    match *without_version(path)? {
+        ["changeset", "create"] if is_put => changesets::create(shared, call, &user),
+        ["changesets"] if is_post => changesets::create(shared, call, &user),
+        ["changeset", id] if is_put => changesets::update(shared, call, &user, number(id)?),
+        ["changeset", id, "close"] if is_put => changesets::close(shared, call, &user, number(id)?),
+        ["changeset", id, "upload"] if is_post => upload::upload(shared, call, &user, number(id)?),
+        [kind @ ("node" | "way" | "relation"), "create"] if is_put => upload::one(shared, call, &user, kind_named(kind)?, StoreAction::Create, None),
+        [kinds @ ("nodes" | "ways" | "relations")] if is_post => upload::one(shared, call, &user, kind_named(kinds.trim_end_matches('s'))?, StoreAction::Create, None),
+        [kind @ ("node" | "way" | "relation"), id] if is_put => upload::one(shared, call, &user, kind_named(kind)?, StoreAction::Modify, Some(number(id)?)),
+        [kind @ ("node" | "way" | "relation"), id] if is_delete => upload::one(shared, call, &user, kind_named(kind)?, StoreAction::Delete { if_unused: false }, Some(number(id)?)),
+        _ => Err(Refusal::new(StatusCode::METHOD_NOT_ALLOWED, "Only method GET is supported on this URI")),
     }
 }
 
@@ -193,7 +243,7 @@ fn trackpoints(call: &Call) -> Answer {
 // ---------------- objects ----------------
 
 /// The area of `bbox=min_lon,min_lat,max_lon,max_lat`, in the words of cgimap when it is wrong.
-fn bbox(text: Option<&str>) -> Result<Area, Refusal> {
+pub fn bbox(text: Option<&str>) -> Result<Area, Refusal> {
     let numbers: Option<Vec<f64>> = text.and_then(|text| text.split(',').map(|number| number.trim().parse().ok()).collect());
     let Some(&[min_lon, min_lat, max_lon, max_lat]) = numbers.as_deref() else {
         return Err(Refusal::bad_request("The parameter bbox is required, and must be of the form min_lon,min_lat,max_lon,max_lat."));
@@ -253,15 +303,14 @@ fn objects(db: &Db, call: &Call, kind: Kind, name: &str) -> Result<Answer, Refus
 
 fn object(db: &Db, call: &Call, kind: Kind, id: i64, rest: &[&str]) -> Result<Answer, Refusal> {
     let missing = || {
-        let name = ["Node", "Way", "Relation"][kind as usize];
-        Refusal::not_found(format!("{name} {id} was not found."))
+        Refusal::not_found(format!("{} {id} was not found.", title(kind)))
     };
     let current = || -> Result<Object, Refusal> {
         let object = db.object(kind, id)?.ok_or_else(missing)?;
         if object.visible {
             return Ok(object);
         }
-        Err(Refusal::new(StatusCode::GONE, format!("The {} with the id {id} has already been deleted", kind.name())))
+        Err(Refusal::gone(kind, id))
     };
     let mut document = Document::new(db, call, None);
     match *rest {
@@ -315,139 +364,9 @@ fn write_full(db: &Db, document: &mut Document, object: &Object) -> Result<(), R
     Ok(())
 }
 
-// ---------------- changesets ----------------
-
-fn changesets(db: &Db, call: &Call) -> Result<Answer, Refusal> {
-    let limit = match call.parameter("limit") {
-        None => MAX_CHANGESETS,
-        Some(text) => text.parse().ok().filter(|limit| (1..=MAX_CHANGESETS).contains(limit)).ok_or_else(|| Refusal::bad_request(format!("Changeset limit must be between 1 and {MAX_CHANGESETS}")))?,
-    };
-    let unknown_user = || Refusal::not_found("Object not found");
-    let user = match (call.parameter("user"), call.parameter("display_name")) {
-        (Some(_), Some(_)) => return Err(Refusal::bad_request("provide either the user ID or display name, but not both")),
-        (Some(id), None) => {
-            let id = id.parse().ok().filter(|id| *id > 0).ok_or_else(|| Refusal::bad_request("invalid user ID"))?;
-            Some(db.user(id)?.ok_or_else(unknown_user)?.id)
-        }
-        (None, Some(name)) => Some(db.user_named(name)?.ok_or_else(unknown_user)?.id),
-        (None, None) => None,
-    };
-    let ids: Vec<i64> = match call.parameter("changesets") {
-        None => Vec::new(),
-        Some(list) => {
-            let ids: Vec<i64> = list.split(',').filter_map(|id| id.trim().parse().ok()).collect();
-            if ids.is_empty() {
-                return Err(Refusal::bad_request("No changesets were given to search for"));
-            }
-            ids
-        }
-    };
-    // one date: closed after it. Two: also opened before the second
-    let (closed_after, opened_before) = match call.parameter("time") {
-        None => (Millis::MIN, Millis::MAX),
-        Some(text) => {
-            let read = |text: &str| time::parse(text).ok_or_else(|| Refusal::bad_request(format!("no time information in {text:?}")));
-            match text.split_once(',') {
-                None => (read(text)?, Millis::MAX),
-                // `parse` gives whole seconds: the last one counts to its end
-                Some((from, to)) => (read(from)?, read(to)? + 999),
-            }
-        }
-    };
-    let area = call.parameter("bbox").map(|text| bbox(Some(text))).transpose()?;
-    let is_asked = |name: &str| call.parameter(name).is_some_and(|value| value != "false");
-    let mut found = Vec::new();
-    if !(is_asked("open") && is_asked("closed")) {
-        let open = if is_asked("open") { Some(true) } else { is_asked("closed").then_some(false) };
-        let mut filter = ChangesetFilter { ids, user, open, area, before: None };
-        // shortcut: dates are compared here, page after page; ask `store` for them once a world has 100,000 changesets
-        while found.len() < limit {
-            let page = db.changesets(&filter, MAX_CHANGESETS)?;
-            let Some(last) = page.last() else { break };
-            filter.before = Some(last.id);
-            found.extend(page.into_iter().filter(|changeset| changeset.opened <= opened_before && changeset.closed.is_none_or(|closed| closed >= closed_after)));
-        }
-        found.truncate(limit);
-    }
-    Ok(match call.format {
-        Format::Xml => xml_answer(call, |text| found.iter().for_each(|changeset| write_changeset(text, changeset, false))),
-        Format::Json => json_answer(call, json!({ "changesets": found.iter().map(|changeset| changeset_json(changeset, false)).collect::<Vec<_>>() })),
-    })
-}
-
-fn find_changeset(db: &Db, id: &str) -> Result<Changeset, Refusal> {
-    db.changeset(number(id)?)?.ok_or_else(|| Refusal::not_found(format!("Changeset {id} was not found.")))
-}
-
-fn changeset(db: &Db, call: &Call, id: &str) -> Result<Answer, Refusal> {
-    let changeset = find_changeset(db, id)?;
-    let with_discussion = call.parameter("include_discussion").is_some_and(|value| !value.is_empty());
-    Ok(match call.format {
-        Format::Xml => xml_answer(call, |text| write_changeset(text, &changeset, with_discussion)),
-        Format::Json => json_answer(call, json!({ "changeset": changeset_json(&changeset, with_discussion) })),
-    })
-}
-
-fn write_changeset(text: &mut String, changeset: &Changeset, with_discussion: bool) {
-    let Changeset { id, user, created, modified, deleted, .. } = changeset;
-    let _ = write!(text, "<changeset id=\"{id}\" created_at=\"{}\"", time::format(changeset.opened));
-    if let Some(closed) = changeset.closed {
-        let _ = write!(text, " closed_at=\"{}\"", time::format(closed));
-    }
-    let _ = write!(text, " open=\"{}\" user=\"{}\" uid=\"{user}\"", changeset.closed.is_none(), escaped(&changeset.user_name));
-    if let Some(area) = changeset.area {
-        let _ = write!(text, " min_lat=\"{}\" min_lon=\"{}\" max_lat=\"{}\" max_lon=\"{}\"", Degrees(area.min_lat), Degrees(area.min_lon), Degrees(area.max_lat), Degrees(area.max_lon));
-    }
-    let _ = writeln!(
-        text,
-        " comments_count=\"0\" changes_count=\"{}\" created_count=\"{created}\" modified_count=\"{modified}\" deleted_count=\"{deleted}\">",
-        created + modified + deleted
-    );
-    write_xml_tags(text, &changeset.tags);
-    if with_discussion {
-        text.push_str("<discussion/>\n");
-    }
-    text.push_str("</changeset>\n");
-}
-
-fn changeset_json(changeset: &Changeset, with_discussion: bool) -> Value {
-    let Changeset { id, user, user_name, created, modified, deleted, .. } = changeset;
-    let mut json = json!({
-        "id": id, "created_at": time::format(changeset.opened), "open": changeset.closed.is_none(),
-        "comments_count": 0, "changes_count": created + modified + deleted, "created_count": created, "modified_count": modified, "deleted_count": deleted,
-        "uid": user, "user": user_name,
-    });
-    if let Some(closed) = changeset.closed {
-        json["closed_at"] = time::format(closed).into();
-    }
-    if let Some(area) = changeset.area {
-        for (name, value) in [("min_lat", area.min_lat), ("min_lon", area.min_lon), ("max_lat", area.max_lat), ("max_lon", area.max_lon)] {
-            json[name] = (value as f64 / DEGREE).into();
-        }
-    }
-    if !changeset.tags.is_empty() {
-        json["tags"] = changeset.tags.iter().map(|(key, value)| (key.clone(), Value::from(value.as_str()))).collect();
-    }
-    if with_discussion {
-        json["comments"] = json!([]);
-    }
-    json
-}
-
-/// Every version the changeset made, each in its own action, in the order they were uploaded.
-fn changeset_download(db: &Db, call: &Call, id: &str) -> Result<Answer, Refusal> {
-    let changeset = find_changeset(db, id)?;
-    let mut document = Document::changes(db, call);
-    for (kind, id, version) in db.changes_of(changeset.id)? {
-        let object = db.version(kind, id, version)?.ok_or_else(|| Error::Damaged(format!("{} {id} without its version {version}", kind.name())))?;
-        document.change(&object)?;
-    }
-    Ok(document.answer())
-}
-
 // ---------------- users ----------------
 
-fn needs_user(user: Option<&User>) -> Result<&User, Refusal> {
+fn needs_user<U>(user: Option<U>) -> Result<U, Refusal> {
     user.ok_or_else(|| Refusal::new(StatusCode::UNAUTHORIZED, "Couldn't authenticate you"))
 }
 
@@ -503,7 +422,7 @@ fn users_answer(db: &Db, call: &Call, users: &[User], own: Option<i64>) -> Resul
             escaped(&user.name),
             time::format(user.created),
             if is_own { " pd=\"false\"" } else { "" },
-            changesets_of(db, user)?,
+            db.changeset_count(user.id)?,
         );
         if is_own {
             content.push_str("<messages>\n<received count=\"0\" unread=\"0\"/>\n<sent count=\"0\"/>\n</messages>\n");
@@ -516,7 +435,7 @@ fn users_answer(db: &Db, call: &Call, users: &[User], own: Option<i64>) -> Resul
 fn user_json(db: &Db, user: &User, is_own: bool) -> Result<Value, Refusal> {
     let mut json = json!({
         "id": user.id, "display_name": user.name, "account_created": time::format(user.created),
-        "contributor_terms": { "agreed": true }, "roles": [], "changesets": { "count": changesets_of(db, user)? }, "traces": { "count": 0 },
+        "contributor_terms": { "agreed": true }, "roles": [], "changesets": { "count": db.changeset_count(user.id)? }, "traces": { "count": 0 },
         "blocks": { "received": { "count": 0, "active": 0 } },
     });
     if is_own {
@@ -524,9 +443,4 @@ fn user_json(db: &Db, user: &User, is_own: bool) -> Result<Value, Refusal> {
         json["messages"] = json!({ "received": { "count": 0, "unread": 0 }, "sent": { "count": 0 } });
     }
     Ok(json!({ "user": json }))
-}
-
-// shortcut: reads them all to count them; ask `store` for the number once someone has 100,000
-fn changesets_of(db: &Db, user: &User) -> Result<usize, Refusal> {
-    Ok(db.changesets(&ChangesetFilter { user: Some(user.id), ..Default::default() }, u32::MAX as usize)?.len())
 }

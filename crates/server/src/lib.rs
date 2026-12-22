@@ -9,22 +9,27 @@
 mod access;
 mod activity;
 mod api;
+mod changesets;
 mod document;
 mod login;
 mod oauth;
+mod parse;
 mod request;
 mod time;
+mod upload;
 
 pub use access::Reach;
-pub use activity::Visitor;
+pub use activity::{Deed, Visitor};
+pub use changesets::{closed_at, MAX_CHANGES};
 pub use login::{create_key, disconnect, set_password, take_back_key, PasswordError, MIN_PASSWORD};
 
 use axum::body::{to_bytes, Body};
 use axum::extract::{ConnectInfo, Request, State};
 use axum::http::{header, HeaderValue, Response, StatusCode};
 use axum::serve::ListenerExt;
+use http_body_util::BodyExt;
 use i18n::tr;
-use request::{Answer, Call, Refusal};
+use request::{Answer, Call, Refusal, MAX_UPLOAD};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::sync::Arc;
 use std::time::Duration;
@@ -37,8 +42,8 @@ pub(crate) const VERSION: &str = include_str!("../../../VERSION").trim_ascii();
 
 /// Requests worked on at once; the others wait their turn. Bounds the memory that large downloads and passwords take.
 const WORKERS: usize = 16;
-/// Largest body of a request. Only login forms are read for now.
-const MAX_BODY: usize = 64 * 1024;
+/// Largest login form; uploads have their own limit, once their sender is known.
+const MAX_FORM: usize = 64 * 1024;
 /// What requests in progress are given to finish when the server stops.
 const STOP_TIME: Duration = Duration::from_secs(3);
 
@@ -98,11 +103,12 @@ pub(crate) struct Shared {
     pub passwords: login::Passwords,
     pub logins: oauth::Logins,
     pub activity: activity::Activity,
+    pub uploads: upload::Uploads,
 }
 
 impl Shared {
     fn new(world: Arc<World>, options: Options) -> Shared {
-        Shared { world, options, passwords: login::Passwords::new(), logins: oauth::Logins::new(), activity: activity::Activity::default() }
+        Shared { world, options, passwords: login::Passwords::new(), logins: oauth::Logins::new(), activity: Default::default(), uploads: Default::default() }
     }
 }
 
@@ -173,6 +179,14 @@ impl Server {
         self.shared.activity.visitors()
     }
 
+    /// Serves until Ctrl+C, then stops.
+    pub fn run_until_interrupted(self) -> std::io::Result<()> {
+        match &self.runtime {
+            Some(runtime) => runtime.block_on(tokio::signal::ctrl_c()),
+            None => Ok(()),
+        }
+    }
+
     /// Lets the requests in progress finish, for a few seconds at most. Not from async code: it waits.
     pub fn stop(mut self) {
         self.shut_down();
@@ -217,15 +231,47 @@ fn listen(options: Options) -> Result<TcpListener, StartError> {
     Ok(listener)
 }
 
+/// Runs what reads or writes the world file, where it may wait.
+async fn work<T: Send + 'static>(task: impl FnOnce() -> T + Send + 'static) -> Result<T, Refusal> {
+    tokio::task::spawn_blocking(task).await.map_err(|_| Refusal::new(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error"))
+}
+
 async fn serve(State(shared): State<Arc<Shared>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, request: Request) -> Response<Body> {
     let (head, body) = request.into_parts();
-    let answer = match to_bytes(body, MAX_BODY).await {
-        Ok(body) => tokio::task::spawn_blocking(move || respond(&shared, &Call::new(&head, body, peer.ip())))
-            .await
-            .unwrap_or_else(|_| Refusal::new(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error").into()),
-        Err(_) => Refusal::new(StatusCode::PAYLOAD_TOO_LARGE, "The request is too large").into(),
+    let answer = match receive(&shared, Call::new(&head, peer.ip()), body).await {
+        Ok(call) => work(move || respond(&shared, &call)).await.unwrap_or_else(Answer::from),
+        Err(refusal) => api::open_to_sites(refusal.into()),
     };
     answer.map(Body::from)
+}
+
+/// Adds its body to a request. A long one is only kept for someone who may upload.
+async fn receive(shared: &Arc<Shared>, mut call: Call, body: Body) -> Result<Call, Refusal> {
+    let mut limit = MAX_FORM;
+    if call.is_upload() {
+        let shared = shared.clone();
+        let (known_call, writer) = work(move || {
+            let writer = api::writer(&shared, &call);
+            (call, writer)
+        })
+        .await?;
+        if let Err(refusal) = writer {
+            // read to its end all the same: an answer before that can be lost, and the editor would not know why
+            discard(body).await;
+            return Err(refusal);
+        }
+        (call, limit) = (known_call, MAX_UPLOAD);
+    }
+    call.body = to_bytes(body, limit).await.map_err(|_| Refusal::too_large(limit))?;
+    Ok(call)
+}
+
+async fn discard(mut body: Body) {
+    let mut left = MAX_UPLOAD;
+    while let Some(Ok(frame)) = body.frame().await {
+        let Some(rest) = left.checked_sub(frame.data_ref().map_or(0, |data| data.len())) else { return };
+        left = rest;
+    }
 }
 
 pub(crate) fn respond(shared: &Shared, call: &Call) -> Answer {

@@ -1,5 +1,9 @@
 //! A small world behind a real server, and requests written by hand.
 
+// each test program uses its own part of it
+#![allow(dead_code)]
+
+use base64::prelude::*;
 use server::{Options, Server};
 use std::io::{Read, Write};
 use std::net::TcpStream;
@@ -99,27 +103,61 @@ impl Reply {
 
 impl Test {
     /// `headers` replace the usual ones, so that a test can lie about its host.
-    pub fn send(&self, method: &str, path: &str, headers: &[(&str, &str)], body: &str) -> Reply {
+    pub fn send(&self, method: &str, path: &str, headers: &[(&str, &str)], body: impl AsRef<[u8]>) -> Reply {
+        let mut stream = self.start_sending(method, path, headers, body.as_ref().len());
+        stream.write_all(body.as_ref()).unwrap();
+        read_reply(stream)
+    }
+
+    /// Sends what comes before the body.
+    pub fn start_sending(&self, method: &str, path: &str, headers: &[(&str, &str)], length: usize) -> TcpStream {
         let mut stream = TcpStream::connect(("127.0.0.1", self.server.port())).unwrap();
-        let mut request = format!("{method} {path} HTTP/1.1\r\nConnection: close\r\nContent-Length: {}\r\n", body.len());
+        let mut request = format!("{method} {path} HTTP/1.1\r\nConnection: close\r\nContent-Length: {length}\r\n");
         if !headers.iter().any(|header| header.0 == "Host") {
             request.push_str(&format!("Host: 127.0.0.1:{}\r\n", self.server.port()));
         }
         for (name, value) in headers {
             request.push_str(&format!("{name}: {value}\r\n"));
         }
-        stream.write_all(format!("{request}\r\n{body}").as_bytes()).unwrap();
-        let mut bytes = Vec::new();
-        stream.read_to_end(&mut bytes).unwrap();
-        let end = bytes.windows(4).position(|window| window == b"\r\n\r\n").expect("an answer with headers");
-        let head = String::from_utf8(bytes[..end].to_vec()).unwrap();
-        let mut lines = head.split("\r\n");
-        let status = lines.next().unwrap().split(' ').nth(1).unwrap().parse().unwrap();
-        let headers = lines.map(|line| line.split_once(": ").unwrap()).map(|(name, value)| (name.to_string(), value.to_string())).collect();
-        Reply { status, headers, body: bytes[end + 4..].to_vec() }
+        stream.write_all(format!("{request}\r\n").as_bytes()).unwrap();
+        stream
     }
 
     pub fn get(&self, path: &str) -> Reply {
         self.send("GET", &format!("/api/0.6/{path}"), &[], "")
     }
+
+    pub fn add(&self, name: &str, role: Role, password: Option<&str>) -> i64 {
+        let mut edit = self.world.write().unwrap();
+        let user = edit.add_user(&NewUser { name, role, password: None }).unwrap();
+        edit.commit().unwrap();
+        if let Some(password) = password {
+            server::set_password(&self.world, user, password).unwrap();
+        }
+        user
+    }
+
+    /// Lets time pass for a changeset: everything about it happened that much earlier.
+    pub fn age(&self, changeset: i64, minutes: i64) {
+        let file = rusqlite::Connection::open(self.world.path()).unwrap();
+        file.execute("UPDATE changeset SET opened=opened-?1*60000 WHERE id=?2", (minutes, changeset)).unwrap();
+        file.execute("UPDATE revision SET at=at-?1*60000 WHERE changeset=?2", (minutes, changeset)).unwrap();
+    }
+}
+
+pub const PASSWORD: &str = "correct horse";
+
+pub fn basic(name: &str, password: &str) -> String {
+    format!("Basic {}", BASE64_STANDARD.encode(format!("{name}:{password}")))
+}
+
+pub fn read_reply(mut stream: TcpStream) -> Reply {
+    let mut bytes = Vec::new();
+    stream.read_to_end(&mut bytes).unwrap();
+    let end = bytes.windows(4).position(|window| window == b"\r\n\r\n").expect("an answer with headers");
+    let head = String::from_utf8(bytes[..end].to_vec()).unwrap();
+    let mut lines = head.split("\r\n");
+    let status = lines.next().unwrap().split(' ').nth(1).unwrap().parse().unwrap();
+    let headers = lines.map(|line| line.split_once(": ").unwrap()).map(|(name, value)| (name.to_string(), value.to_string())).collect();
+    Reply { status, headers, body: bytes[end + 4..].to_vec() }
 }

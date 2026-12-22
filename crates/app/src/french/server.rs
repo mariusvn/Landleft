@@ -1,6 +1,13 @@
 pub const ENTRIES: &[(&str, &str)] = &[
     ("port {port} is already used by another program", "le port {port} est déjà utilisé par un autre programme"),
     ("a password needs at least {count} characters", "un mot de passe doit avoir au moins {count} caractères"),
+    // what an editor last did
+    ("connected", "connecté"),
+    ("downloaded an area", "a téléchargé une zone"),
+    ("downloaded objects", "a téléchargé des objets"),
+    ("looked at the history", "a consulté l'historique"),
+    ("uploaded {count} objects", "a envoyé {count} objets"),
+    ("uploaded {count} object", "a envoyé {count} objet"),
     // login page, shown by the browser
     ("Log in", "Se connecter"),
     ("Log in to {world}", "Se connecter à {world}"),

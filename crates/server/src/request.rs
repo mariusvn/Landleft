@@ -3,7 +3,14 @@
 use axum::body::Bytes;
 use axum::http::uri::Authority;
 use axum::http::{header, request::Parts, HeaderMap, HeaderName, HeaderValue, Method, Response, StatusCode};
+use flate2::read::{MultiGzDecoder, ZlibDecoder};
+use std::borrow::Cow;
+use std::io::Read;
 use std::net::IpAddr;
+use store::Kind;
+
+/// Largest upload, uncompressed too: cgimap's. 10,000 changes are 2 MB, or 20 MB of long ways.
+pub const MAX_UPLOAD: usize = 50_000_000;
 
 pub type Answer = Response<Vec<u8>>;
 
@@ -35,7 +42,8 @@ pub fn value<'a>(pairs: &'a [(String, String)], name: &str) -> Option<&'a str> {
 }
 
 impl Call {
-    pub fn new(head: &Parts, body: Bytes, peer: IpAddr) -> Call {
+    /// The body comes later.
+    pub fn new(head: &Parts, peer: IpAddr) -> Call {
         let mut path: Vec<String> = head.uri.path().trim_start_matches('/').split('/').map(str::to_string).collect();
         let key = (path.len() > 2 && path[0] == "k").then(|| path.drain(..2).nth(1)).flatten();
         let mut asked = None;
@@ -50,7 +58,35 @@ impl Call {
         }
         let format = asked.unwrap_or_else(|| accepted_format(text_of(&head.headers, header::ACCEPT).unwrap_or_default()));
         let query = pairs(head.uri.query().unwrap_or_default().as_bytes());
-        Call { method: head.method.clone(), path, key, format, query, headers: head.headers.clone(), body, peer: peer.to_canonical() }
+        Call { method: head.method.clone(), path, key, format, query, headers: head.headers.clone(), body: Bytes::new(), peer: peer.to_canonical() }
+    }
+
+    pub fn is_reading(&self) -> bool {
+        matches!(self.method, Method::GET | Method::HEAD)
+    }
+
+    /// What an editor sends to change the world, as opposed to a login form: it may be long.
+    pub fn is_upload(&self) -> bool {
+        !self.is_reading() && self.method != Method::OPTIONS && self.path[0] == "api" && !matches!(self.path[1..], [ref last] if last == "authorize" || last == "token")
+    }
+
+    /// The body, uncompressed: iD sends gzip.
+    pub fn text(&self) -> Result<Cow<'_, str>, Refusal> {
+        let unpack = |reader: &mut dyn Read| -> Result<Cow<'_, str>, Refusal> {
+            let mut bytes = Vec::new();
+            // one more byte than allowed, to know that there was more
+            reader.take(MAX_UPLOAD as u64 + 1).read_to_end(&mut bytes).map_err(|_| Refusal::bad_request("The compressed body is damaged"))?;
+            if bytes.len() > MAX_UPLOAD {
+                return Err(Refusal::too_large(MAX_UPLOAD));
+            }
+            String::from_utf8(bytes).map(Cow::Owned).map_err(|_| Refusal::bad_request("The body is not UTF-8 text"))
+        };
+        match self.header(header::CONTENT_ENCODING).map(str::to_ascii_lowercase).as_deref() {
+            None | Some("identity" | "") => std::str::from_utf8(&self.body).map(Cow::Borrowed).map_err(|_| Refusal::bad_request("The body is not UTF-8 text")),
+            Some("gzip" | "x-gzip") => unpack(&mut MultiGzDecoder::new(&self.body[..])),
+            Some("deflate") => unpack(&mut ZlibDecoder::new(&self.body[..])),
+            Some(other) => Err(Refusal::new(StatusCode::UNSUPPORTED_MEDIA_TYPE, format!("Unknown content encoding {other}, choices are gzip, deflate"))),
+        }
     }
 
     pub fn parameter(&self, name: &str) -> Option<&str> {
@@ -149,6 +185,19 @@ impl Refusal {
 
     pub fn not_found(text: impl Into<String>) -> Refusal {
         Refusal::new(StatusCode::NOT_FOUND, text)
+    }
+
+    pub fn conflict(text: impl Into<String>) -> Refusal {
+        Refusal::new(StatusCode::CONFLICT, text)
+    }
+
+    /// JOSM takes the object out of this text.
+    pub fn gone(kind: Kind, id: i64) -> Refusal {
+        Refusal::new(StatusCode::GONE, format!("The {} with the id {id} has already been deleted", kind.name()))
+    }
+
+    pub fn too_large(limit: usize) -> Refusal {
+        Refusal::new(StatusCode::PAYLOAD_TOO_LARGE, format!("Payload exceeds limit of {limit} bytes"))
     }
 
     pub fn bad_request(text: impl Into<String>) -> Refusal {

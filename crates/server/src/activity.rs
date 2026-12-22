@@ -1,6 +1,7 @@
 //! Who uses the server: kept in memory, for the window to show.
 
 use crate::request::Call;
+use i18n::tr;
 use std::collections::HashMap;
 use std::net::IpAddr;
 use std::sync::{Mutex, PoisonError};
@@ -8,6 +9,30 @@ use store::{Millis, User};
 
 /// Programs remembered; the one unseen for longest leaves first.
 const REMEMBERED: usize = 100;
+
+/// What a program last did, as the window tells it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Deed {
+    /// Asked for something of no interest: limits, its user's name.
+    Connected,
+    DownloadedArea,
+    ReadObjects,
+    ReadHistory,
+    Uploaded { objects: usize },
+}
+
+impl std::fmt::Display for Deed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Deed::Connected => f.write_str(tr!("connected")),
+            Deed::DownloadedArea => f.write_str(tr!("downloaded an area")),
+            Deed::ReadObjects => f.write_str(tr!("downloaded objects")),
+            Deed::ReadHistory => f.write_str(tr!("looked at the history")),
+            Deed::Uploaded { objects } if i18n::is_plural(*objects) => f.write_str(&tr!("uploaded {count} objects", count = objects)),
+            Deed::Uploaded { objects } => f.write_str(&tr!("uploaded {count} object", count = objects)),
+        }
+    }
+}
 
 /// A program used by someone from somewhere.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -17,8 +42,8 @@ pub struct Visitor {
     /// "JOSM", "rosm": as the program calls itself.
     pub program: String,
     pub address: IpAddr,
-    /// Its last request, such as "GET map", without parameters or secrets.
-    pub last_request: String,
+    pub last_deed: Deed,
+    /// Its last request, whatever it was.
     pub at: Millis,
 }
 
@@ -30,18 +55,23 @@ pub struct Activity {
 }
 
 impl Activity {
-    pub fn record(&self, call: &Call, user: Option<&User>, path: &[&str]) {
+    pub fn record(&self, call: &Call, user: Option<&User>, deed: Deed) {
         let shorten = |text: &str| text.chars().filter(|c| !c.is_control()).take(60).collect::<String>();
         let agent = call.header(axum::http::header::USER_AGENT).unwrap_or_default();
-        let visitor = Visitor {
+        let mut visitor = Visitor {
             user: user.map(|user| user.name.clone()),
             program: shorten(agent.split(['/', ' ']).next().unwrap_or_default()),
             address: call.peer,
-            last_request: shorten(&format!("{} {}", call.method, path.join("/"))),
+            last_deed: deed,
             at: store::now(),
         };
         let mut visitors = self.visitors.lock().unwrap_or_else(PoisonError::into_inner);
-        visitors.retain(|known| (&known.user, &known.program, known.address) != (&visitor.user, &visitor.program, visitor.address));
+        let known = visitors.iter().position(|known| (&known.user, &known.program, known.address) == (&visitor.user, &visitor.program, visitor.address));
+        if let Some(known) = known.map(|index| visitors.remove(index))
+            && deed == Deed::Connected
+        {
+            visitor.last_deed = known.last_deed;
+        }
         visitors.insert(0, visitor);
         visitors.truncate(REMEMBERED);
     }
