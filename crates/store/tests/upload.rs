@@ -4,10 +4,11 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use store::*;
 
 struct Test {
-    _directory: tempfile::TempDir,
     world: World,
     /// To look at the tables themselves.
     file: rusqlite::Connection,
+    // deleted last: Windows keeps the files that are open
+    _directory: tempfile::TempDir,
 }
 
 fn new_world() -> Test {

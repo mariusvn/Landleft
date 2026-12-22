@@ -5,8 +5,9 @@ use std::path::PathBuf;
 use store::*;
 
 struct Test {
-    directory: tempfile::TempDir,
     world: World,
+    // deleted last: Windows keeps the files that are open
+    directory: tempfile::TempDir,
 }
 
 fn new_world() -> Test {
