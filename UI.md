@@ -70,6 +70,8 @@ its changes. `F11` hides every panel, leaving the map and the status bar.
 Undo and Redo act on the **style and the dictionary**, the only things edited here. Map data are undone by changeset, in
 History; the menu says "Undo: road width", never just "Undo".
 
+**Help → Guide** says how to do the usual things, a page each, with the buttons that do them. It stays open beside the work.
+
 ### 2.3 Toolbar
 Short, in this order: open world · server on/off · connect an editor ‖ undo · redo ‖ zoom to world · follow edits ‖ search ·
 problems (with their number when there are any) ‖ export ‖ at the far right, active style and layouts.

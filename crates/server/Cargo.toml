@@ -26,6 +26,7 @@ tokio = { version = "1.55.0", default-features = false, features = ["rt-multi-th
 tokio-rustls = { version = "0.26", default-features = false, features = ["tls12"] }
 
 [dev-dependencies]
+tokio = { version = "1", features = ["io-util"] }
 rcgen = "0.14"
 rusqlite = "0.44"
 tempfile = "3"

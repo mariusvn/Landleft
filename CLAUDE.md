@@ -35,6 +35,15 @@ Never turn on `osm`'s `josm-rules` feature here: it would put the program under 
 `landleft --screenshot out.png --size 1600x960` draws the window, saves a picture and quits; `--script "click 10 10; key F11"` plays
 input first. Compare with the mock-up of the same size.
 
+## Dependencies
+When `Cargo.lock` changes: `cargo about generate -m crates/app/Cargo.toml about.hbs -o THIRD-PARTY-LICENSES.txt`.
+
+## Publishing a release
+1. The same number in `VERSION` and in `version` of every `crates/*/Cargo.toml`, then `cargo build`; commit it alone: `Version X.Y.Z`.
+2. Once on `main`: `git tag -a vX.Y.Z -m "landleft X.Y.Z"`, push it, and wait for its CI: all three systems must pass.
+3. `gh run download <id>`, then `gh release create vX.Y.Z --verify-tag --title "landleft X.Y.Z" --notes-file notes.md` with the
+   `.msi`, `.dmg`, `.deb` and `.AppImage`. Notes as rosm's: one sentence, the warning, New, Fixed, Installers.
+
 ## Branches
 `main` only receives work the user has validated. One branch per block (`feature/s1-world-file`), merged as a fast-forward once the
 user has tried it and `cargo test --workspace` and `cargo build --release -p landleft` pass here, then deleted.

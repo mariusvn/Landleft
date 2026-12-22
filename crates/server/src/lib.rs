@@ -13,6 +13,7 @@ mod activity;
 mod api;
 mod changesets;
 mod document;
+mod guarded;
 mod login;
 mod oauth;
 mod page;
@@ -34,6 +35,7 @@ use axum::body::{to_bytes, Body};
 use axum::extract::{ConnectInfo, Request, State};
 use axum::http::{header, HeaderName, HeaderValue, Response, StatusCode};
 use axum::serve::ListenerExt;
+use guarded::{Guarded, LONGEST_SILENCE, MOST_CONNECTIONS};
 use http_body_util::BodyExt;
 use i18n::tr;
 use request::{Answer, Call, Refusal, MAX_UPLOAD};
@@ -212,12 +214,13 @@ impl Server {
                 let listener = listener.tap_io(|stream| {
                     let _ = stream.set_nodelay(true);
                 });
+                // `tap_io` is what tells `service` who calls, for any listener but axum's own
+                let listener = Guarded::new(listener, MOST_CONNECTIONS, LONGEST_SILENCE).tap_io(|_| ());
                 runtime.spawn(async move { axum::serve(listener, service).with_graceful_shutdown(stop).await })
             }
             Some(certificate) => {
                 let _in_runtime = runtime.enter();
-                // `tap_io` is what tells `service` who calls, for any listener but axum's own
-                let listener = SecureListener::new(listener, certificate)?.tap_io(|_| ());
+                let listener = Guarded::new(SecureListener::new(listener, certificate)?, MOST_CONNECTIONS, LONGEST_SILENCE).tap_io(|_| ());
                 runtime.spawn(async move { axum::serve(listener, service).with_graceful_shutdown(stop).await })
             }
         };

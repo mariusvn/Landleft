@@ -347,7 +347,7 @@ impl App {
                 ui.menu_button(tr!("World"), |ui| self.menu_groups(ui, &[&[WorldProperties, TagDictionary], &[CheckProblems, ObjectHistory], &[RestorePoints, NewRestorePoint]])).response,
                 ui.menu_button(tr!("Style"), |ui| self.style_menu(ui)).response,
                 ui.menu_button(tr!("Server"), |ui| self.menu_groups(ui, &[&[ServerSettings, ToggleServer, OpenToNetwork], &[ConnectEditor], &[Users, ActivityLog]])).response,
-                ui.menu_button(tr!("Help"), |ui| self.menu_groups(ui, &[&[Shortcuts], &[About]])).response,
+                ui.menu_button(tr!("Help"), |ui| self.menu_groups(ui, &[&[Guide, Shortcuts], &[About]])).response,
             ];
             bars::open_menus_on_hover(ui, &titles);
         });

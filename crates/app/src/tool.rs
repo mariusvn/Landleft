@@ -65,7 +65,7 @@ impl Tool {
 }
 
 /// In the order in which they draw over the map.
-pub static ALL: [Tool; 23] = [
+pub static ALL: [Tool; 24] = [
     crate::timeline::TOOL,
     crate::tile_grid::TOOL,
     crate::styling::TOOL,
@@ -89,6 +89,7 @@ pub static ALL: [Tool; 23] = [
     crate::map_image::TOOL,
     crate::export::TOOL,
     crate::users::TOOL,
+    crate::guide::TOOL,
 ];
 
 #[derive(Default)]
@@ -119,6 +120,7 @@ pub struct States {
     pub map_image: crate::map_image::State,
     pub export: crate::export::State,
     pub users: crate::users::State,
+    pub guide: crate::guide::State,
 }
 
 #[cfg(test)]

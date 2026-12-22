@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A double click on a world opens it. cargo-packager 0.11.8 leaves the file associations out of its .msi. -->
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+    <Fragment>
+        <DirectoryRef Id="INSTALLDIR">
+            <Component Id="WorldFiles" Guid="*">
+                <RegistryKey Root="HKLM" Key="Software\Classes\.landleft">
+                    <RegistryValue Type="string" Value="landleft.world" KeyPath="yes" />
+                </RegistryKey>
+                <RegistryKey Root="HKLM" Key="Software\Classes\landleft.world" ForceDeleteOnUninstall="yes">
+                    <RegistryValue Type="string" Value="landleft world" />
+                    <RegistryKey Key="DefaultIcon">
+                        <RegistryValue Type="string" Value="&quot;[!Path]&quot;,0" />
+                    </RegistryKey>
+                    <RegistryKey Key="shell\open\command">
+                        <RegistryValue Type="string" Value="&quot;[!Path]&quot; &quot;%1&quot;" />
+                    </RegistryKey>
+                </RegistryKey>
+            </Component>
+        </DirectoryRef>
+    </Fragment>
+</Wix>

@@ -55,6 +55,7 @@ pub enum Action {
     ConnectEditor,
     Users,
     ActivityLog,
+    Guide,
     Shortcuts,
     About,
 }
@@ -120,6 +121,7 @@ impl Action {
             ToggleServer => icon!("cloud-sync"),
             ConnectEditor => icon!("plugin"),
             Users => icon!("user"),
+            Guide => icon!("help"),
             Shortcuts => icon!("keyboard"),
             About => icon!("info"),
             _ => return None,
@@ -132,7 +134,7 @@ impl ui::keymap::Action for Action {
         NewWorld, OpenWorld, DuplicateWorld, Import, Export, SaveImage, CloseWorld, Exit, Undo, Redo, CopyCoordinates, Search, CommandPalette, Preferences, ZoomIn, ZoomOut,
         ZoomWorld, GoToCoordinates, FollowEdits, HidePanels, LayoutWatch, LayoutStyle, LayoutHistory, ModeInspect, ModeStylePicker, ModeCompare, ModeZoom, ModeMeasure, ModeArea,
         EditInRosm, WorldProperties, TagDictionary, CheckProblems, ObjectHistory, RestorePoints, NewRestorePoint, NewStyle, ImportStyle, ExportStyle, PublishStyle, DiscardStyle,
-        OpenStyleFile, ServerSettings, ToggleServer, OpenToNetwork, ConnectEditor, Users, ActivityLog, Shortcuts, About,
+        OpenStyleFile, ServerSettings, ToggleServer, OpenToNetwork, ConnectEditor, Users, ActivityLog, Guide, Shortcuts, About,
     ];
 
     fn label(self) -> &'static str {
@@ -185,6 +187,7 @@ impl ui::keymap::Action for Action {
             ConnectEditor => "Connect an Editor…",
             Users => "Users…",
             ActivityLog => "Activity Log",
+            Guide => "Guide",
             Shortcuts => "Keyboard Shortcuts",
             About => "About landleft",
         })

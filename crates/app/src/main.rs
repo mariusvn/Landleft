@@ -16,6 +16,7 @@ mod export;
 mod find;
 mod follow;
 mod french;
+mod guide;
 mod job;
 mod map_image;
 mod map_ui;

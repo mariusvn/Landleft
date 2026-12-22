@@ -11,7 +11,7 @@ the map by itself.
 ![The Style layout: rules on the left, the map, the selected rule on the right](docs/window.png)
 
 > [!WARNING]
-> **Early days.** There is no installer yet. It has only been used on Windows, by its author, and the real JOSM has not been tried.
+> **Early days.** It has only been used on Windows, by its author, and the real JOSM has not been tried.
 > The format of the worlds may still change without a way to convert them: keep your data elsewhere too.
 
 ## Not a stack, a program
@@ -20,7 +20,7 @@ website, an import tool, a tile renderer, a web server, and the scripts between 
 
 | | |
 |---|---|
-| **To install** | one 42 MB file, fonts and map symbols included |
+| **To install** | an 18 MB download, fonts and map symbols included |
 | **To start** | the window is there with its map in about a second; the server alone answers in half a second |
 | **Memory** | about 30 MB for the server alone at rest; about 360 MB with the window, the map and the server together |
 | **To back up** | one file holds the world, its history, styles, tags and users: World → Duplicate World, or copy it once closed |
@@ -47,14 +47,19 @@ The window is in English and French.
 
 *Map data in the pictures © OpenStreetMap contributors.*
 
-## Trying it
-Build it (below), then:
+## Installing it
+From the [releases](https://github.com/mariusvn/Landleft/releases):
+- **Windows**: the `.msi`.
+- **macOS (Apple Silicon)**: the `.dmg`. It is not notarised: the first time, open it from System Settings → Privacy & Security →
+  Open Anyway.
+- **Linux (x86-64)**: the `.deb` (Debian, Ubuntu…), or the `.AppImage` elsewhere (make it executable, then run it).
 
+## Trying it
 1. File → New World, or File → Import.
 2. Server → Start the Server, then Server → Connect an Editor. rosm must be running, with the remote control on in its preferences.
 3. Draw something in the editor and upload it.
 
-A browser also shows the map, at the address of the server.
+A browser also shows the map, at the address of the server. Help → Guide explains the rest, a page at a time.
 
 ### Without a window
 ```

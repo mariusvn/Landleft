@@ -214,10 +214,11 @@ Never drop: D6's comparison with a full rebuild, A4, "a refused upload leaves no
 ---
 
 ## 6. Next
-**Every block but L1 is built** (2026-12-22). The real rosm was connected from the window, and opened the object chosen on the map.
+**Every block is built** (L1 on 2026-12-23: installers, the Guide in the Help menu, limits of a server open to others). The real rosm
+was connected from the window, and opened the object chosen on the map.
 
-**L1**, then: installers, help, corrections with real users. Known to be missing or untried:
+What comes next is what real use will ask for. Known to be missing or untried:
 - icons from an SVG file, in a style: the world file has no place for them yet;
-- a server open to a network has no limit on the number of connections, nor on slow ones;
 - a change of the dictionary that touches many objects makes uploads wait (13 to 28 s on Languedoc) and cannot be cancelled;
+- on macOS, a double click on a world opens landleft but not the world: the window toolkit does not pass it on;
 - the real JOSM; PMTiles and vector tiles in other programs; the window on macOS and Linux.

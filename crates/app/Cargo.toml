@@ -44,3 +44,43 @@ tray-icon = { version = "0.28", default-features = false }
 
 [dev-dependencies]
 tempfile = "3"
+
+# Installers: `cargo packager --release` from this folder (cargo install cargo-packager --locked).
+# .msi on Windows, .app and .dmg on macOS (ad-hoc signed, not notarised: the first launch needs System Settings → Privacy &
+# Security → Open Anyway), .deb and .AppImage on Linux.
+[package.metadata.packager]
+product-name = "landleft"
+identifier = "io.github.landleft"
+category = "Productivity"
+description = "Your own OpenStreetMap server"
+homepage = "https://github.com/mariusvn/Landleft"
+before-packaging-command = "cargo build --release -p landleft"
+out-dir = "../../target/packages"
+binaries = [{ path = "landleft", main = true }]
+# the licences of what the program contains go with it
+resources = ["../../LICENSE", "../../NOTICE", "../../THIRD-PARTY-LICENSES.txt", { src = "../map/assets/fonts/OFL.txt", target = "OFL.txt" }]
+icons = ["../../assets/landleft.ico", "../../assets/landleft-32.png", "../../assets/landleft-128.png", "../../assets/landleft-256.png", "../../assets/landleft-512.png"]
+# a double click on a world opens it
+file-associations = [{ extensions = ["landleft"], description = "landleft world", role = "editor", mime-type = "application/x-landleft" }]
+
+[package.metadata.packager.wix]
+fragment-paths = ["../../packaging/world-files.wxs"]
+component-refs = ["WorldFiles"]
+
+# "-" is an ad-hoc signature. Without one, macOS calls a downloaded program "damaged" and never opens it.
+[package.metadata.packager.macos]
+signing-identity = "-"
+
+# libraries opened at run time, not linked: the window (Wayland or X11), the keyboard, the graphics card (Vulkan, else EGL)
+[package.metadata.packager.deb]
+depends = [
+    "libwayland-client0",
+    "libwayland-cursor0",
+    "libxkbcommon0",
+    "libxkbcommon-x11-0",
+    "libx11-6",
+    "libxcursor1",
+    "libxrandr2",
+    "libxi6",
+    "libvulkan1 | libegl1",
+]
