@@ -312,3 +312,20 @@ fn a_large_upload() {
     let ways: String = (1..=2_000).map(|i| format!("<way id='-{i}' changeset='CS'>{}<tag k='highway' v='residential'/><tag k='name' v='Rue des Lices'/></way>", (0..9).map(|k| format!("<nd ref='-{}'/>", (i * 4 - 4 + k % 8) % 8_000 + 1)).collect::<String>())).collect();
     send("8,000 new nodes and 2,000 ways", format!("<create>{}{ways}</create>", (1..=8_000).map(|i| node(-i, 0, i)).collect::<String>()));
 }
+
+/// Two worlds served in turn on the same port: what was drawn in one must not go to the other.
+#[test]
+fn an_editor_that_expects_another_world_is_refused() {
+    let test = start();
+    let id = test.world.id().to_string();
+    assert_eq!(id.len(), 32);
+    assert_ne!(id, start().world.id());
+    // also without an account, and when refused
+    assert_eq!(test.get("capabilities").header("landleft-world"), Some(&*id));
+    assert_eq!(test.get("node/99").header("landleft-world"), Some(&*id));
+    let token = server::create_key(&test.world, 1).unwrap();
+    let create = |world: &str| test.send("PUT", &format!("/k/{token}/api/0.6/changeset/create"), &[("Landleft-World", world)], "<osm><changeset/></osm>");
+    let refused = create("another");
+    assert_eq!((refused.status, refused.header("landleft-world")), (421, Some(&*id)));
+    assert_eq!(create(&id).status, 200);
+}

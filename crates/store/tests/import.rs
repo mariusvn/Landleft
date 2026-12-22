@@ -38,7 +38,7 @@ impl Test {
             dump.extend(rows.map(|row| format!("{sql}: {:?}", row.unwrap())));
         };
         add("SELECT type, name, sql FROM sqlite_master");
-        for table in ["setting", "node", "way", "relation", "way_node", "relation_member", "old_version", "tag_use", "token"] {
+        for table in ["setting WHERE name<>'id'", "node", "way", "relation", "way_node", "relation_member", "old_version", "tag_use", "token"] {
             add(&format!("SELECT * FROM {table}"));
         }
         // in any order; `redrawn` is a single frame for an import

@@ -25,7 +25,7 @@ pub use login::{create_key, disconnect, needs_no_password, set_password, take_ba
 
 use axum::body::{to_bytes, Body};
 use axum::extract::{ConnectInfo, Request, State};
-use axum::http::{header, HeaderValue, Response, StatusCode};
+use axum::http::{header, HeaderName, HeaderValue, Response, StatusCode};
 use axum::serve::ListenerExt;
 use http_body_util::BodyExt;
 use i18n::tr;
@@ -274,9 +274,14 @@ async fn discard(mut body: Body) {
     }
 }
 
+/// The world that answers (`World::id`): the same address may serve another one tomorrow. An editor that sends it back is
+/// refused if it speaks to another world than it believes, so that no edit lands in the wrong one.
+const WORLD: HeaderName = HeaderName::from_static("landleft-world");
+
 pub(crate) fn respond(shared: &Shared, call: &Call) -> Answer {
     let path: Vec<&str> = call.path.iter().map(String::as_str).collect();
     let answer = match path[..] {
+        _ if call.header(WORLD).is_some_and(|expected| expected != shared.world.id()) => Err(Refusal::new(StatusCode::MISDIRECTED_REQUEST, "Another world is served at this address now")),
         ["api", "authorize"] | ["oauth2", "authorize"] => oauth::authorize(shared, call),
         ["api", "token"] | ["oauth2", "token"] => oauth::token(shared, call),
         ["oauth2", "revoke"] => oauth::revoke(shared, call),
@@ -287,5 +292,8 @@ pub(crate) fn respond(shared: &Shared, call: &Call) -> Answer {
     let mut answer = answer.unwrap_or_else(Answer::from);
     // a page of another site must not get the world by loading it as something else
     answer.headers_mut().insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    if let Ok(id) = HeaderValue::from_str(shared.world.id()) {
+        answer.headers_mut().insert(WORLD, id);
+    }
     answer
 }

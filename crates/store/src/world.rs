@@ -52,6 +52,7 @@ pub struct Settings {
 /// An open world file. Shared between threads: any number of `Snapshot`s at once, one `Edit` at a time.
 pub struct World {
     path: PathBuf,
+    id: String,
     // closed first: only a connection that writes, if it is the last one, puts the journal back into the file
     readers: Mutex<Vec<Db>>,
     writer: Mutex<Db>,
@@ -100,6 +101,7 @@ impl World {
         let mut setting = db.prepare("INSERT INTO setting VALUES(?, ?)")?;
         setting.execute(("name", new.name))?;
         setting.execute(("base", new.base.code()))?;
+        db.execute("INSERT INTO setting VALUES('id', lower(hex(randomblob(16))))", [])?;
         for total in ["nodes", "ways", "relations"] {
             setting.execute((total, 0))?;
         }
@@ -119,7 +121,7 @@ impl World {
         if header("user_version")? > schema::VERSION {
             return Err(Error::TooNew(path.into()));
         }
-        let world = World { path: path.into(), writer: Mutex::new(db), readers: Mutex::new(Vec::new()) };
+        let world = World { path: path.into(), id: db.setting("id")?, writer: Mutex::new(db), readers: Mutex::new(Vec::new()) };
         // an import that was cut short leaves the other journal
         world.set_journal(Journal::Wal)?;
         Ok(world)
@@ -150,6 +152,11 @@ impl World {
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// Tells this world from all others, whatever its name, its file or the address where it is served. Copies share it.
+    pub fn id(&self) -> &str {
+        &self.id
     }
 
     /// The world as it is now, whatever is uploaded while it is being read. Keep it for one answer, not for hours: the

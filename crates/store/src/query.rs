@@ -158,7 +158,7 @@ impl Db {
         rows.next()?.map(read).transpose()
     }
 
-    fn setting<T: rusqlite::types::FromSql>(&self, name: &str) -> Result<T> {
+    pub(crate) fn setting<T: rusqlite::types::FromSql>(&self, name: &str) -> Result<T> {
         self.first("SELECT value FROM setting WHERE name=?", [name], |row| Ok(row.get(0)?))?.ok_or_else(|| Error::Damaged(format!("no setting {name}")))
     }
 
