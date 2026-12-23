@@ -2,7 +2,7 @@
 //! never go through what it keeps: a large export would push out what people are looking at.
 
 use crate::archive::{About, Archive, Container, SMALL};
-use crate::vector;
+use crate::vector::{self, TileLayers};
 use crate::{Block, Compression, Fonts, Icons, Painter, Style, BLOCK_TILES, TILE};
 use std::collections::BTreeMap;
 use std::ops::RangeInclusive;
@@ -17,6 +17,8 @@ pub struct TileExport<'a> {
     pub style: Option<&'a Style>,
     /// Those of the world, with those the style came with.
     pub icons: Icons,
+    /// Of vector tiles.
+    pub layers: TileLayers,
     pub container: Container,
     pub frame: Frame,
     pub first_zoom: u8,
@@ -130,7 +132,7 @@ impl TileExport<'_> {
     /// stops everything with false.
     pub fn write(&self, path: &Path, progress: &mut dyn FnMut(u64) -> bool) -> Result<()> {
         let name = self.world.read()?.settings()?.name;
-        let about = About { name, credit: self.credit.clone(), first_zoom: self.first_zoom, last_zoom: self.last_zoom, frame: self.frame, is_vector: self.style.is_none() };
+        let about = About { name, credit: self.credit.clone(), first_zoom: self.first_zoom, last_zoom: self.last_zoom, frame: self.frame, layers: self.style.is_none().then_some(self.layers) };
         let mut archive = Archive::create(self.container, path, about)?;
         let mut done = 0;
         let blocks = (self.first_zoom..=self.last_zoom).flat_map(|zoom| {
@@ -188,13 +190,14 @@ impl TileExport<'_> {
                 return Err(Error::Changed);
             }
             let frame = self.style.map_or_else(|| vector::frame(block.zoom, left, top, side), |style| block.view(self.scale).frame(style));
-            vector::read(&snapshot, frame, block.zoom, Some(revision))?
+            let zoom = if self.style.is_some() { block.zoom } else { self.layers.zoom_to_read(block.zoom) };
+            vector::read(&snapshot, frame, zoom, Some(revision))?
         };
         let image = self.style.map(|style| painter.draw(style, base, block.view(self.scale), &shapes, 1));
         let file = |x: u32, y: u32, rank: u32| match &image {
             Some(image) => Ok(image.tile_png(TILE * self.scale, rank as usize, Compression::Balanced)),
             None => {
-                let tile = vector::tile(&shapes, block.zoom, x, y);
+                let tile = vector::tile(self.layers, base, &shapes, block.zoom, x, y);
                 if self.container == Container::Folder || tile.is_empty() { Ok(tile) } else { vector::packed(&tile) }
             }
         };
@@ -233,7 +236,7 @@ mod tests {
         let style = Style::atlas();
         // from 10° W to 10° E, across the edge of four blocks at zoom 6
         let frame = Frame { min: store::project(100_000_000, -100_000_000), max: store::project(-100_000_000, 100_000_000) };
-        let export = |container, scale| TileExport { world: &world, style: Some(&style), icons: Icons::default(), container, frame, first_zoom: 0, last_zoom: 6, scale, cores: 2, credit: Some("© O".into()) };
+        let export = |container, scale| TileExport { world: &world, style: Some(&style), icons: Icons::default(), layers: TileLayers::Subjects, container, frame, first_zoom: 0, last_zoom: 6, scale, cores: 2, credit: Some("© O".into()) };
         assert_eq!(export(Container::Folder, 1).tiles(), 1 + 4 + 4 + 4 + 4 + 4 + 16);
 
         let mut told = 0;
@@ -266,7 +269,7 @@ mod tests {
         vectors(Container::MbTiles).write(&at("v.mbtiles"), &mut |_| true).unwrap();
         vectors(Container::PmTiles).write(&at("v.pmtiles"), &mut |_| true).unwrap();
         let file = std::fs::read(at("vectors/6/32/31.mvt")).unwrap();
-        assert_eq!(file, vector::vector_tile(&world.read().unwrap(), 6, 32, 31).unwrap());
+        assert_eq!(file, vector::vector_tile(&world.read().unwrap(), TileLayers::Subjects, 6, 32, 31).unwrap());
         assert!(crate::vector::tests::read_tile(&file).iter().any(|feature| feature.0 == "land") && !at("vectors/6/30").exists());
         let unpacked = |packed: &[u8]| {
             let mut tile = Vec::new();

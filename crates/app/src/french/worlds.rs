@@ -195,6 +195,12 @@ pub const ENTRIES: &[(&str, &str)] = &[
         "Ajoutez les tags du monde sous Attributs prédéfinis, et sa carte sous Imagerie, comme source TMS.",
     ),
     ("Presets", "Attributs prédéfinis"),
+    ("MapLibre style", "Style MapLibre"),
+    ("Shortbread tiles", "Tuiles Shortbread"),
+    (
+        "The style and the vector tiles are for programs that draw the map by themselves: with all the tags, or in the Shortbread schema.",
+        "Le style et les tuiles vectorielles sont pour les programmes qui dessinent la carte eux-mêmes : avec tous les tags, ou dans le schéma Shortbread.",
+    ),
     ("Tiles", "Tuiles"),
     ("For", "Pour"),
     ("Make a New One", "En créer une nouvelle"),

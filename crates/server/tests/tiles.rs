@@ -237,8 +237,44 @@ fn vector_tiles_hold_the_roads() {
     for none in ["/tiles/14/x/0.mvt", "/tiles/3/8/0.mvt", "/tiles/3/1.mvt", "/tiles/21/0/0.mvt"] {
         assert_eq!(test.send("GET", none, &[], "").status, 404, "{none}");
     }
+    // Shortbread has no canal streets, but sea all around, until its last zoom
+    let shortbread = |zoom: u32| test.send("GET", &format!("/tiles/shortbread/{zoom}/{}/{}.mvt", place[0] << 4 >> (18 - zoom), place[1] << 4 >> (18 - zoom)), &[], "");
+    assert!(holds(&shortbread(14).body, "ocean") && !holds(&shortbread(14).body, "canal_street"));
+    assert_eq!((shortbread(15).status, test.send("GET", "/tiles/atlas/14/0/0.mvt", &[], "").status), (404, 404));
+    let description = test.send("GET", "/tiles/shortbread.json", &[], "").json();
+    assert_eq!((&description["maxzoom"], &description["vector_layers"][0]["id"]), (&serde_json::json!(14), &serde_json::json!("ocean")));
+    assert_eq!(description["tiles"][0], format!("{}/tiles/shortbread/{{z}}/{{x}}/{{y}}.mvt", test.server.address()));
     let description = test.send("GET", "/tiles.json", &[], "").json();
     assert_eq!(description["tiles"][0], format!("{}/tiles/{{z}}/{{x}}/{{y}}.mvt", test.server.address()));
     assert_eq!(description["vector_layers"][3]["id"], "roads");
     test.close();
+}
+
+#[test]
+fn a_style_for_maplibre_and_all_it_names() {
+    let (test, _tiles) = start_with_map(Options { reach: Reach::Network, ..Default::default() }, |_| ());
+    let viewer = test.add("vera", Role::Viewer, Some(PASSWORD));
+    let key = server::create_key(&test.world, viewer).unwrap();
+    assert_eq!(test.send("GET", "/tiles/atlas/style.json", &[], "").status, 401);
+    assert_eq!(test.send("GET", &format!("/k/{key}/tiles/none/style.json"), &[], "").status, 404);
+    for style in ["atlas", "chart", "night"] {
+        let reply = test.send("GET", &format!("/k/{key}/tiles/{style}/style.json"), &[], "");
+        assert_eq!((reply.status, reply.header("access-control-allow-origin"), reply.header("content-type")), (200, Some("*"), Some("application/json; charset=utf-8")));
+        let made = reply.json();
+        // what it names is asked for as MapLibre does, at the same personal address
+        let here = test.server.address();
+        let get = |address: &str| test.send("GET", address.strip_prefix(&here).unwrap(), &[], "");
+        let sprite = made["sprite"].as_str().unwrap();
+        for fine in ["", "@2x"] {
+            assert!(get(&format!("{sprite}{fine}.json")).json().as_object().unwrap().len() > 20);
+            assert!(get(&format!("{sprite}{fine}.png")).body.starts_with(b"\x89PNG"));
+        }
+        let place = store::project(LAT, LON).map(|axis| axis >> 18);
+        let tile = made["sources"]["world"]["tiles"][0].as_str().unwrap().replace("{z}", "14").replace("{x}", &place[0].to_string()).replace("{y}", &place[1].to_string());
+        let tile = get(&tile);
+        assert!(tile.status == 200 && ["lines", "canal_street"].iter().all(|text| tile.body.windows(text.len()).any(|window| window == text.as_bytes())));
+        // it starts where there is something to see
+        assert!(made["center"][1].as_f64().unwrap().abs() < 44.0 && made["layers"].as_array().unwrap().len() > 50);
+    }
+    assert_eq!(test.send("OPTIONS", "/tiles/atlas/style.json", &[], "").status, 200);
 }

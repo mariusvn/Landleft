@@ -50,7 +50,7 @@ impl Block {
 }
 
 /// The Earth's circumference, over the square's 2^32 units.
-const METRES_PER_UNIT: f64 = 40_075_016.686 / 4_294_967_296.0;
+pub(crate) const METRES_PER_UNIT: f64 = 40_075_016.686 / 4_294_967_296.0;
 
 /// Pixels per metre on the ground at the height of a place.
 pub fn pixels_per_metre(zoom: u8, row: u32) -> f64 {

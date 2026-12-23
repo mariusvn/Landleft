@@ -373,7 +373,7 @@ pub struct Condition {
 }
 
 impl Condition {
-    fn accepts(&self, value: &str) -> bool {
+    pub(crate) fn accepts(&self, value: &str) -> bool {
         self.values.iter().any(|accepted| if accepted == "*" { value != "no" } else { accepted == value })
     }
 }
@@ -537,7 +537,7 @@ impl Default for Style {
 const MISSING: [u8; 3] = [0xff, 0x00, 0xff];
 
 /// Draws what a style without rules for "any tag" does not know.
-static UNKNOWN: LazyLock<Style> = LazyLock::new(|| built_in(include_str!("../styles/unknown.style")));
+pub(crate) static UNKNOWN: LazyLock<Style> = LazyLock::new(|| built_in(include_str!("../styles/unknown.style")));
 
 /// A style shipped with the program, whose text a test reads without error.
 fn built_in(text: &str) -> Style {

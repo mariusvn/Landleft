@@ -44,12 +44,14 @@ use guarded::{Guarded, LONGEST_SILENCE, MOST_CONNECTIONS};
 use http_body_util::BodyExt;
 use hyper::upgrade::OnUpgrade;
 use i18n::tr;
+use map::TileLayers;
 use request::{Answer, Call, Refusal, MAX_UPLOAD};
 use secure::SecureListener;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 use store::World;
+use tiles::StyleFile;
 use tokio::runtime::Runtime;
 use tokio::sync::oneshot;
 use tokio::task::{JoinHandle, JoinSet};
@@ -473,6 +475,7 @@ const WORLD: HeaderName = HeaderName::from_static(session::WORLD);
 
 pub(crate) fn respond(shared: &Shared, call: &Call) -> Answer {
     let path: Vec<&str> = call.path.iter().map(String::as_str).collect();
+    let is_json = call.format == request::Format::Json;
     let answered = match path[..] {
         ["api", "authorize"] | ["oauth2", "authorize"] => oauth::authorize(shared, call),
         ["api", "token"] | ["oauth2", "token"] => oauth::token(shared, call),
@@ -480,7 +483,13 @@ pub(crate) fn respond(shared: &Shared, call: &Call) -> Answer {
         ["oauth2", "revoke"] => oauth::revoke(shared, call),
         [".well-known", "oauth-authorization-server"] => oauth::metadata(shared, call),
         [""] => page::page(shared, call),
-        ["tiles"] if call.is_reading() && call.format == request::Format::Json => tiles::description(shared, call).map(api::open_to_sites),
+        ["tiles"] if call.is_reading() && is_json => tiles::description(shared, call, TileLayers::Subjects).map(api::open_to_sites),
+        ["tiles", "shortbread"] if call.is_reading() && is_json => tiles::description(shared, call, TileLayers::Shortbread).map(api::open_to_sites),
+        ["tiles", style, "style"] if is_json => tiles::style_file(shared, call, style, StyleFile::Style).map(api::open_to_sites),
+        ["tiles", style, "sprite"] if is_json => tiles::style_file(shared, call, style, StyleFile::SpriteIndex(1)).map(api::open_to_sites),
+        ["tiles", style, "sprite@2x"] if is_json => tiles::style_file(shared, call, style, StyleFile::SpriteIndex(2)).map(api::open_to_sites),
+        ["tiles", style, "sprite.png"] => tiles::style_file(shared, call, style, StyleFile::Sprite(1)).map(api::open_to_sites),
+        ["tiles", style, "sprite@2x.png"] => tiles::style_file(shared, call, style, StyleFile::Sprite(2)).map(api::open_to_sites),
         ["tiles", .., file] if file.ends_with(".mvt") => tiles::vector_tile(shared, call).map(api::open_to_sites),
         ["presets"] if call.is_reading() => presets::presets(shared, call).map(api::open_to_sites),
         // without its last "/", the page would look for its tiles beside the key

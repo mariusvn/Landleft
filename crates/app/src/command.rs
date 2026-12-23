@@ -313,6 +313,8 @@ mod tests {
         let all = export("t.pmtiles --what tiles --zoom 3-12 --fine --area -1.5,43,4,44.25 --style night --estimate").unwrap();
         assert_eq!((all.choices.first_zoom, all.choices.last_zoom, all.choices.scale), (3, 12, 2));
         assert_eq!((all.area, all.style.as_deref(), all.is_estimate), (Some([-1.5, 43.0, 4.0, 44.25]), Some("night"), true));
+        let vector = export("t.pmtiles --shortbread").unwrap().choices;
+        assert!(vector.kind().word == "vector" && vector.is_shortbread);
         assert_eq!(export("t.pmtiles --zoom 7").unwrap().choices.first_zoom, 7);
         for wrong in ["", "t.zip", "t.pmtiles --what nothing", "t.pmtiles --zoom 5-3", "t.pmtiles --zoom 0-21", "t.pmtiles --area 1,2,3", "t.pmtiles --area 4,43,3,44", "t.pmtiles --area 1,-91,3,44"] {
             assert!(export(wrong).is_err(), "{wrong}");

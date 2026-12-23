@@ -195,8 +195,15 @@ JOSM never logs in for presets and background maps: in a private world, those ne
 - **The landleft window shows these same tiles**, with the code rosm already has for its imagery. What you see is
   exactly what the others get, and there is only one renderer to write.
 - **Vector tiles** at `/tiles/{z}/{x}/{y}.mvt`, described by `/tiles.json`, for MapLibre, QGIS and other tools: one layer per
-  subject, with all the tags. An invented tag keeps its own name, in the layer of the one it is similar to. Not built: the names
-  of the Shortbread layers, and a MapLibre style generated from the landleft style.
+  subject, with all the tags. An invented tag keeps its own name, in the layer of the one it is similar to.
+- **Shortbread 1.0** at `/tiles/shortbread/{z}/{x}/{y}.mvt`, described by `/tiles/shortbread.json`: the same tiles in the layers and
+  the words of a common schema, so that a style made for it works on a world. An invented tag goes where the one it is similar to
+  goes; similar to nothing, it is left out. Zooms 0 to 14, as the schema says.
+- **A MapLibre style** at `/tiles/{style}/style.json`, made from any published landleft style, with its sprite. Filters repeat the choice
+  of the rules, zooms, dictionary and hidden rules included. It has tiles of its own, `/tiles/shapes/{z}/{x}/{y}.mvt`, with all the tags:
+  MapLibre draws a tile on 512 pixels, so they hold what shows one zoom later; an object that is several things is in one layer
+  only, or its rules could not be told apart; land and sea are in the order to paint them. Names use the fonts of the browser
+  (no `glyphs`: MapLibre GL JS 5.11 or later). Hatching becomes a tint, shore lines are left out, and metres are those of the middle of the world.
 
 **Measured** (2026-12-22, `landleft serve`, all of Languedoc, 20 cores of which 10 draw, 35 tiles around the centre of a town,
 nothing kept beforehand):

@@ -134,7 +134,7 @@ impl Painter {
         let near = Rect::new(-margin, -margin, width as f64 + margin, height as f64 + margin);
         let (ground, others): (Vec<&Shape>, Vec<&Shape>) = shapes.iter().partition(|shape| is_ground(shape));
         let mut items: Vec<Item> = others.into_iter().flat_map(|shape| prepare(style, view, near, shape)).collect();
-        let steps = drawing_steps(style);
+        let steps = drawing_steps(style.rules());
         let step = |rank: usize| steps.get(rank).copied().unwrap_or(rank);
         // two shapes of the same object, if any, are told apart by the rest
         items.sort_by(|a, b| {
@@ -166,9 +166,9 @@ impl Painter {
 }
 
 /// For each rule, the first of those whose areas are drawn together with its own: neighbours of the group Land.
-fn drawing_steps(style: &Style) -> Vec<usize> {
+pub(crate) fn drawing_steps(rules: &[Rule]) -> Vec<usize> {
     let mut first_of_run = None;
-    let steps = style.rules().iter().enumerate().map(|(rank, rule)| match (rule.geometry, rule.group) {
+    let steps = rules.iter().enumerate().map(|(rank, rule)| match (rule.geometry, rule.group) {
         (Geometry::Area, Group::Land) => *first_of_run.get_or_insert(rank),
         (Geometry::Area, _) => {
             first_of_run = None;
@@ -180,7 +180,7 @@ fn drawing_steps(style: &Style) -> Vec<usize> {
 }
 
 /// Land in the ocean, a sea inside the land, an island in that sea: what the coasts make.
-fn is_ground(shape: &Shape) -> bool {
+pub(crate) fn is_ground(shape: &Shape) -> bool {
     shape.geometry == Geometry::Area && matches!(shape.tag("natural"), Some("land" | "sea"))
 }
 
@@ -221,7 +221,7 @@ fn form(view: View, near: Rect, shape: &Shape) -> Option<Form> {
 }
 
 /// Surface of a ring, whatever its direction.
-fn ring_extent(ring: &[store::Place]) -> u64 {
+pub(crate) fn ring_extent(ring: &[store::Place]) -> u64 {
     let Some(&origin) = ring.first() else { return 0 };
     let from_origin = |place: store::Place| [place[0] as i128 - origin[0] as i128, place[1] as i128 - origin[1] as i128];
     let twice: i128 = ring.windows(2).map(|ends| (from_origin(ends[0]), from_origin(ends[1]))).map(|(a, b)| a[0] * b[1] - a[1] * b[0]).sum();
@@ -236,6 +236,18 @@ pub(crate) fn icon_ops(drawing: &Drawing, places: &[Affine], colour: Option<Rgba
         Op::Fill { path: Arc::new(path), colour: colour.unwrap_or(*own), even_odd: *even_odd }
     };
     if places.is_empty() { Vec::new() } else { drawing.0.iter().map(part).collect() }
+}
+
+/// Width of the lines around an icon that has a halo, in pixels.
+pub(crate) const ICON_HALO: f64 = 2.4;
+
+/// What surrounds an icon: lines of this width along its outlines, to be drawn under it.
+pub(crate) fn halo_ops(icon: &[Op], colour: Rgba, width: f64) -> Vec<Op> {
+    let around = |op: &Op| match op {
+        Op::Fill { path, .. } => Some(Op::Line { path: path.clone(), colour, stroke: Stroke::solid(width) }),
+        _ => None,
+    };
+    icon.iter().filter_map(around).collect()
 }
 
 /// Land in the ocean, a sea in that land, or an island in that sea.

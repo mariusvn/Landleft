@@ -69,6 +69,8 @@ opens in the editor, already selected.
 
 ## Take it with you
 - **In a browser**: the server gives a map to look at, and tiles for any other program.
+- **In your own page**: `/tiles/atlas/style.json` is a style for [MapLibre](https://maplibre.org) (GL JS 5.11 or later), made from the
+  landleft one. The styles made for [Shortbread](https://shortbread-tiles.org) work too, on `/tiles/shortbread.json`.
 - **As files**: tiles and vector tiles (folder, MBTiles, PMTiles), OSM data with its history, or a picture ready to print.
 
 ## Not a stack, a program

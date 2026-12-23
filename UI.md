@@ -284,7 +284,8 @@ A dialog with one page per program, each a short list of steps with values to co
 request and confirms it:
 - **rosm**: one button;
 - **JOSM**: address, login by OAuth 2.0, where the expert-mode option is, presets, background map;
-- **other programs**: addresses of the tiles, style and presets.
+- **other programs**: addresses of the tiles, of the usual style for MapLibre, of the vector tiles (with all the tags, or in the
+  Shortbread schema) and of the presets.
 
 ### 7.3 Users
 A window with a table: name, role (owner or member), a column for each of the four rights (16.2), last visit. The rights of a member are
@@ -296,7 +297,7 @@ disable. An account is disabled rather than deleted, so that history keeps its a
 ## 8. Taking things out
 
 ### 8.1 Export
-One dialog, three questions: what (tiles, vector tiles, OSM data) · where (world, visible area, drawn area) · for what
+One dialog, three questions: what (tiles, vector tiles with all the tags or in the Shortbread schema, OSM data) · where (world, visible area, drawn area) · for what
 (folder, MBTiles, PMTiles, PBF). Before starting, it gives the number of tiles and an estimate of size and time, updated as the
 zooms change. It then runs as a task; the window stays usable.
 For PBF: keep invented tags or translate them, orient coastlines, with or without history.

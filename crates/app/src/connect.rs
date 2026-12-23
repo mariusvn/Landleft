@@ -356,13 +356,28 @@ fn josm_page(app: &mut App, ui: &mut Ui, connecting: &mut ConnectDialog, address
 
 fn other_page(app: &mut App, ui: &mut Ui, connecting: &mut ConnectDialog, address: &str) {
     let (reach, open_reading) = app.chosen_reach();
-    let of_map = |address: &str| [(tr!("Tiles"), format!("{address}/{{z}}/{{x}}/{{y}}.png")), (tr!("Presets"), format!("{address}/presets.xml")), (tr!("Browser"), format!("{address}/"))];
+    let usual_style = app.world.as_ref().and_then(|world| world.here.as_ref()).map_or(String::new(), |here| here.tiles.styles().swap_remove(0).0);
+    let of_map = |address: &str| {
+        [
+            (tr!("Tiles"), format!("{address}/{{z}}/{{x}}/{{y}}.png")),
+            (tr!("MapLibre style"), format!("{address}/tiles/{usual_style}/style.json")),
+            (tr!("Vector tiles"), format!("{address}/tiles.json")),
+            (tr!("Shortbread tiles"), format!("{address}/tiles/shortbread.json")),
+            (tr!("Presets"), format!("{address}/presets.xml")),
+            (tr!("Browser"), format!("{address}/")),
+        ]
+    };
+    let drawn_elsewhere = tr!("The style and the vector tiles are for programs that draw the map by themselves: with all the tags, or in the Shortbread schema.");
     ui.label(tr!("Editors log in with OAuth 2.0:"));
     let mut addresses = vec![(tr!("Editors"), format!("{address}/api"))];
     if !app.is_guest() && (!reach.is_open() || open_reading) {
         addresses.extend(of_map(address));
     }
+    let shows_map = addresses.len() > 1;
     values(ui, "other_address", &addresses);
+    if shows_map {
+        dialog::hint(ui, drawn_elsewhere);
+    }
     if app.is_guest() {
         dialog::hint(ui, tr!("For programs that cannot log in, ask the host for a personal address."));
         return;
@@ -381,6 +396,9 @@ fn other_page(app: &mut App, ui: &mut Ui, connecting: &mut ConnectDialog, addres
         let mut addresses = vec![(tr!("Editors"), format!("{personal}/api"))];
         addresses.extend(of_map(&personal));
         values(ui, "personal_address", &addresses);
+        if !shows_map {
+            dialog::hint(ui, drawn_elsewhere);
+        }
     }
 }
 

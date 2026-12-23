@@ -5,7 +5,7 @@ use crate::style::Caps;
 use crate::Image;
 use vello_cpu::color::{AlphaColor, Srgb};
 use vello_cpu::kurbo::{Affine, Cap, Join, Rect, Stroke};
-use vello_cpu::peniko::Fill;
+use vello_cpu::peniko::{Fill, ImageAlphaType};
 use vello_cpu::{Pixmap, RenderContext, RenderSettings, Resources};
 
 /// Keeps its memory from one picture to the next.
@@ -29,6 +29,16 @@ pub fn draw(list: &DrawingList, cores: usize, canvas: &mut Option<Canvas>) -> Im
 
 /// The part of some lists that comes into a picture of this size, each moved and enlarged by its transform, one over the other.
 pub fn draw_layers(layers: &[(&DrawingList, Affine)], size: [u32; 2], cores: usize, canvas: &mut Option<Canvas>) -> Image {
+    let background = layers.first().map_or([0; 3], |layer| layer.0.background);
+    Image { width: size[0], height: size[1], rgba: render(layers, size, Some(background), cores, canvas).data_as_u8_slice().to_vec() }
+}
+
+/// The same without any background: four bytes per pixel, the last one is its opacity.
+pub fn draw_alone(layers: &[(&DrawingList, Affine)], size: [u32; 2]) -> Vec<u8> {
+    render(layers, size, None, 1, &mut None).take_rgba8(ImageAlphaType::Alpha)
+}
+
+fn render(layers: &[(&DrawingList, Affine)], size: [u32; 2], background: Option<[u8; 3]>, cores: usize, canvas: &mut Option<Canvas>) -> Pixmap {
     let side = |pixels: u32| u16::try_from(pixels).expect("a picture of at most 65,535 pixels on a side");
     let (width, height) = (side(size[0]), side(size[1]));
     let made_for = (width, height, cores.clamp(1, 64) as u16 - 1);
@@ -37,9 +47,10 @@ pub fn draw_layers(layers: &[(&DrawingList, Affine)], size: [u32; 2], cores: usi
     }
     let context = &mut canvas.as_mut().expect("just made").context;
     context.reset();
-    let [r, g, b] = layers.first().map_or([0; 3], |layer| layer.0.background);
-    context.set_paint(colour([r, g, b, 255]));
-    context.fill_rect(&Rect::new(0.0, 0.0, width as f64, height as f64));
+    if let Some([r, g, b]) = background {
+        context.set_paint(colour([r, g, b, 255]));
+        context.fill_rect(&Rect::new(0.0, 0.0, width as f64, height as f64));
+    }
     for (list, transform) in layers {
         context.set_transform(*transform);
         list.ops.iter().for_each(|op| draw_op(context, op));
@@ -47,7 +58,7 @@ pub fn draw_layers(layers: &[(&DrawingList, Affine)], size: [u32; 2], cores: usi
     context.flush();
     let mut pixels = Pixmap::new(width, height);
     context.render(&mut pixels, &mut Resources::new());
-    Image { width: size[0], height: size[1], rgba: pixels.data_as_u8_slice().to_vec() }
+    pixels
 }
 
 fn colour([r, g, b, a]: Rgba) -> AlphaColor<Srgb> {

@@ -86,6 +86,17 @@ pub fn add_slash(call: &Call) -> Answer {
     answer
 }
 
+/// Our zoom, the latitude and the longitude that show all there is to see in a small window. For programs that need numbers, where the page
+/// finds them by itself.
+pub fn whole_view(db: &Db) -> store::Result<[f64; 3]> {
+    let Frame { min, max } = extent(db)?.unwrap_or(Frame { min: [0; 2], max: [u32::MAX; 2] });
+    let world = 4_294_967_296.0;
+    let largest = (max[0] - min[0]).max(max[1] - min[1]).max(1) as f64;
+    let zoom = (world / largest * 600.0 / 256.0).log2().floor().clamp(0.0, 18.0);
+    let [x, y] = [0, 1].map(|axis| (min[axis] as f64 + max[axis] as f64) / 2.0 / world);
+    Ok([zoom, (std::f64::consts::PI * (1.0 - 2.0 * y)).sinh().atan().to_degrees(), x * 360.0 - 180.0])
+}
+
 /// Where there is something to see, for the first view; None in an empty world. The seas are everywhere.
 fn extent(db: &Db) -> store::Result<Option<Frame>> {
     // a large world shows at the first zooms, where it has few shapes; a village only later

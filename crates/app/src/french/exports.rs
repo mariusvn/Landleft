@@ -14,6 +14,8 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("{style}, as published", "{style}, tel que publié"),
     ("Zooms", "Zooms"),
     ("to", "à"),
+    ("Layers", "Couches"),
+    ("With all the tags", "Avec tous les tags"),
     ("Made for", "Conçu pour"),
     ("Ordinary screens (1x)", "Écrans ordinaires (1x)"),
     ("Fine screens (2x)", "Écrans fins (2x)"),

@@ -1,10 +1,10 @@
 //! Export of tiles as the server gives them: pictures, or vectors for programs that draw by themselves.
 
-use super::{in_words, Estimate, Format, Kind, Order};
+use super::{in_words, Choices, Estimate, Format, Kind, Order};
 use crate::app::App;
 use egui::Ui;
 use i18n::tr;
-use map::{Container, TileExport, TileLimits};
+use map::{Container, TileExport, TileLayers, TileLimits};
 use std::path::Path;
 use ui::dialog;
 
@@ -16,7 +16,7 @@ pub const KIND: Kind = Kind {
     estimate,
     run,
 };
-pub const VECTOR_KIND: Kind = Kind { word: "vector", label: || tr!("Vector tiles"), rows: zoom_row, ..KIND };
+pub const VECTOR_KIND: Kind = Kind { word: "vector", label: || tr!("Vector tiles"), rows: vector_rows, ..KIND };
 const FORMATS: [Format; 3] = [
     Format { label: || tr!("Folder"), extension: None },
     Format { label: || "MBTiles", extension: Some("mbtiles") },
@@ -49,27 +49,49 @@ fn rows(app: &mut App, ui: &mut Ui) {
     ui.end_row();
 }
 
-pub fn zoom_row(app: &mut App, ui: &mut Ui) {
+fn vector_rows(app: &mut App, ui: &mut Ui) {
     let choices = &mut app.tools.export.choices;
+    dialog::label(ui, tr!("Layers"));
+    dialog::segmented_switch(ui, &mut choices.is_shortbread, [tr!("With all the tags"), "Shortbread"]);
+    ui.end_row();
+    zoom_row(app, ui);
+}
+
+/// Of the tiles that can be asked for.
+fn last_zoom(choices: &Choices) -> u8 {
+    if choices.kind().word == VECTOR_KIND.word { layers(choices).last_zoom() } else { store::LAST_ZOOM }
+}
+
+fn layers(choices: &Choices) -> TileLayers {
+    if choices.is_shortbread { TileLayers::Shortbread } else { TileLayers::Subjects }
+}
+
+fn zoom_row(app: &mut App, ui: &mut Ui) {
+    let choices = &mut app.tools.export.choices;
+    // the programs enlarge the last ones
+    let last = last_zoom(choices);
+    (choices.first_zoom, choices.last_zoom) = (choices.first_zoom.min(last), choices.last_zoom.min(last));
     dialog::label(ui, tr!("Zooms"));
     ui.horizontal(|ui| {
         ui.add_sized([44.0, 22.0], egui::DragValue::new(&mut choices.first_zoom).range(0..=choices.last_zoom).speed(0.05));
         dialog::label(ui, tr!("to"));
-        ui.add_sized([44.0, 22.0], egui::DragValue::new(&mut choices.last_zoom).range(choices.first_zoom..=store::LAST_ZOOM).speed(0.05));
+        ui.add_sized([44.0, 22.0], egui::DragValue::new(&mut choices.last_zoom).range(choices.first_zoom..=last).speed(0.05));
     });
     ui.end_row();
 }
 
 fn export_of(order: &Order) -> Result<TileExport<'_>, String> {
     let choices = &order.choices;
+    let last = last_zoom(choices);
     Ok(TileExport {
         world: &order.world,
         style: (choices.kind().word == KIND.word).then_some(&*order.style),
         icons: order.icons.clone(),
+        layers: layers(choices),
         container: CONTAINERS[choices.format],
         frame: order.frame()?,
-        first_zoom: choices.first_zoom,
-        last_zoom: choices.last_zoom,
+        first_zoom: choices.first_zoom.min(last),
+        last_zoom: choices.last_zoom.min(last),
         scale: choices.scale,
         cores: TileLimits::default().cores,
         credit: order.credit.clone(),

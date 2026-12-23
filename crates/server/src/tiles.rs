@@ -4,6 +4,9 @@
 //! - `/tiles/{style}/draft/{zoom}/{x}/{y}.png`: what is being made of a style, for those who are logged in; what was published of it while
 //!   nothing is.
 //! - `/tiles/{zoom}/{x}/{y}.mvt`: the same place as a vector tile, for programs that draw by themselves; `/tiles.json` tells them so.
+//! - `/tiles/shortbread/{zoom}/{x}/{y}.mvt` and `/tiles/shortbread.json`: the same in the Shortbread schema.
+//! - `/tiles/{style}/style.json`: a style for MapLibre, made from ours. It names the others: `/tiles/shapes/{zoom}/{x}/{y}.mvt`, and
+//!   `/tiles/{style}/sprite.json` and `.png`, with their `@2x`.
 //! - `/live`: server-sent events. The first one gives the revision of the world, `{"now": 5}`; the others each change,
 //!   `{"revision": 6, "areas": [[left, top, right, bottom, first zoom, last zoom]]}` in units of `store::Place`. `null` instead
 //!   of areas is everywhere.
@@ -13,17 +16,18 @@ use crate::access::{self, Action};
 use crate::activity::Deed;
 use crate::api;
 use crate::request::{answer, decoded, Answer, Call, Refusal};
-use crate::{work, Shared};
+use crate::{page, work, Shared};
 use axum::body::{Body, Bytes};
 use axum::http::{header, HeaderValue, Method, Response, StatusCode};
 use http_body::Frame;
 use http_body_util::channel::{Channel, Sender};
-use map::{Asked, Png, Tiles, WorldChange};
+use map::{Asked, MapLibre, Png, TileLayers, Tiles, WorldChange};
 use serde_json::{json, Value};
 use std::convert::Infallible;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
+use store::xml::escaped;
 use store::{Redrawn, Revision, Snapshot, User, LAST_ZOOM};
 use tokio::sync::oneshot;
 
@@ -132,24 +136,22 @@ pub async fn tile(shared: Arc<Shared>, call: Call, address: Address) -> Response
     api::open_to_sites(result.unwrap_or_else(Answer::from)).map(Body::from)
 }
 
-/// The address of a vector tile; None: it is not one.
-fn vector_address(path: &[String]) -> Option<Address> {
-    let [_, zoom, x, file] = path else { return None };
-    address(&[zoom.clone(), x.clone(), format!("{}.png", file.strip_suffix(".mvt")?)]).filter(|address| address.scale == 1 && address.is_in_world())
+/// The address of a vector tile, and what its layers are; None: it is not one.
+fn vector_address(path: &[String]) -> Option<(TileLayers, Address)> {
+    let (layers, zoom, x, file) = match path {
+        [_, zoom, x, file] => (TileLayers::Subjects, zoom, x, file),
+        [_, word, zoom, x, file] => (if word == "shapes" { TileLayers::Shapes } else if word == "shortbread" { TileLayers::Shortbread } else { return None }, zoom, x, file),
+        _ => return None,
+    };
+    let address = address(&[zoom.clone(), x.clone(), format!("{}.png", file.strip_suffix(".mvt")?)])?;
+    (address.scale == 1 && address.is_in_world() && address.zoom <= layers.last_zoom()).then_some((layers, address))
 }
 
-/// Made for each request: it takes a few milliseconds, and a map program keeps it until it changes.
-pub fn vector_tile(shared: &Shared, call: &Call) -> Result<Answer, Refusal> {
-    if !call.is_reading() {
-        return if call.method == Method::OPTIONS { Ok(api::preflight(call)) } else { Err(Refusal::new(StatusCode::METHOD_NOT_ALLOWED, "Tiles can only be read")) };
-    }
-    let snapshot = shared.world.read()?;
-    reader(shared, call, &snapshot, Action::Read)?;
-    let Address { zoom, x, y, .. } = vector_address(&call.path).ok_or_else(|| Refusal::not_found("There is no such tile"))?;
-    let tile = map::vector_tile(&snapshot, zoom, x, y)?;
-    let is_packed = call.accepts_gzip() && !tile.is_empty();
-    let tile = if is_packed { map::packed(&tile)? } else { tile };
-    let mut answer = tile_answer("application/vnd.mapbox-vector-tile", &tile, call.header(header::IF_NONE_MATCH));
+/// Compressed for whoever can read it.
+fn packed_answer(call: &Call, content_type: &'static str, content: Vec<u8>) -> Result<Answer, Refusal> {
+    let is_packed = call.accepts_gzip() && !content.is_empty();
+    let content = if is_packed { map::packed(&content)? } else { content };
+    let mut answer = tile_answer(content_type, &content, call.header(header::IF_NONE_MATCH));
     if is_packed && answer.status() == StatusCode::OK {
         answer.headers_mut().insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
     }
@@ -157,21 +159,86 @@ pub fn vector_tile(shared: &Shared, call: &Call) -> Result<Answer, Refusal> {
     Ok(answer)
 }
 
-/// TileJSON: where the vector tiles are, and what they hold.
-pub fn description(shared: &Shared, call: &Call) -> Result<Answer, Refusal> {
+/// For what can only be read: the answer to the other methods.
+fn not_a_reading(call: &Call) -> Result<Answer, Refusal> {
+    if call.method == Method::OPTIONS { Ok(api::preflight(call)) } else { Err(Refusal::new(StatusCode::METHOD_NOT_ALLOWED, "Tiles can only be read")) }
+}
+
+/// Made for each request: it takes a few milliseconds, and a map program keeps it until it changes.
+pub fn vector_tile(shared: &Shared, call: &Call) -> Result<Answer, Refusal> {
+    if !call.is_reading() {
+        return not_a_reading(call);
+    }
     let snapshot = shared.world.read()?;
     reader(shared, call, &snapshot, Action::Read)?;
+    let (layers, Address { zoom, x, y, .. }) = vector_address(&call.path).ok_or_else(|| Refusal::not_found("There is no such tile"))?;
+    packed_answer(call, "application/vnd.mapbox-vector-tile", map::vector_tile(&snapshot, layers, zoom, x, y)?)
+}
+
+/// What comes before the path in the addresses given to a program: this server as it reached it, and its key.
+fn root(shared: &Shared, call: &Call) -> Result<String, Refusal> {
     let host = call.host().ok_or_else(|| Refusal::bad_request("The Host header is required"))?;
     let key = call.key.as_ref().map_or(String::new(), |key| format!("/k/{key}"));
-    let description = json!({
+    Ok(format!("{}://{host}{key}", shared.scheme()))
+}
+
+/// TileJSON: where the vector tiles are, and what they hold.
+pub fn description(shared: &Shared, call: &Call, layers: TileLayers) -> Result<Answer, Refusal> {
+    let snapshot = shared.world.read()?;
+    reader(shared, call, &snapshot, Action::Read)?;
+    let folder = if layers == TileLayers::Shortbread { "/shortbread" } else { "" };
+    let mut description = json!({
         "tilejson": "3.0.0",
         "name": snapshot.settings()?.name,
-        "tiles": [format!("{}://{host}{key}/tiles/{{z}}/{{x}}/{{y}}.mvt", shared.scheme())],
+        "tiles": [format!("{}/tiles{folder}/{{z}}/{{x}}/{{y}}.mvt", root(shared, call)?)],
         "minzoom": 0,
-        "maxzoom": LAST_ZOOM,
-        "vector_layers": map::vector_layers(),
+        "maxzoom": layers.last_zoom(),
+        "vector_layers": map::vector_layers(layers),
     });
+    let credit = snapshot.credit()?;
+    if !credit.is_empty() {
+        // programs show it as HTML
+        description["attribution"] = escaped(&credit).to_string().into();
+    }
     Ok(answer("application/json; charset=utf-8", description.to_string().into_bytes()))
+}
+
+/// The files of a style for MapLibre.
+#[derive(Clone, Copy, PartialEq)]
+pub enum StyleFile {
+    Style,
+    /// Where each symbol is in the picture that has them all. 2: for fine screens.
+    SpriteIndex(u32),
+    Sprite(u32),
+}
+
+/// Made for each request: a few milliseconds, once for each page that opens.
+pub fn style_file(shared: &Shared, call: &Call, word: &str, file: StyleFile) -> Result<Answer, Refusal> {
+    let nothing = || Refusal::not_found("There is no such style");
+    let tiles = shared.tiles.as_ref().ok_or_else(nothing)?;
+    if !call.is_reading() {
+        return not_a_reading(call);
+    }
+    let snapshot = shared.world.read()?;
+    reader(shared, call, &snapshot, Action::Read)?;
+    follow(tiles, snapshot.revision)?;
+    let style = tiles.style(&decoded(word)).ok_or_else(nothing)?;
+    let settings = snapshot.settings()?;
+    let view = match settings.first_view {
+        Some(view) => view,
+        None => page::whole_view(&snapshot)?,
+    };
+    let degrees = |degrees: f64| (degrees * 1e7) as i32;
+    let made = MapLibre::new(&style, settings.base, tiles.icons(), &snapshot.dictionary()?, store::project(degrees(view[1]), degrees(view[2]))[1]);
+    let index = match file {
+        StyleFile::Sprite(scale) => return Ok(tile_answer("image/png", &made.sprite_png(scale), call.header(header::IF_NONE_MATCH))),
+        StyleFile::SpriteIndex(scale) => made.sprite_index(scale),
+        StyleFile::Style => {
+            let root = root(shared, call)?;
+            made.style(&style.name, &format!("{root}/tiles/shapes/{{z}}/{{x}}/{{y}}.mvt"), &format!("{root}/tiles/{word}/sprite"), view, &escaped(&snapshot.credit()?))
+        }
+    };
+    packed_answer(call, "application/json; charset=utf-8", index.to_string().into_bytes())
 }
 
 fn tile_answer(content_type: &'static str, png: &[u8], known: Option<&str>) -> Answer {

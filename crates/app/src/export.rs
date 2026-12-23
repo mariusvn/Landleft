@@ -78,11 +78,13 @@ pub struct Choices {
     pub is_translated: bool,
     /// Of OSM data: coastlines get the land on their left.
     pub is_coast_oriented: bool,
+    /// Of vector tiles: in the layers of Shortbread.
+    pub is_shortbread: bool,
 }
 
 impl Default for Choices {
     fn default() -> Choices {
-        Choices { kind: 0, format: 0, place: Place::World, first_zoom: 0, last_zoom: 14, scale: 1, is_translated: false, is_coast_oriented: false }
+        Choices { kind: 0, format: 0, place: Place::World, first_zoom: 0, last_zoom: 14, scale: 1, is_translated: false, is_coast_oriented: false, is_shortbread: false }
     }
 }
 
@@ -96,16 +98,17 @@ impl Choices {
     }
 
     fn to_setting(&self) -> String {
-        let numbers = [self.kind as u32, self.format as u32, self.place as u32, self.first_zoom.into(), self.last_zoom.into(), self.scale, self.is_translated.into(), self.is_coast_oriented.into()];
+        let numbers = [self.kind as u32, self.format as u32, self.place as u32, self.first_zoom.into(), self.last_zoom.into(), self.scale, self.is_translated.into(), self.is_coast_oriented.into(), self.is_shortbread.into()];
         numbers.map(|number| number.to_string()).join(" ")
     }
 
     fn from_setting(setting: &str) -> Option<Choices> {
         let numbers: Vec<u8> = setting.split(' ').map(str::parse).collect::<Result<_, _>>().ok()?;
-        let &[kind, format, place, first_zoom, last_zoom, scale, is_translated, is_coast_oriented] = &numbers[..] else { return None };
+        // the last ones were not there in older versions
+        let &[kind, format, place, first_zoom, last_zoom, scale, is_translated, is_coast_oriented, ref later @ ..] = &numbers[..] else { return None };
         // a rectangle is not remembered
         let place = if place == Place::Visible as u8 { Place::Visible } else { Place::World };
-        let choices = Choices { kind: kind.into(), format: format.into(), place, first_zoom, last_zoom, scale: scale.into(), is_translated: is_translated == 1, is_coast_oriented: is_coast_oriented == 1 };
+        let choices = Choices { kind: kind.into(), format: format.into(), place, first_zoom, last_zoom, scale: scale.into(), is_translated: is_translated == 1, is_coast_oriented: is_coast_oriented == 1, is_shortbread: later == [1] };
         let is_known = KINDS.get(choices.kind).is_some_and(|kind| choices.format < kind.formats.len());
         (is_known && first_zoom <= last_zoom && last_zoom <= store::LAST_ZOOM && matches!(scale, 1 | 2)).then_some(choices)
     }
@@ -594,8 +597,10 @@ pub mod tests {
 
     #[test]
     fn choices_are_remembered() {
-        let choices = Choices { format: 1, place: Place::Visible, first_zoom: 3, last_zoom: 12, scale: 2, is_coast_oriented: true, ..Default::default() };
-        assert_eq!(Choices::from_setting(&choices.to_setting()), Some(choices));
+        let choices = Choices { format: 1, place: Place::Visible, first_zoom: 3, last_zoom: 12, scale: 2, is_coast_oriented: true, is_shortbread: true, ..Default::default() };
+        assert_eq!(Choices::from_setting(&choices.to_setting()), Some(choices.clone()));
+        // as 0.1.0 wrote them
+        assert_eq!(Choices::from_setting("0 1 1 3 12 2 0 1"), Some(Choices { is_shortbread: false, ..choices }));
         for wrong in ["", "0 0 0 3 2 1 0 0", "9 0 0 0 2 1 0 0", "0 9 0 0 2 1 0 0", "0 0 0 0 99 1 0 0", "0 0 0 0 2 3 0 0", "0 0 0 0 2 1"] {
             assert_eq!(Choices::from_setting(wrong), None, "{wrong}");
         }

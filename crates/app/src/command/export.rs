@@ -11,6 +11,7 @@ use store::{World};
 
 pub const USAGE: &str = "       landleft export <world.landleft> <folder|file.mbtiles|file.pmtiles|file.osm.pbf|file.osm|...> [--what <kind>] [--zoom 0-14] [--fine]
                        [--area west,south,east,north] [--style <atlas|chart|night|file.style>] [--estimate]
+                       vector tiles: --what vector, or --shortbread for its layers
                        data with every past version: file.osh.pbf|file.osh; data for OpenStreetMap's programs: [--osm-tags] [--orient-coasts]";
 
 #[derive(Clone, PartialEq, Debug)]
@@ -37,7 +38,8 @@ fn area(text: &str) -> Option<[f64; 4]> {
 }
 
 pub fn parse(mut words: Words) -> Result<Command, String> {
-    let what = words.value("--what")?;
+    let is_shortbread = words.flag("--shortbread");
+    let what = words.value("--what")?.or(is_shortbread.then(|| "vector".to_string()));
     let zooms = words.value("--zoom")?.map(|text| zooms(&text).ok_or(format!("--zoom 0-14, up to {}", store::LAST_ZOOM))).transpose()?;
     let area = words.value("--area")?.map(|text| area(&text).ok_or("--area west,south,east,north, in degrees")).transpose()?;
     let (style, is_fine, is_estimate) = (words.value("--style")?, words.flag("--fine"), words.flag("--estimate"));
@@ -53,7 +55,7 @@ pub fn parse(mut words: Words) -> Result<Command, String> {
     let (kind, format, _) = fitting.into_iter().next().ok_or(format!("{path}: no export has this ending"))?;
     let usual = Choices::default();
     let (first_zoom, last_zoom) = zooms.unwrap_or((usual.first_zoom, usual.last_zoom));
-    let choices = Choices { kind, format, place: Place::World, first_zoom, last_zoom, scale: if is_fine { 2 } else { 1 }, is_translated, is_coast_oriented};
+    let choices = Choices { kind, format, place: Place::World, first_zoom, last_zoom, scale: if is_fine { 2 } else { 1 }, is_translated, is_coast_oriented, is_shortbread };
     Ok(Command::Export(Export { world: world.into(), path: path.into(), choices, area, style, is_estimate }))
 }
 

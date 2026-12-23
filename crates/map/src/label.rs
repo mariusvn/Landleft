@@ -1,7 +1,7 @@
 //! Names, road numbers and icons. Each belongs to one view, stays whole inside it, and covers no other: the most important
 //! take their place first, the others go elsewhere or do without.
 
-use crate::draw::{icon_of, icon_ops, Item, Painter, Scale};
+use crate::draw::{halo_ops, icon_of, icon_ops, Item, Painter, Scale, ICON_HALO};
 use crate::geometry::{bounds, inside, middle, weld, Track};
 use crate::list::{Op, Rgba, Stroke};
 use crate::style::{Group, Icon, Label, Place, Style};
@@ -225,12 +225,7 @@ impl Labels<'_> {
         let place = Affine::translate(centre.to_vec2()) * Affine::scale(side);
         let ops = icon_ops(drawing, &[place], icon.colour.as_ref().map(|colour| self.style.rgba(colour)));
         if let Some(halo) = &icon.halo {
-            let colour = self.style.rgba(halo);
-            for op in &ops {
-                if let Op::Fill { path, .. } = op {
-                    self.halos.push(Op::Line { path: path.clone(), colour, stroke: Stroke::solid(2.4 * self.scale.pixels) });
-                }
-            }
+            self.halos.extend(halo_ops(&ops, self.style.rgba(halo), ICON_HALO * self.scale.pixels));
         }
         self.inks.extend(ops);
     }

@@ -109,10 +109,10 @@ impl Default for Icons {
 }
 
 /// Among several tags with an icon, the first of these keys gives it; the others follow in the order of the tags.
-const KEYS: [&str; 9] = ["amenity", "shop", "tourism", "historic", "leisure", "natural", "man_made", "office", "highway"];
+pub(crate) const KEYS: [&str; 9] = ["amenity", "shop", "tourism", "historic", "leisure", "natural", "man_made", "office", "highway"];
 
 /// Values drawn with the icon of another one.
-const ALIASES: [(&str, &str); 16] = [
+pub(crate) const ALIASES: [(&str, &str); 16] = [
     ("shop/books", "amenity/library"),
     ("shop/wine", "shop/alcohol"),
     ("shop/pastry", "shop/confectionery"),
