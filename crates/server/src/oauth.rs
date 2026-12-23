@@ -9,11 +9,12 @@ use axum::http::{header, HeaderValue, Method, StatusCode};
 use base64::prelude::*;
 use i18n::tr;
 use serde_json::json;
+use session::{Tickets, WrongPassword};
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 use std::net::IpAddr;
-use std::sync::{LazyLock, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::sync::LazyLock;
+use std::time::Duration;
 use store::xml::escaped;
 use store::User;
 
@@ -67,38 +68,6 @@ const SCOPES: [&str; 7] = ["read_prefs", "write_prefs", "write_api", "write_chan
 /// Time to fill in the page, then for the program to trade its code.
 const PAGE_TIME: Duration = Duration::from_secs(10 * 60);
 const CODE_TIME: Duration = Duration::from_secs(60);
-/// The oldest leaves when someone opens more pages than this.
-const MOST_TICKETS: usize = 1_000;
-
-/// Secrets that work once, for a short time.
-struct Tickets<T> {
-    lifetime: Duration,
-    issued: Mutex<Vec<(String, Instant, T)>>,
-}
-
-impl<T> Tickets<T> {
-    fn new(lifetime: Duration) -> Tickets<T> {
-        Tickets { lifetime, issued: Mutex::default() }
-    }
-
-    fn issue(&self, value: T) -> String {
-        let secret = login::new_secret();
-        let mut issued = self.issued.lock().unwrap_or_else(PoisonError::into_inner);
-        issued.retain(|ticket| ticket.1.elapsed() < self.lifetime);
-        if issued.len() >= MOST_TICKETS {
-            issued.remove(0);
-        }
-        issued.push((secret.clone(), Instant::now(), value));
-        secret
-    }
-
-    fn take(&self, secret: &str) -> Option<T> {
-        let mut issued = self.issued.lock().unwrap_or_else(PoisonError::into_inner);
-        let index = issued.iter().position(|ticket| ticket.0 == secret)?;
-        let (_, since, value) = issued.remove(index);
-        (since.elapsed() < self.lifetime).then_some(value)
-    }
-}
 
 /// What a program asked for, while its user looks at the page.
 struct Asked {
@@ -271,7 +240,7 @@ fn login_page(shared: &Shared, call: &Call, asked: Asked, name: &str, error: Opt
     let title = tr!("Log in to {world}", world = db.settings()?.name);
     let purpose = tr!("{program} will be able to read this world and to change it in your name, as far as your role allows.", program = program);
     let error = match error {
-        Some(LoginError::Wait(seconds)) => tr!("Too many wrong passwords. Try again in {seconds} seconds.", seconds = seconds),
+        Some(LoginError::Password(WrongPassword::Wait(seconds))) => tr!("Too many wrong passwords. Try again in {seconds} seconds.", seconds = seconds),
         Some(_) => tr!("Wrong name or password.").to_string(),
         None => String::new(),
     };

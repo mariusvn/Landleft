@@ -1,19 +1,22 @@
-//! Search, Go to Coordinates, Copy Coordinates.
+//! Search, on the map and in the lore; Go to Coordinates, Copy Coordinates.
 
 use crate::action::Action;
 use crate::app::App;
 use crate::find::{self, Hit, Names, Query, MOST_HITS};
+use crate::lore::{note_icon, property_name, property_text, row_colours, CLOSE_ZOOM};
+use crate::open_world::OpenWorld;
 use crate::reading::Reading;
 use crate::tool::Tool;
-use crate::view::{lat_lon, Spot};
+use crate::view::{from_place, lat_lon, Spot};
 use egui::{Context, Key, Modifiers, Ui};
 use i18n::tr;
+use session::{Asked, FindLore, MOST_LORE_HITS};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use store::Kind;
+use store::{Kind, LoreFound, LoreHit};
 use ui::dialog::{self, ButtonKind, DialogHeader};
 use ui::icons::{self, icon};
-use ui::panels::{list_row, message};
+use ui::panels::{body_font, fit_text, list_row, message};
 use ui::theme;
 
 pub const TOOL: Tool = Tool {
@@ -21,7 +24,7 @@ pub const TOOL: Tool = Tool {
     run,
     frame,
     on_world: |app, _| app.tools.search = State::default(),
-    is_busy: |app| app.tools.search.open.as_ref().is_some_and(|open| open.reading.is_running() || open.found_for != open.query()),
+    is_busy: |app| app.tools.search.open.as_ref().is_some_and(|open| open.reading.is_running() || open.lore_asked.is_running() || open.found_for != open.query()),
     ..Tool::NONE
 };
 
@@ -36,6 +39,12 @@ pub struct State {
     coordinates: Option<String>,
 }
 
+impl State {
+    pub fn is_closed(&self) -> bool {
+        self.open.is_none()
+    }
+}
+
 /// The view, and the selected object.
 type Start = (Option<(Spot, f64)>, Option<(Kind, i64)>);
 
@@ -47,6 +56,11 @@ struct Open {
     is_cancelled: Arc<AtomicBool>,
     /// What `hits` answers, or what is being read.
     found_for: Option<Query>,
+    lore_asked: Asked<Vec<LoreHit>>,
+    lore: Vec<LoreHit>,
+    /// What was found on the map.
+    on_map: Vec<Hit>,
+    /// Both, as they are shown.
     hits: Vec<Hit>,
     selected: Option<usize>,
 }
@@ -54,6 +68,16 @@ struct Open {
 impl Open {
     fn query(&self) -> Option<Query> {
         Query::parse(&self.text)
+    }
+
+    /// The lore that has this name, the map, then the lore that speaks of it. What was chosen stays chosen: the two come one after the
+    /// other.
+    fn gather(&mut self) {
+        let chosen = self.selected.and_then(|at| self.hits.get(at).cloned());
+        let (named, speaking): (Vec<&LoreHit>, Vec<&LoreHit>) = self.lore.iter().partition(|hit| hit.found == LoreFound::Name);
+        let in_lore = |hits: Vec<&LoreHit>| hits.into_iter().cloned().map(Hit::Lore).collect::<Vec<_>>();
+        self.hits = in_lore(named).into_iter().chain(self.on_map.iter().cloned()).chain(in_lore(speaking)).collect();
+        self.selected = chosen.and_then(|chosen| self.hits.iter().position(|hit| *hit == chosen));
     }
 }
 
@@ -89,7 +113,7 @@ impl App {
     pub fn search_for(&mut self, text: String) {
         let place = self.world.as_ref().and_then(|world| world.view).map(|view| (view.center, view.zoom));
         let start = (place, self.tools.object_panel.selected);
-        self.tools.search.open = Some(Open { text, start, reading: Reading::default(), is_cancelled: Arc::default(), found_for: None, hits: vec![], selected: None });
+        self.tools.search.open = Some(Open { text, start, reading: Reading::default(), is_cancelled: Arc::default(), found_for: None, lore_asked: Asked::default(), lore: vec![], on_map: vec![], hits: vec![], selected: None });
     }
 
     /// Puts a spot in the middle of the map; None: at the present zoom.
@@ -101,9 +125,16 @@ impl App {
     }
 
     fn show_hit(&mut self, hit: &Hit) {
-        match *hit {
-            Hit::Place(spot, zoom) => self.look_at(spot, zoom),
-            Hit::Object { kind, id, .. } => self.show_object(kind, id),
+        match hit {
+            &Hit::Place(spot, zoom) => self.look_at(spot, zoom),
+            &Hit::Object { kind, id, .. } => self.show_object(kind, id),
+            Hit::Lore(hit) => {
+                self.open_lore(hit.thing.note, hit.thing.document);
+                if let Some(note) = &hit.note {
+                    let zoom = self.world.as_ref().and_then(|world| world.view).map(|view| view.zoom.max(CLOSE_ZOOM));
+                    self.look_at(store::project(note.lat, note.lon).map(from_place), zoom);
+                }
+            }
         }
     }
 }
@@ -122,10 +153,26 @@ fn frame(app: &mut App, ctx: &Context) {
         return;
     }
     if let Some(world) = &app.world {
-        search(&mut open, world.world.clone(), app.tools.search.names.clone(), world.view.map_or([0.5; 2], |view| view.center), ctx);
+        search(&mut open, world, app.tools.search.names.clone(), ctx);
     }
-    if let Some(Err(e)) = open.reading.finished().map(|found| found.map(|hits| (open.hits, open.selected) = (hits, None))) {
-        app.status = Some((e.to_string(), true));
+    match open.reading.finished() {
+        Some(Ok(hits)) => {
+            open.on_map = hits;
+            open.gather();
+        }
+        Some(Err(e)) => app.status = Some((e.to_string(), true)),
+        None => {}
+    }
+    match open.lore_asked.finished() {
+        Some(Ok(hits)) => {
+            open.lore = hits;
+            open.gather();
+        }
+        Some(Err(e)) => app.status = Some((e.to_string(), true)),
+        None => {}
+    }
+    if open.found_for != open.query() && !open.reading.is_running() && !open.lore_asked.is_running() {
+        ctx.request_repaint();
     }
     let last = open.hits.len().checked_sub(1);
     let moved = match open.selected {
@@ -148,7 +195,7 @@ fn frame(app: &mut App, ctx: &Context) {
 }
 
 /// Starts looking for what is typed, once the thread that looked for something else is done.
-fn search(open: &mut Open, world: Arc<store::World>, names: Arc<Mutex<Names>>, centre: Spot, ctx: &Context) {
+fn search(open: &mut Open, world: &OpenWorld, names: Arc<Mutex<Names>>, ctx: &Context) {
     let query = open.query();
     if query == open.found_for {
         return;
@@ -160,11 +207,21 @@ fn search(open: &mut Open, world: Arc<store::World>, names: Arc<Mutex<Names>>, c
         }
         return;
     }
-    open.found_for = query.clone();
-    let Some(query) = query else {
-        (open.hits, open.selected) = (vec![], None);
+    // the lore cannot be told to stop: one at a time
+    if open.lore_asked.is_running() {
         return;
+    }
+    open.found_for = query.clone();
+    (open.selected, open.lore_asked) = (None, Asked::default());
+    match &query {
+        Some(Query::Name(text)) => open.lore_asked = world.session.ask(FindLore { text: text.clone() }),
+        _ => open.lore.clear(),
+    }
+    let Some(query) = query else {
+        open.on_map.clear();
+        return open.gather();
     };
+    let (world, centre) = (world.world.clone(), world.view.map_or([0.5; 2], |view| view.center));
     open.is_cancelled = Arc::default();
     let is_cancelled = open.is_cancelled.clone();
     open.reading = Reading::start(ctx, move || {
@@ -204,6 +261,7 @@ fn show(app: &App, ctx: &Context, open: &mut Open, scrolls: bool) -> Option<usiz
                             list_row(ui, open.selected == Some(i), Some(icon!("pin")), &format!("{lat:.6}, {lon:.6}"), tr!("Go there"))
                         }
                         Hit::Object { kind, name, note, .. } => list_row(ui, open.selected == Some(i), Some(kind_icon(*kind)), name, note),
+                        Hit::Lore(hit) => lore_row(ui, open.selected == Some(i), hit),
                     };
                     if row.clicked() {
                         clicked = Some(i);
@@ -220,13 +278,41 @@ fn show(app: &App, ctx: &Context, open: &mut Open, scrolls: bool) -> Option<usiz
 }
 
 fn footer(ui: &mut Ui, open: &Open) {
-    if open.reading.is_running() {
+    if open.reading.is_running() || open.lore_asked.is_running() {
         message(ui, tr!("Searching…"));
     } else if open.hits.is_empty() {
         message(ui, tr!("Nothing found"));
-    } else if open.hits.len() == MOST_HITS {
-        message(ui, &tr!("Only the first {count} are shown", count = MOST_HITS));
+    } else if open.on_map.len() == MOST_HITS || open.lore.len() == MOST_LORE_HITS {
+        message(ui, &tr!("Only the first {count} are shown", count = open.hits.len()));
     }
+}
+
+/// A note or a document; under its name, the words that were found if they are not in it.
+fn lore_row(ui: &mut Ui, is_selected: bool, hit: &LoreHit) -> egui::Response {
+    let icon = match (&hit.note, hit.thing.document) {
+        (Some(note), None) => note_icon(&note.kind),
+        _ => icon!("list"),
+    };
+    let name = match (&hit.note, hit.thing.document) {
+        (Some(note), Some(_)) => format!("{}: {}", note.name, hit.thing.name),
+        _ => hit.thing.name.clone(),
+    };
+    let under = match &hit.found {
+        LoreFound::Name => {
+            let what = hit.note.as_ref().filter(|_| hit.thing.document.is_none()).map_or(tr!("Document"), |note| i18n::translate(store::lore_kind(&note.kind).name));
+            return list_row(ui, is_selected, Some(icon), &name, what);
+        }
+        LoreFound::Property(word, value) => format!("{}: {}", property_name(word), property_text(word, value)),
+        LoreFound::Text(words) => words.clone(),
+    };
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 38.0), egui::Sense::click());
+    let (background, text, told) = row_colours(is_selected, response.hovered());
+    ui.painter().rect_filled(rect, 0.0, background);
+    icons::paint(ui, icon, rect.left_top() + egui::vec2(15.0, 12.0), 14.0, if is_selected { theme::SEL_ICON } else { theme::ICON });
+    fit_text(ui, rect.left_top() + egui::vec2(30.0, 11.0), &name, body_font(), text, rect.width() - 38.0);
+    fit_text(ui, rect.left_top() + egui::vec2(30.0, 27.0), &under, body_font(), told, rect.width() - 38.0);
+    response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, is_selected, &name));
+    response
 }
 
 pub fn kind_icon(kind: Kind) -> egui::ImageSource<'static> {

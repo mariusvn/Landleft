@@ -4,7 +4,8 @@ use crate::login;
 use crate::request::{Call, Refusal};
 use crate::Shared;
 use axum::http::{header, StatusCode};
-use store::{Db, Role, User};
+use session::may;
+use store::{Db, Right, User};
 
 /// Who can reach the server.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -28,10 +29,10 @@ pub enum Action {
     Write,
 }
 
-/// The whole rule. `role`: of whoever logged in, by token or personal address. `is_local`: see `Call::is_local`.
-pub fn is_allowed(action: Action, role: Option<Role>, reach: Reach, open_reading: bool, is_local: bool) -> bool {
-    match (action, role) {
-        (Action::Write, role) => role.is_some_and(Role::may_upload),
+/// The whole rule. `user`: whoever logged in, by token or personal address. `is_local`: see `Call::is_local`.
+pub fn is_allowed(action: Action, user: Option<&User>, reach: Reach, open_reading: bool, is_local: bool) -> bool {
+    match (action, user) {
+        (Action::Write, user) => user.is_some_and(|user| may(user, Right::Map)),
         (Action::Read, Some(_)) => true,
         (Action::Read, None) => open_reading || (reach == Reach::ThisComputer && is_local),
     }
@@ -39,7 +40,7 @@ pub fn is_allowed(action: Action, role: Option<Role>, reach: Reach, open_reading
 
 pub fn check(shared: &Shared, call: &Call, user: Option<&User>, action: Action) -> Result<(), Refusal> {
     let options = &shared.options;
-    if is_allowed(action, user.map(|user| user.role), options.reach, options.open_reading, call.is_local()) {
+    if is_allowed(action, user, options.reach, options.open_reading, call.is_local()) {
         return Ok(());
     }
     Err(match user {
@@ -48,7 +49,7 @@ pub fn check(shared: &Shared, call: &Call, user: Option<&User>, action: Action) 
     })
 }
 
-fn not_authenticated() -> Refusal {
+pub fn not_authenticated() -> Refusal {
     Refusal::new(StatusCode::UNAUTHORIZED, "Couldn't authenticate you")
 }
 
@@ -92,13 +93,18 @@ fn find_user(shared: &Shared, call: &Call, db: &Db) -> Result<Option<User>, Refu
 #[cfg(test)]
 mod tests {
     use super::*;
+    use store::{Rights, Role};
 
     #[test]
     fn who_may_do_what() {
         use Action::*;
         use Reach::*;
-        let (owner, editor, viewer) = (Some(Role::Owner), Some(Role::Editor), Some(Role::Viewer));
-        // action, role, reach, open reading, local, allowed
+        let user = |role: Role, rights| User { id: 1, name: role.code().into(), role, rights, password: None, disabled: false, created: 0, last_visit: None };
+        let (owner, editor) = (user(Role::Owner, Rights::ALL), user(Role::Editor, Rights::NEW));
+        // the other ticks do not let anyone upload
+        let viewer = user(Role::Viewer, Rights::ALL.with(Right::Map, false));
+        let (owner, editor, viewer) = (Some(&owner), Some(&editor), Some(&viewer));
+        // action, user, reach, open reading, local, allowed
         let table = [
             (Read, None, ThisComputer, false, true, true),
             // another site's page, a relay, a name made to lead here
@@ -116,8 +122,8 @@ mod tests {
             (Write, editor, Network, false, false, true),
             (Write, owner, Network, false, false, true),
         ];
-        for (action, role, reach, open_reading, is_local, allowed) in table {
-            assert_eq!(is_allowed(action, role, reach, open_reading, is_local), allowed, "{action:?} {role:?} {reach:?} open={open_reading} local={is_local}");
+        for (action, user, reach, open_reading, is_local, allowed) in table {
+            assert_eq!(is_allowed(action, user, reach, open_reading, is_local), allowed, "{action:?} {user:?} {reach:?} open={open_reading} local={is_local}");
         }
     }
 }

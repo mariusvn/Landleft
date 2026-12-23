@@ -232,6 +232,12 @@ impl From<Refusal> for Answer {
             StatusCode::UNAUTHORIZED => {
                 headers.insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer realm=\"landleft\""));
             }
+            StatusCode::UPGRADE_REQUIRED => {
+                // a guest of another version learns from it which of the two must be updated
+                if let Ok(protocol) = HeaderValue::from_str(&session::protocol()) {
+                    headers.insert(header::UPGRADE, protocol);
+                }
+            }
             StatusCode::METHOD_NOT_ALLOWED => {
                 headers.insert(header::ALLOW, HeaderValue::from_static("GET, HEAD, OPTIONS"));
             }

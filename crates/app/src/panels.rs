@@ -1,4 +1,4 @@
-//! landleft's panels and the three layouts of the window.
+//! landleft's panels and the four layouts of the window.
 
 use crate::app::App;
 use crate::tool::Tool;
@@ -17,11 +17,16 @@ pub enum Panel {
     Rule,
     Object,
     Timeline,
+    Lore,
+    Note,
+    Chronicle,
 }
 
 /// `panel as usize` is its `PanelId`, also in the saved settings: new panels go at the end.
-pub const ALL: [Panel; 9] =
-    [Panel::World, Panel::Changesets, Panel::Problems, Panel::Style, Panel::Palette, Panel::SavedViews, Panel::Rule, Panel::Object, Panel::Timeline];
+pub const ALL: [Panel; 12] = [
+    Panel::World, Panel::Changesets, Panel::Problems, Panel::Style, Panel::Palette, Panel::SavedViews, Panel::Rule, Panel::Object, Panel::Timeline, Panel::Lore, Panel::Note,
+    Panel::Chronicle,
+];
 
 impl Panel {
     pub fn title(self) -> &'static str {
@@ -35,6 +40,9 @@ impl Panel {
             Panel::Rule => tr!("Rule"),
             Panel::Object => tr!("Object"),
             Panel::Timeline => tr!("Timeline"),
+            Panel::Lore => tr!("Lore"),
+            Panel::Note => tr!("Note"),
+            Panel::Chronicle => tr!("Chronicle"),
         }
     }
 
@@ -46,9 +54,11 @@ impl Panel {
             Panel::Problems => (Dock::Right, 160.0),
             Panel::Style => (Dock::Left, 300.0),
             Panel::Palette => (Dock::Left, 150.0),
-            Panel::SavedViews | Panel::Timeline => (Dock::Bottom, 170.0),
+            Panel::SavedViews | Panel::Timeline | Panel::Chronicle => (Dock::Bottom, 170.0),
             Panel::Rule => (Dock::Right, 300.0),
             Panel::Object => (Dock::Right, 240.0),
+            Panel::Lore => (Dock::Left, 300.0),
+            Panel::Note => (Dock::Right, 300.0),
         }
     }
 }
@@ -58,16 +68,18 @@ pub enum Layout {
     Watch,
     Style,
     History,
+    Lore,
 }
 
 impl Layout {
-    pub const ALL: [Layout; 3] = [Layout::Watch, Layout::Style, Layout::History];
+    pub const ALL: [Layout; 4] = [Layout::Watch, Layout::Style, Layout::History, Layout::Lore];
 
     pub fn label(self) -> &'static str {
         match self {
             Layout::Watch => tr!("Watch"),
             Layout::Style => tr!("Style"),
             Layout::History => tr!("History"),
+            Layout::Lore => tr!("Lore"),
         }
     }
 
@@ -77,6 +89,7 @@ impl Layout {
             Layout::Watch => (&[Panel::World, Panel::Changesets, Panel::Problems], [340.0, 276.0, 186.0]),
             Layout::Style => (&[Panel::Style, Panel::Rule, Panel::Palette, Panel::SavedViews], [320.0, 276.0, 186.0]),
             Layout::History => (&[Panel::Changesets, Panel::Object, Panel::Timeline], [340.0, 276.0, 166.0]),
+            Layout::Lore => (&[Panel::Lore, Panel::Note, Panel::Chronicle], [340.0, 276.0, 186.0]),
         };
         let state = |panel: Panel| PanelState::new(open.contains(&panel), panel.place().0, panel.place().1);
         Panels::new(ALL.into_iter().map(state).collect(), first_sizes)
@@ -118,7 +131,7 @@ impl PanelHost for App {
     }
 
     fn panel_fit(&self, panel: PanelId) -> Fit {
-        if matches!(ALL[panel], Panel::Changesets | Panel::Problems | Panel::Style | Panel::Rule | Panel::Object) { Fit::Stretch } else { Fit::Scroll }
+        if matches!(ALL[panel], Panel::Changesets | Panel::Problems | Panel::Style | Panel::Rule | Panel::Object | Panel::Lore | Panel::Note) { Fit::Stretch } else { Fit::Scroll }
     }
 }
 

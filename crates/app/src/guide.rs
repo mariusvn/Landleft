@@ -68,7 +68,7 @@ fn pages() -> [Page; 7] {
         Page {
             title: tr!("With friends"),
             paragraphs: vec![
-                tr!("Give each one an account: editors upload, viewers only look. You need a password yourself first."),
+                tr!("Give each one an account and tick what they may do; without any tick, they only look. You need a password yourself first."),
                 tr!("Then choose who can reach the server: your network, or the internet. landleft asks your router to let them in and shows the address to give."),
                 tr!("The server stops with the window, unless you keep it in the notification area."),
             ],

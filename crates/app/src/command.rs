@@ -100,7 +100,13 @@ pub fn fill(path: &Path, file: &Path, progress: &mut dyn FnMut(Step, f32) -> boo
     // before a world is made for nothing
     std::fs::File::open(file).map_err(|e| format!("{}: {e}", file.display()))?;
     let is_new = !path.exists();
-    let world = if is_new { create(path, None, Base::Ocean, None)? } else { World::open(path)? };
+    let made = if is_new { Some(create(path, None, Base::Ocean, None)?) } else { None };
+    // nobody may open it before it is full
+    let _claim = crate::claim::claim(path)?;
+    let world = match made {
+        Some(world) => world,
+        None => World::open(path)?,
+    };
     let owner = world.read()?.users()?.first().map(|user| user.id).ok_or_else(|| tr!("this world has no owner"))?;
     let mut import = || {
         let report = world.import(file, owner, progress)?;
@@ -153,7 +159,6 @@ fn show_progress() -> impl FnMut(&str, f32) {
 }
 
 fn import(path: &Path, file: &Path) -> Outcome {
-    let _claim = path.exists().then(|| crate::claim::note_if_open(path));
     let mut show = show_progress();
     let report = fill(path, file, &mut |step, done| {
         show(step_name(step), done);
@@ -249,7 +254,7 @@ fn show_typing(shown: bool) {
 mod tests {
     use super::*;
     use server::{Limits, Options, Reach};
-    use store::Role;
+    use store::{Right, Rights, Role};
 
     fn read(line: &str) -> Option<Result<Command, String>> {
         let words: Vec<String> = line.split_whitespace().map(str::to_string).collect();
@@ -316,7 +321,10 @@ mod tests {
         assert_eq!(users("role alice owner"), Ok(Some(Change::Role("alice".into(), Role::Owner))));
         assert_eq!((users("disable alice"), users("enable alice")), (Ok(Some(Change::Disable("alice".into(), true))), Ok(Some(Change::Disable("alice".into(), false)))));
         assert_eq!(read("password w.landleft alice"), Some(Ok(Command::Users { world: "w.landleft".into(), change: Some(Change::Password("alice".into())) })));
-        for wrong in ["add", "remove alice", "role alice", "role alice king", "add alice --role king", "disable alice --role owner"] {
+        let rights = |ticks: &[Right]| ticks.iter().fold(Rights::NONE, |rights, &right| rights.with(right, true));
+        assert_eq!(users("rights alice styles,map"), Ok(Some(Change::Rights("alice".into(), rights(&[Right::Map, Right::Styles])))));
+        assert_eq!(users("rights alice none"), Ok(Some(Change::Rights("alice".into(), Rights::NONE))));
+        for wrong in ["add", "rights alice", "rights alice map,ownership", "remove alice", "role alice", "role alice king", "add alice --role king", "disable alice --role owner"] {
             assert!(users(wrong).is_err(), "{wrong}");
         }
     }

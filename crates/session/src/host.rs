@@ -1,0 +1,246 @@
+use crate::keeper::Keeper;
+use crate::live::{Myself, News, Present, Say, Shared};
+use crate::local::Local;
+use crate::password::Passwords;
+use crate::right::{may, Refusal};
+use crate::windows::Windows;
+use crate::lock;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use store::{Base, Edit, Right, Role, User, World};
+
+/// Asked by a window.
+pub trait Question: Send + 'static {
+    type Answer: Send + 'static;
+    /// None: whoever may look at the world.
+    const RIGHT: Option<Right> = None;
+    /// Refused to whoever is not on the computer that has the world.
+    const IS_FOR_HOST: bool = false;
+
+    /// May take its time: never on the thread of a window. Only the session calls it, once the right was checked.
+    fn answer(self, host: &Host) -> Result<Self::Answer, Refusal>;
+}
+
+/// Made by a window.
+pub trait Change: Send + 'static {
+    type Done: Send + 'static;
+    const RIGHT: Right;
+    /// Refused to whoever is not on the computer that has the world.
+    const IS_FOR_HOST: bool = false;
+
+    /// Only the session calls it, once the right was checked. An error leaves the world as it was.
+    fn make(self, edit: &mut Edit, by: &User) -> Result<Self::Done, Refusal>;
+
+    /// Once it is in the file: to tell the other windows, see `Host::tell`.
+    fn committed(_host: &Host, _done: &Self::Done) {}
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Identity {
+    /// Whoever is in front of the computer that has the world. They have its file: they speak as its first owner.
+    Here,
+    /// Someone who logged in, by their `store::User::id`.
+    Account(i64),
+}
+
+/// Who speaks to a session.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Person {
+    pub identity: Identity,
+    /// Tells this window from all others of the session, also from another one of the same person.
+    pub window: u64,
+}
+
+impl Person {
+    pub(crate) fn account<'a>(&self, accounts: &'a [User]) -> Option<&'a User> {
+        accounts.iter().find(|user| {
+            !user.disabled
+                && match self.identity {
+                    Identity::Here => user.role == Role::Owner,
+                    Identity::Account(id) => user.id == id,
+                }
+        })
+    }
+
+    /// None: no such account. One that is disabled may do nothing.
+    fn myself(&self, accounts: &[User]) -> Option<Myself> {
+        let is_mine = |user: &&User| self.identity == Identity::Account(user.id);
+        let user = self.account(accounts).or_else(|| accounts.iter().find(is_mine))?;
+        Some(Myself { name: user.name.clone(), role: user.role, rights: user.rights, is_disabled: user.disabled, owner: owner_of(accounts) })
+    }
+
+    fn check(&self, accounts: &[User], right: Option<Right>, is_for_host: bool) -> Result<User, Refusal> {
+        if is_for_host && self.identity != Identity::Here {
+            return Err(Refusal::NotFromAfar);
+        }
+        let user = self.account(accounts).ok_or(Refusal::NoAccount)?;
+        match right.filter(|&right| !may(user, right)) {
+            None => Ok(user.clone()),
+            Some(right) => Err(Refusal::NotAllowed { right, owner: owner_of(accounts) }),
+        }
+    }
+}
+
+fn owner_of(accounts: &[User]) -> String {
+    accounts.iter().find(|user| may(user, Right::Ownership)).map(|user| user.name.clone()).unwrap_or_default()
+}
+
+/// Between two looks at what another program did to the accounts.
+const LOOK_PERIOD: Duration = if cfg!(test) { Duration::ZERO } else { Duration::from_secs(2) };
+
+/// The accounts as they were last read: a window asks at each frame what it may do, and cannot wait for the file.
+pub(crate) struct Accounts {
+    /// In the order they were added.
+    users: Mutex<Vec<User>>,
+    /// Held while they are read again: the last ones read are then the last ones kept.
+    reading: Mutex<()>,
+    looked_at: Mutex<Instant>,
+    windows: Arc<Windows>,
+}
+
+impl Accounts {
+    pub fn check(&self, person: &Person, right: Option<Right>, is_for_host: bool) -> Result<(), Refusal> {
+        person.check(&lock(&self.users), right, is_for_host).map(drop)
+    }
+
+    /// None: it is disabled.
+    pub fn of(&self, person: &Person) -> Option<User> {
+        person.account(&lock(&self.users)).cloned()
+    }
+
+    /// Takes what another program changed, such as `landleft users`. To be called often, but not by a window: it may read the file.
+    pub fn follow(&self, world: &World) {
+        {
+            let mut looked_at = lock(&self.looked_at);
+            if looked_at.elapsed() < LOOK_PERIOD {
+                return;
+            }
+            *looked_at = Instant::now();
+        }
+        if world.has_changed_elsewhere()
+            && let Err(e) = self.read(world)
+        {
+            log::error!("reading the accounts again: {e}");
+        }
+    }
+
+    /// Also tells whom it concerns what changed.
+    pub fn read(&self, world: &World) -> store::Result<Vec<User>> {
+        let _alone = lock(&self.reading);
+        let users = world.read()?.users()?;
+        let before = std::mem::replace(&mut *lock(&self.users), users.clone());
+        // visits do not count
+        let seen = |users: &[User]| users.iter().map(|user| User { last_visit: None, ..user.clone() }).collect::<Vec<_>>();
+        let (before, now) = (seen(&before), seen(&users));
+        if before != now {
+            for person in self.windows.people() {
+                // the first owner of the file may be somebody else now
+                if person.account(&before) != person.account(&now) {
+                    self.tell_account(&person);
+                }
+            }
+            self.windows.tell_all(News::ReadAgain(Shared::Accounts));
+            self.tell_people();
+        }
+        Ok(users)
+    }
+
+    fn tell_account(&self, person: &Person) {
+        let myself = person.myself(&lock(&self.users));
+        if let Some(myself) = myself {
+            self.windows.tell(person.window, News::Account(myself));
+        }
+    }
+
+    fn tell_people(&self) {
+        let people = {
+            let users = lock(&self.users);
+            let present = |person: Person| person.account(&users).map(|user| Present { window: person.window, user: user.id, name: user.name.clone(), is_host: person.identity == Identity::Here });
+            self.windows.people().into_iter().filter_map(present).collect()
+        };
+        self.windows.tell_all(News::People(people));
+    }
+}
+
+/// The session of an open world.
+pub struct Host {
+    pub(crate) world: Arc<World>,
+    pub(crate) base: Base,
+    accounts: Arc<Accounts>,
+    windows: Arc<Windows>,
+    next_window: AtomicU64,
+    keeper: Keeper,
+    pub(crate) passwords: Passwords,
+}
+
+impl Host {
+    pub fn open(world: Arc<World>) -> store::Result<Arc<Host>> {
+        let snapshot = world.read()?;
+        let (users, base) = (Mutex::new(snapshot.users()?), snapshot.settings()?.base);
+        drop(snapshot);
+        let windows = Arc::new(Windows::default());
+        let accounts = Arc::new(Accounts { users, reading: Mutex::default(), looked_at: Mutex::new(Instant::now()), windows: windows.clone() });
+        let keeper = Keeper::new(world.clone(), accounts.clone(), windows.clone());
+        Ok(Arc::new(Host { world, base, accounts, windows, next_window: AtomicU64::new(1), keeper, passwords: Passwords::new() }))
+    }
+
+    /// `wake`: called from another thread each time an answer or news are there. It must not wait.
+    pub fn join(self: &Arc<Host>, identity: Identity, wake: impl Fn() + Send + Sync + 'static) -> Local {
+        let person = Person { identity, window: self.next_window.fetch_add(1, Ordering::Relaxed) };
+        let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(wake);
+        self.windows.add(person, wake.clone());
+        self.accounts.tell_account(&person);
+        self.accounts.tell_people();
+        Local::new(self.clone(), person, wake)
+    }
+
+    pub(crate) fn leave(&self, person: &Person) {
+        self.keeper.left(person.window);
+        self.windows.remove(person.window);
+        self.accounts.tell_people();
+    }
+
+    pub(crate) fn say(&self, person: &Person, say: Say) {
+        self.keeper.say(*person, say);
+    }
+
+    pub(crate) fn news(&self, person: &Person) -> Vec<News> {
+        self.windows.take(person.window)
+    }
+
+    /// To be called every few seconds while somebody is there from afar: an account that `landleft users` disables must not wait for them to
+    /// ask something. Costs a few microseconds.
+    pub(crate) fn follow_accounts(&self) {
+        self.accounts.follow(&self.world);
+    }
+
+    /// Tells all windows, that of whoever made the change included. Never waits.
+    pub(crate) fn tell(&self, news: News) {
+        self.windows.tell_all(news);
+    }
+
+    pub(crate) fn check(&self, person: &Person, right: Right) -> Result<(), Refusal> {
+        self.accounts.check(person, Some(right), false)
+    }
+
+    pub(crate) fn answer<Q: Question>(&self, person: &Person, question: Q) -> Result<Q::Answer, Refusal> {
+        self.follow_accounts();
+        self.accounts.check(person, Q::RIGHT, Q::IS_FOR_HOST)?;
+        question.answer(self)
+    }
+
+    pub(crate) fn change<C: Change>(&self, person: &Person, change: C) -> Result<C::Done, Refusal> {
+        let mut edit = self.world.write()?;
+        // as they are now: the wait for the file can be long, and nothing can change them before the end
+        let by = person.check(&edit.users()?, Some(C::RIGHT), C::IS_FOR_HOST)?;
+        let done = change.make(&mut edit, &by)?;
+        edit.commit()?;
+        C::committed(self, &done);
+        Ok(done)
+    }
+
+    pub(crate) fn read_accounts(&self) -> store::Result<Vec<User>> {
+        self.accounts.read(&self.world)
+    }
+}

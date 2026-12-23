@@ -3,18 +3,17 @@
 use crate::app::App;
 use crate::map_ui::picture_scale;
 use crate::panels::Panel;
-use crate::reading::Reading;
 use crate::tool::Tool;
 use crate::view::{lat_lon, spot_of, MapView, LAST_ZOOM};
 use egui::{pos2, vec2, ColorImage, Context, Id, Rect, Sense, Stroke, StrokeKind, TextureHandle, TextureOptions, Ui, Vec2};
 use i18n::tr;
-use map::{Fonts, Icons, Painter, Style, View};
-use store::{Base, Revision, SavedView, Sights, World};
+use session::{Asked, DrawSavedView, FindSights, KeepSavedViews, News, ReadSavedViews, Shared, SAVED_VIEW_PICTURE};
+use store::{Revision, Right, SavedView, Sights};
 use ui::icons::{self, icon};
 use ui::panels::{body_font, fit_text, message};
 use ui::theme;
 
-const PICTURE: Vec2 = vec2(216.0, 112.0);
+const PICTURE: Vec2 = vec2(SAVED_VIEW_PICTURE[0] as f32, SAVED_VIEW_PICTURE[1] as f32);
 const CAPTION_HEIGHT: f32 = 24.0;
 
 pub const TOOL: Tool = Tool {
@@ -23,14 +22,13 @@ pub const TOOL: Tool = Tool {
     note: |app, _| if app.styles().is_some_and(|styles| styles.shown().draft.is_some()) { tr!("drawn with the draft").into() } else { String::new() },
     frame: |app, ctx| app.follow_saved_views(ctx),
     on_world: |app, _| {
-        // reading fonts takes time: the painter is for all worlds
-        let painter = std::mem::take(&mut app.tools.saved_views.painter);
-        app.tools.saved_views = State { painter, ..Default::default() };
-        app.read_saved_views();
+        let reading = app.world.as_ref().map(|world| world.session.ask(ReadSavedViews)).unwrap_or_default();
+        app.tools.saved_views = State { reading, ..Default::default() };
     },
+    on_news: |app, news| app.tools.saved_views.is_old |= *news == News::ReadAgain(Shared::SavedViews),
     is_busy: |app| {
         let state = &app.tools.saved_views;
-        state.finding.is_running() || state.drawing.is_running() || state.saving.is_running()
+        state.reading.is_running() || state.finding.is_running() || state.drawing.is_running() || state.saving.is_running()
     },
     ..Tool::NONE
 };
@@ -50,28 +48,45 @@ struct Card {
     drawn: Option<Look>,
 }
 
-struct Drawn {
-    painter: Painter,
-    view: SavedView,
-    look: Look,
-    picture: store::Result<ColorImage>,
+impl Card {
+    fn new(view: SavedView) -> Card {
+        Card { view, picture: None, drawn: None }
+    }
 }
 
 #[derive(Default)]
 pub struct State {
-    /// None while they are only suggested.
+    reading: Asked<Option<Vec<SavedView>>>,
+    /// Nothing is suggested nor kept before: those that are there would be lost.
+    was_read: bool,
+    /// They changed in the world file, by this window or by another.
+    is_old: bool,
+    /// False while they are only suggested.
     is_kept: bool,
     cards: Vec<Card>,
     /// Looked for once: a world that has just been read has the same places.
     was_searched: bool,
-    finding: Reading<store::Result<Sights>>,
-    painter: Option<Painter>,
-    drawing: Reading<Drawn>,
-    saving: Reading<Result<(), String>>,
+    finding: Asked<Sights>,
+    drawing: Asked<map::Image>,
+    /// What `drawing` is the picture of.
+    drawn_view: Option<(SavedView, Look)>,
+    saving: Asked<()>,
     /// Changed since the last writing.
     is_dirty: bool,
     /// The card whose name is being typed.
     renaming: Option<(usize, String)>,
+}
+
+impl State {
+    /// Pictures stay with their places.
+    fn receive(&mut self, views: Vec<SavedView>) {
+        let mut before = std::mem::take(&mut self.cards);
+        let is_same_place = |card: &Card, view: &SavedView| (card.view.zoom, card.view.lat, card.view.lon) == (view.zoom, view.lat, view.lon);
+        for view in views {
+            let known = before.iter().position(|card| is_same_place(card, &view)).map(|at| before.remove(at));
+            self.cards.push(known.map_or_else(|| Card::new(view.clone()), |card| Card { view: view.clone(), ..card }));
+        }
+    }
 }
 
 enum Change {
@@ -79,26 +94,6 @@ enum Change {
     Rename(usize, String),
     Delete(usize),
     Add,
-}
-
-/// The rectangle of the world around a view that fits in a picture.
-fn picture_view(view: &SavedView, scale: u32) -> View {
-    let zoom = view.zoom.round().clamp(0.0, store::LAST_ZOOM as f64) as u8;
-    let side = map::TILE << zoom;
-    let center = spot_of(view.lat, view.lon).map(|axis| axis * side as f64);
-    let (width, height) = ((PICTURE.x as u32).min(side), (PICTURE.y as u32).min(side));
-    let start = |center: f64, length: u32| ((center - length as f64 / 2.0).max(0.0) as u32).min(side - length);
-    View { zoom, left: start(center[0], width), top: start(center[1], height), width, height, scale }
-}
-
-fn draw(painter: &mut Painter, world: &World, style: &Style, base: Base, view: View) -> store::Result<ColorImage> {
-    let mut shapes = Vec::new();
-    world.read()?.shapes(view.frame(style), view.zoom, None, &mut |shape| {
-        shapes.push(shape);
-        Ok(())
-    })?;
-    let image = painter.draw(style, base, view, &shapes, 1);
-    Ok(ColorImage::from_rgba_unmultiplied([image.width as usize, image.height as usize], &image.rgba))
 }
 
 /// Those a world gets before anyone chooses: a style must hold in all of them.
@@ -114,18 +109,6 @@ fn suggested(sights: &Sights, whole: Option<[crate::view::Spot; 2]>) -> Vec<Save
 }
 
 impl App {
-    fn read_saved_views(&mut self) {
-        let Some(world) = &self.world else { return };
-        match world.world.read().and_then(|snapshot| snapshot.saved_views()) {
-            Ok(Some(views)) => {
-                self.tools.saved_views.is_kept = true;
-                self.tools.saved_views.cards = views.into_iter().map(|view| Card { view, picture: None, drawn: None }).collect();
-            }
-            Ok(None) => {}
-            Err(e) => self.status = Some((e.to_string(), true)),
-        }
-    }
-
     fn is_saved_views_shown(&self) -> bool {
         let panel = self.layouts[self.layout as usize].state(Panel::SavedViews as usize);
         panel.open && !panel.collapsed
@@ -135,22 +118,39 @@ impl App {
         let is_shown = self.is_saved_views_shown();
         let Some(world) = &self.world else { return };
         let state = &mut self.tools.saved_views;
+        match state.reading.finished() {
+            Some(Ok(views)) => {
+                state.was_read = true;
+                // what was changed here meanwhile is on its way
+                if let Some(views) = views.filter(|_| !state.is_dirty) {
+                    state.is_kept = true;
+                    state.receive(views);
+                }
+            }
+            Some(Err(e)) => self.status = Some((e.to_string(), true)),
+            None => {}
+        }
         if let Some(sights) = state.finding.finished() {
             match sights {
-                Ok(sights) if !state.is_kept => state.cards = suggested(&sights, world.content.area).into_iter().map(|view| Card { view, picture: None, drawn: None }).collect(),
+                Ok(sights) if !state.is_kept => state.cards = suggested(&sights, world.content.area).into_iter().map(Card::new).collect(),
                 Ok(_) => {}
                 Err(e) => log::error!("places to suggest: {e}"),
             }
         }
-        if let Some(drawn) = state.drawing.finished() {
-            state.painter = Some(drawn.painter);
-            if let Some(card) = state.cards.iter_mut().find(|card| (card.view.zoom, card.view.lat, card.view.lon) == (drawn.view.zoom, drawn.view.lat, drawn.view.lon) && card.drawn.as_ref() != Some(&drawn.look)) {
-                card.drawn = Some(drawn.look);
-                match drawn.picture {
-                    Ok(image) => match &mut card.picture {
-                        Some(texture) => texture.set(image, TextureOptions::LINEAR),
-                        None => card.picture = Some(ctx.load_texture("saved view", image, TextureOptions::LINEAR)),
-                    },
+        if let Some(picture) = state.drawing.finished()
+            && let Some((view, look)) = state.drawn_view.take()
+        {
+            // it may have been renamed or removed meanwhile
+            if let Some(card) = state.cards.iter_mut().find(|card| (card.view.zoom, card.view.lat, card.view.lon) == (view.zoom, view.lat, view.lon) && card.drawn.as_ref() != Some(&look)) {
+                card.drawn = Some(look);
+                match picture {
+                    Ok(picture) => {
+                        let image = ColorImage::from_rgba_unmultiplied([picture.width as usize, picture.height as usize], &picture.rgba);
+                        match &mut card.picture {
+                            Some(texture) => texture.set(image, TextureOptions::LINEAR),
+                            None => card.picture = Some(ctx.load_texture("saved view", image, TextureOptions::LINEAR)),
+                        }
+                    }
                     Err(e) => log::error!("picture of a saved view: {e}"),
                 }
             }
@@ -160,35 +160,24 @@ impl App {
         }
         if state.is_dirty && !state.saving.is_running() {
             state.is_dirty = false;
-            let (world, views) = (world.world.clone(), state.cards.iter().map(|card| card.view.clone()).collect::<Vec<_>>());
-            state.saving = Reading::start(ctx, move || {
-                let save = || -> store::Result<()> {
-                    let mut edit = world.write()?;
-                    edit.set_saved_views(&views)?;
-                    edit.commit()
-                };
-                save().map_err(|e| e.to_string())
-            });
+            state.saving = world.session.change(KeepSavedViews { views: state.cards.iter().map(|card| card.view.clone()).collect() });
+        }
+        if state.is_old && !state.is_dirty && !state.saving.is_running() && !state.reading.is_running() && state.renaming.is_none() {
+            (state.is_old, state.reading) = (false, world.session.ask(ReadSavedViews));
         }
         if !is_shown {
             return;
         }
-        if !state.is_kept && !state.was_searched && !world.content.is_empty {
+        if state.was_read && !state.is_kept && !state.was_searched && !world.content.is_empty {
             state.was_searched = true;
-            let world = world.world.clone();
-            state.finding = Reading::start(ctx, move || world.read()?.sights());
+            state.finding = world.session.ask(FindSights);
         }
         // one picture at a time: the last look counts, whatever changed while the others were drawn
         let look = Look { style: world.styles.version, revision: world.content.uploads.last().map_or(0, |upload| upload.0), scale: picture_scale(ctx) };
         let late = state.cards.iter().find(|card| card.drawn.as_ref() != Some(&look));
         if let Some(card) = late.filter(|_| !state.drawing.is_running()) {
-            let (world, style, base, view) = (world.world.clone(), world.styles.style().clone(), world.base, card.view.clone());
-            let painter = state.painter.take();
-            state.drawing = Reading::start(ctx, move || {
-                let mut painter = painter.unwrap_or_else(|| Painter::new(&Fonts::usual(), &Icons::default()));
-                let picture = draw(&mut painter, &world, &style, base, picture_view(&view, look.scale));
-                Drawn { painter, view, look, picture }
-            });
+            state.drawing = world.session.ask(DrawSavedView { view: card.view.clone(), style: world.styles.style().clone(), scale: look.scale });
+            state.drawn_view = Some((card.view.clone(), look));
         }
     }
 
@@ -197,7 +186,11 @@ impl App {
         if world.content.is_empty && self.tools.saved_views.cards.is_empty() {
             return message(ui, tr!("Nothing here yet"));
         }
+        if !self.tools.saved_views.was_read {
+            return;
+        }
         let background = world.background();
+        let refusal = world.session.check(Right::Styles).err().map(|refusal| refusal.to_string());
         let mut change = None;
         let state = &mut self.tools.saved_views;
         egui::Frame::new().inner_margin(10).show(ui, |ui| {
@@ -205,18 +198,19 @@ impl App {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = Vec2::splat(12.0);
                 for at in 0..state.cards.len() {
-                    change = card(ui, &state.cards[at], at, background, &mut state.renaming).or(change.take());
+                    change = card(ui, &state.cards[at], at, background, &mut state.renaming, refusal.as_deref()).or(change.take());
                 }
                 if state.finding.is_running() {
                     ui.label(tr!("Looking for places to suggest…"));
                 }
-                let (rect, response) = ui.allocate_exact_size(vec2(90.0, PICTURE.y + CAPTION_HEIGHT), Sense::click());
-                let colour = if response.hovered() { theme::HOVER_BORDER } else { theme::GROUP_SEP };
-                ui.painter().rect(rect, 2.0, if response.hovered() { theme::HOVER } else { egui::Color32::TRANSPARENT }, Stroke::new(1.0_f32, colour), StrokeKind::Inside);
-                icons::paint(ui, icon!("add"), rect.center() - vec2(0.0, 10.0), 16.0, theme::ICON);
-                ui.painter().text(rect.center() + vec2(0.0, 12.0), egui::Align2::CENTER_CENTER, tr!("Add"), body_font(), theme::TEXT);
-                response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, tr!("Keep this view")));
-                if response.on_hover_text(tr!("Keep this view")).clicked() {
+                let (rect, response) = ui.allocate_exact_size(vec2(90.0, PICTURE.y + CAPTION_HEIGHT), if refusal.is_none() { Sense::click() } else { Sense::hover() });
+                let is_lit = refusal.is_none() && response.hovered();
+                let colour = if is_lit { theme::HOVER_BORDER } else { theme::GROUP_SEP };
+                ui.painter().rect(rect, 2.0, if is_lit { theme::HOVER } else { egui::Color32::TRANSPARENT }, Stroke::new(1.0_f32, colour), StrokeKind::Inside);
+                icons::paint(ui, icon!("add"), rect.center() - vec2(0.0, 10.0), 16.0, if refusal.is_none() { theme::ICON } else { theme::DISABLED });
+                ui.painter().text(rect.center() + vec2(0.0, 12.0), egui::Align2::CENTER_CENTER, tr!("Add"), body_font(), if refusal.is_none() { theme::TEXT } else { theme::DISABLED });
+                response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, refusal.is_none(), tr!("Keep this view")));
+                if response.on_hover_text(refusal.as_deref().unwrap_or(tr!("Keep this view"))).clicked() {
                     change = Some(Change::Add);
                 }
             });
@@ -242,7 +236,7 @@ impl App {
                 let Some(view) = view else { return };
                 let (lat, lon) = lat_lon(view.center);
                 let name = tr!("View {number}", number = state.cards.len() + 1);
-                state.cards.push(Card { view: SavedView { name: name.clone(), zoom: view.zoom, lat, lon }, picture: None, drawn: None });
+                state.cards.push(Card::new(SavedView { name: name.clone(), zoom: view.zoom, lat, lon }));
                 state.renaming = Some((state.cards.len() - 1, name));
             }
         }
@@ -251,7 +245,8 @@ impl App {
     }
 }
 
-fn card(ui: &mut Ui, card: &Card, at: usize, background: egui::Color32, renaming: &mut Option<(usize, String)>) -> Option<Change> {
+/// `refusal`: why the views cannot be changed.
+fn card(ui: &mut Ui, card: &Card, at: usize, background: egui::Color32, renaming: &mut Option<(usize, String)>, refusal: Option<&str>) -> Option<Change> {
     let mut change = None;
     let (rect, _) = ui.allocate_exact_size(vec2(PICTURE.x, PICTURE.y + CAPTION_HEIGHT), Sense::hover());
     let picture = Rect::from_min_size(rect.min, PICTURE);
@@ -294,7 +289,7 @@ fn card(ui: &mut Ui, card: &Card, at: usize, background: egui::Color32, renaming
     if ui.rect_contains_pointer(rect) {
         for (icon, tooltip, is_delete) in [(icon!("delete"), tr!("Delete"), true), (icon!("edit"), tr!("Rename"), false)] {
             let place = Rect::from_center_size(pos2(right - 6.0, caption.center().y), Vec2::splat(20.0));
-            if icons::button_at(ui, place, Id::new(("saved view button", at, is_delete)), icon, tooltip, true, false).clicked() {
+            if icons::button_at(ui, place, Id::new(("saved view button", at, is_delete)), icon, refusal.unwrap_or(tooltip), refusal.is_none(), false).clicked() {
                 if is_delete {
                     change = Some(Change::Delete(at));
                 } else {
@@ -314,20 +309,6 @@ fn card(ui: &mut Ui, card: &Card, at: usize, background: egui::Color32, renaming
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn pictures_stay_in_the_world() {
-        let view = |zoom, lat, lon| picture_view(&SavedView { name: String::new(), zoom, lat, lon }, 1);
-        let seen = view(16.0, 43.6, 3.87);
-        assert_eq!((seen.zoom, seen.width, seen.height), (16, 216, 112));
-        assert_eq!(seen.left + 108, (spot_of(43.6, 3.87)[0] * (256u32 << 16) as f64) as u32);
-        // a corner, and closer than what is drawn
-        let corner = view(22.0, 85.0, -180.0);
-        assert_eq!((corner.zoom, corner.left), (store::LAST_ZOOM, 0));
-        let corner = view(3.4, -89.0, 180.0);
-        assert_eq!((corner.zoom, corner.left + corner.width, corner.top + corner.height), (3, 2048, 2048));
-        assert_eq!(view(0.0, 0.0, 0.0).left + 216, 236);
-    }
 
     #[test]
     fn a_world_suggests_what_it_has() {

@@ -19,4 +19,8 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("wrong or missing {attribute} in a {element}", "{attribute} incorrect ou absent dans un élément {element}"),
     ("{kind} {id} has a number that cannot be used", "{kind} {id} a un numéro inutilisable"),
     ("node {id} is outside the world", "le nœud {id} est hors du monde"),
+    ("the disk is full", "le disque est plein"),
+    ("the file is read-only", "le fichier est en lecture seule"),
+    ("another program is using the file", "un autre programme utilise le fichier"),
+    ("the disk does not answer", "le disque ne répond pas"),
 ];

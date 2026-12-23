@@ -43,14 +43,15 @@ Same frame as rosm: menu bar, toolbar, vertical mode palette on the left, map in
 Panels dock right, left or at the bottom, float, or leave for another screen.
 
 ### 2.1 Layouts *(new)*
-Styling and looking after a world need different panels. Three layouts, switched at the right end of the toolbar or with
-`Ctrl+1`, `Ctrl+2`, `Ctrl+3`:
+Styling and looking after a world need different panels. Four layouts, switched at the right end of the toolbar or with
+`Ctrl+1` to `Ctrl+4`:
 
 | Layout | Panels open | For |
 |---|---|---|
 | **Watch** (at start) | World, Changesets, Problems | a second screen beside rosm |
 | **Style** | Style, Rule, Palette, Saved views | working on the look |
 | **History** | Changesets, Object, Timeline at the bottom | understanding and undoing |
+| **Lore** | Lore, Note, Chronicle at the bottom | writing what the map cannot say (section 15) |
 
 A layout is only a set of open panels and their sizes: any panel can be opened in any of them, and each layout remembers
 its changes. `F11` hides every panel, leaving the map and the status bar.
@@ -67,14 +68,15 @@ its changes. `F11` hides every panel, leaving the map and the status bar.
 | **Server** | Start / Stop · Open to My Network · Connect an Editor… · Users… · Activity Log |
 | **Help** | Keyboard Shortcuts · Performance Measurements · About |
 
-Undo and Redo act on the **style and the dictionary**, the only things edited here. Map data are undone by changeset, in
+Undo and Redo act on the **style, the dictionary and the lore**, the only things edited here. Map data are undone by changeset, in
 History; the menu says "Undo: road width", never just "Undo".
 
 **Help → Guide** says how to do the usual things, a page each, with the buttons that do them. It stays open beside the work.
 
 ### 2.3 Toolbar
 Short, in this order: open world · server on/off · connect an editor ‖ undo · redo ‖ zoom to world · follow edits ‖ search ·
-problems (with their number when there are any) ‖ export ‖ at the far right, active style and layouts.
+problems (with their number when there are any) ‖ export ‖ at the far right, the connection light when others may be there
+(16.3), active style and layouts.
 
 ### 2.4 Status bar
 Fixed cells, like rosm's, so nothing jumps:
@@ -101,6 +103,7 @@ one stays: no blank, no flicker.
 | **Zoom** | `Z` | Drag a rectangle to zoom into it. |
 | **Measure** | `M` | Distances and areas in real metres, as in rosm. |
 | **Area** | `A` | Draw a rectangle, then: Export this area, or Save it as an image. |
+| **New Note** *(new)* | `L` | Click where a note of the lore goes, then give its name and its type (15.1). |
 
 No drawing mode, on purpose. The palette ends with **Edit in rosm** (`E`): opens the visible area, or the selected
 object, in the editor chosen in the preferences.
@@ -259,8 +262,9 @@ request and confirms it:
 - **other programs**: addresses of the tiles, style and presets.
 
 ### 7.3 Users
-A window with a table: name, role (owner, editor, viewer), last visit. Add, change the role, new password, disable. An
-account is disabled rather than deleted, so that history keeps its author.
+A window with a table: name, role (owner or member), a column for each of the four rights (16.2), last visit. The rights of a member are
+ticked there; those of an owner are all ticked, and cannot be changed. Under it: Add, then for the chosen account its role, a new password,
+disable. An account is disabled rather than deleted, so that history keeps its author.
 
 ---
 
@@ -291,9 +295,11 @@ place · shortcuts.
 | World still empty | the map shows the sea or the land; one line, "Nothing here yet", and Connect an Editor |
 | Import running | a task in the status bar, the map fills as it goes; the server waits for the end |
 | Port already used | proposes the next free one, explains that editors must follow |
-| World open in another landleft | opens read only and says so |
+| World open in another landleft | is not opened a second time, and says so; joining it comes with 16.1 |
 | Disk full | uploads are refused with a clear message to the editor; nothing is half written |
 | Closing with people connected | says who, asks once |
+| Leaving with words that cannot be written in the world file | they are written at once; if that fails, a dialog gives them back: try again, copy, save as a file, close anyway |
+| World file that nobody may write | opens to be looked at; what one writes all the same cannot be saved, and the window says why |
 
 ---
 
@@ -305,21 +311,24 @@ Same keys as rosm where the action is the same.
 | `Ctrl+K` | command palette | `S` | Inspect |
 | `Ctrl+F` | search | `I` | Style picker |
 | `Ctrl+N` / `Ctrl+O` | new / open world | `C` | Compare |
-| `Ctrl+Z` / `Ctrl+Y` | undo / redo (style, dictionary) | `Z` | Zoom |
-| `Ctrl+1`, `2`, `3` | layouts | `M` | Measure |
+| `Ctrl+Z` / `Ctrl+Y` | undo / redo (style, dictionary, lore) | `Z` | Zoom |
+| `Ctrl+1`, `2`, `3`, `4` | layouts | `M` | Measure |
 | `Ctrl+H` | history of the object | `A` | Area |
 | `F11` | map alone | `E` | Edit in rosm |
 | `+` / `-` / `1` | zoom in / out / to the world | `F` | Follow edits |
-| `F1` | shortcuts | `F12` | performance measurements |
+| `F1` | shortcuts | `L` | New Note |
+| `F12` | performance measurements | | |
 
 ---
 
 ## 12. Left out on purpose
-- **Editing the map**: rosm does it. Even "just moving a point" would need selection, undo and conflicts again.
+- **Editing the map**: rosm does it. Even "just moving a point" would need selection, undo and conflicts again. Notes of the lore
+  (section 15) are not map data.
 - **A dashboard** with charts and counters: nobody opens this program to read statistics.
 - **3D view**: rosm has it.
 - **Comments, chat, likes**: the group already talks elsewhere.
-- **A web version of this window**: the web gets a page to look at the map, no more.
+- **A web version of this window**: the web gets a page to look at the map and the one to log in, no more. Friends join with
+  landleft itself (section 16).
 
 ## 13. When each tool arrives
 See [ROADMAP.md](ROADMAP.md): each block names its tools and the mock-up it must match.
@@ -329,3 +338,185 @@ See [ROADMAP.md](ROADMAP.md): each block names its tools and the mock-up it must
 2. **Draft and publish**: worth it for a small group? Proposed: yes, with the direct mode for a world used alone.
 3. **Layouts**: three fixed ones, or also the user's own? Proposed: three, until someone asks.
 4. **Light theme** for the window: rosm has none. Proposed: none either, both together the day one is made.
+
+---
+
+## 15. Lore *(new)*
+
+What the map cannot say: why the town is there, who built the bridge, what burnt in 1640. It is written beside the map, by
+everybody who may.
+
+### 15.1 The Lore tab
+A fourth tab at the top right, after Watch, Style and History (`Ctrl+4`). It is a layout like the others:
+
+| Where | What |
+|---|---|
+| Left | the list: **The World** first, then the notes by type, with a field to filter them |
+| Centre | the map, with the notes on it |
+| Right | what is chosen: a note, or The World |
+| Bottom | the Chronicle (15.5) |
+
+- On the map, a note is a small plate with the icon of its type, centred on its spot, and its name to the right from close enough. Where two
+  names would cover each other, one stays an icon; the chosen note always has its name. A click opens it.
+- **New Note** (`L`) is the last mode of the left palette, and a button under the list. A click on the map then asks for its name and its type.
+  Dragging a note moves it; `Ctrl+Z` puts it back.
+- In the other tabs notes are hidden, unless the overlay **Lore** is on (3.4). They are never in the tiles, nor in rosm.
+- Types differ by their icon, not by their colour: colour keeps meaning a state (section 1).
+
+### 15.2 A note
+A type, a name, a spot on the map, then two parts: its **properties** and its **documents**.
+
+The type decides which properties are offered. All may stay empty; an empty one is a grey line, never a warning.
+
+| Type | Properties |
+|---|---|
+| **Country or region** | capital · government · languages · currency · population · founded · name of its people |
+| **Town** | status (capital, county town, port…) · population · founded · part of · name of its people · **why it is there** |
+| **Village** | population · founded · part of · lives from · **why it is there** |
+| **District** | town · built from, to · character |
+| **Building or monument** | use · built · architect · state (standing, ruined, gone) |
+| **Road or railway** | from · to · opened · closed · run by |
+| **Nature** (river, mountain, forest…) | kind · height or length · where its name comes from |
+| **Event** | from · to · **what it changed on the map** |
+| **Other** | none |
+
+- A property is a text, a number, a year, a choice or a **link** to another note: "part of: *Vallmoure*" goes there with a click, and that
+  note lists what is linked to it, under **Linked here**, with the property that does it.
+- **Add a Property** puts one more on this note, with a name and a text.
+- Changing the type keeps what was typed: what the new type does not have stays below, as added properties.
+
+### 15.3 Documents
+Under its properties, a note holds as many documents as wanted: "History", "Economy", "To draw"… **Add**, rename, reorder by dragging,
+remove. A new note has none.
+
+- A document opens in the place of the note, in the same panel, with an arrow to go back. In the list, each says who wrote in it last, and its date.
+- A document is Markdown. **Read** shows its titles, lists, tables and bold; **Write** is the plain text, its signs in grey,
+  its titles and links standing out. Without the right Lore, there is only Read.
+- **Open Large** gives it the place of the map, to write at length. `Esc` brings the map back.
+- It may have a **date**, written as one likes ("around 1280", "Year 3 of the Bridge"), with a year beside it to sort by.
+- `[[Old Bridge]]` leads to the note, or the document of The World, of that name. Links to the web ask before they open; pictures from the
+  web are not fetched.
+- **Import** takes `.md` files, also dropped on the panel; **Export** gives them back: one, those of a note, or all of the world in folders.
+- **Versions** lists who wrote and when, one line for a sitting; an older one can be looked at and taken back.
+- Removing a document or a note asks nothing: the status bar says it, with Undo. **Removed**, at the end of the list, holds them all.
+
+### 15.4 The World
+The first line of the list. It has no spot and no type, only documents: the general lore of the map, such as peoples, languages, religions,
+the great dates, the rules the group gives itself to draw. They work like those of a note.
+
+### 15.5 Chronicle
+Docked at the bottom, like the Timeline: Event notes and dated documents, those of The World included, on one axis of years, longer things as
+bars. A click opens the thing and goes to its spot. What has no year is not on it.
+
+- An event is a full mark, a document a hollow one. The document of a note says of which one: "Old Bridge: The building".
+- The wheel looks closer and the right button moves along, as in the Timeline. What finds no room for its name keeps its mark, and says it
+  under the pointer.
+
+The **Timeline** is about the real days on which the map was drawn, the **Chronicle** about the years of the world. They never share an axis.
+
+### 15.6 Search
+`Ctrl+F` also finds notes, their properties and the words of documents.
+
+---
+
+## 16. Several people on one world *(new)*
+
+Whoever opens a world on their computer is its **host**; the others are **guests**. All have the same window. What is edited in
+landleft shows in every window while it is being changed.
+
+### 16.1 Inviting and joining
+- **The host** opens the server to the network or the internet and gives its address, as today for rosm. Each guest has an account, made
+  in Users.
+- **File → Join a World…**: paste the address. The browser opens to log in, once; then the world opens. It comes back among the recent
+  worlds, with the name of its host.
+- A world already open in another landleft of the same computer is joined too, instead of being opened twice.
+
+### 16.2 What each one may do
+
+In **Users**, an account is an **owner**, who may do everything, or a **member** with four boxes to tick:
+
+| | Allows |
+|---|---|
+| **Map** | uploading from rosm and JOSM |
+| **Lore** | writing notes and documents |
+| **Styles** | styles, dictionary, saved views |
+| **History** | undoing a changeset, restore points |
+
+Everybody may look at everything and change their own password. A new member has Map and Lore ticked; without any tick, one only looks.
+A tick applies at once, also to somebody who is there. World Properties are for owners; Users and the server too, on the host's computer only.
+
+What one may not do is greyed out and its tooltip says why ("Ask *owner* for the right Styles"). What only makes sense on the host's
+computer (users, server, notification area, export of the whole world) is not shown to guests.
+
+**Server → Change My Password…**: the old one, the new one twice. Every other program of this person, rosm and JOSM included, asks to log
+in again; the dialog says so before. Whoever forgot theirs asks the owner, who gives a new one in Users.
+
+### 16.3 The connection, and who is there
+A **connection light** in the toolbar, at the far right, before the active style. It is there for a guest, and for a host whose world is open
+to others; someone alone does not have it.
+
+| It shows | When |
+|---|---|
+| the icon and how many others are there, in the grey of the others | all is well |
+| amber, `Slow` | answers take more than 300 ms, or a change waits to be sent for more than a second |
+| amber, `Reconnecting…` | an interruption (16.6), landleft tries again by itself |
+| red, `Disconnected` | it gave up, or was refused: the click says why and what to do |
+
+A click opens: the host, the delay in milliseconds, changes that wait to be sent, **who is there** with their names, **Reconnect Now** when
+something is wrong, **Leave**. A host sees each guest with their delay instead, and buttons to Server and Users.
+
+The cursors of others show in one place only: **the text of a document being written**, with their name. Not on the map, nor in the lists or
+the styles. No chat, no sound. They are all of the same light grey, since the name tells who it is; it goes away three seconds after the last
+letter, for it covers the line above, and comes back under the pointer.
+
+### 16.4 Live
+- **A document**: letters appear as they are typed, for everybody. **A note**: its properties and its spot too.
+- **A style**: a slider, a colour, a rule that moves: the others see it move, and the map follows, drawn by the host,
+  for those who look at that draft.
+- **The dictionary**: what is typed shows to the others, and **Apply** makes it the world's, since the map may be drawn again for long.
+- **Undo** takes back one's own changes, never those of somebody else.
+- On the same setting at the same instant, the last one wins, in every window.
+
+### 16.5 One draft for each style
+A style has one draft, which everybody works on. **Publish** gives all of it to the friends who look at the map, as today; if somebody else
+has changed it since the last publication, the button says who first. To try things alone: **New from This One…**.
+
+**Copy Draft Address**, in the Style menu, gives the tiles of the draft (`/tiles/atlas/draft/{z}/{x}/{y}.png`), to have it as a
+background in rosm or JOSM. They ask who one is, like the rest of a private world.
+
+### 16.6 When the connection is bad
+Two cases, never mixed up: a **slow** line, on which one goes on working, and an **interruption**, which stops the work at once. Nobody works
+on something that could be lost.
+
+**Slow.** Nothing stops. What one types still shows at once; texts and changes go first, pictures after: the map keeps what it has, enlarged if
+need be, and sharpens from the centre outwards. Of a slider moved by somebody else, one sees fewer steps. The light turns amber, and after 10 s
+the status bar says "The connection to *host* is slow. Changes may take a moment to reach the others."
+
+**Interruption**: the line is closed and does not come back at the first try, or nothing came from the host for 5 s. A **dialog** opens over
+the window, and nothing can be changed any more:
+
+> **Connection to *host* lost**
+> landleft is trying again… Nothing you wrote is lost: 2 changes will be sent as soon as the line is back.
+> **Reconnect Now** · **Read Only** · **Leave…**
+
+- **Back**: the dialog closes by itself, at the same place, with the same things open. What waited is sent and merged with what the others did;
+  the status bar says "Connected again, everything was sent."
+- **Read Only** closes the dialog to look at the map and read. Everything that changes something is greyed out, and an amber band over the
+  map says why, until the line is back.
+- **Leave…** with changes that were not sent shows them first, to be copied or saved as a file.
+- **It will not come back by itself**: the dialog says why and what to do. The host closed the world, the account was disabled, the versions differ.
+- landleft behind other windows: its button in the taskbar asks for attention, once.
+
+**The host** goes on working when the network is gone, since the world is on their computer: no dialog, but an amber band, "Nobody can reach this
+world any more", with the reason (no network, port closed by the router). A guest who comes or goes is only a line in the status bar.
+
+If the host was restarted meanwhile and what waited cannot be merged, it is shown, to be copied or saved. That dialog has no ×: its last button
+is **Discard**, then **Close** once everything was copied or saved.
+
+If host and guest have different versions of landleft, Join says which one must be updated.
+
+### 16.7 To decide
+1. **The four ticks**: enough, or too many? Proposed: these four.
+2. **Who sees drafts**: everybody who is logged in, or only those with Styles? Proposed: everybody.
+3. **Types of notes**: the list of 15.2, or also the world's own? Proposed: the list; a property can be added to any note.
+4. **Uploading from rosm with a landleft guest**: through the address, as today, without going through the guest's window. Proposed: yes.

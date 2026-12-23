@@ -80,6 +80,25 @@ fn passwords() {
 }
 
 #[test]
+fn a_password_changed_from_a_window_opens_the_login() {
+    let test = start();
+    let alice = test.add("alice", Role::Editor, Some(PASSWORD));
+    let rosm = test.login("alice");
+    let host = session::Host::open(test.world.clone()).unwrap();
+    let person = session::Person { identity: session::Identity::Account(alice), window: 1 };
+    let new = session::new_password(&host.offer_password(&person).unwrap(), PASSWORD, "battery staple").unwrap();
+    let token = host.change_password(&person, &new).unwrap().unwrap();
+    assert_eq!(test.whoami("/api/0.6", &[("Authorization", &rosm)]), Err(401));
+    assert_eq!(test.whoami("/api/0.6", &[("Authorization", &format!("Bearer {token}"))]), Ok("alice".into()));
+    let enter = |password: &str| {
+        let page = page_of(&test.send("GET", &josm_address(&[]), &[], ""));
+        test.post("/oauth2/authorize", &[], &[("page", &page), ("name", "alice"), ("proof", &proof(&test, "alice", password, &page))])
+    };
+    assert!(enter(PASSWORD).text().contains("Wrong name or password."));
+    assert!(sent_back(&enter("battery staple"), JOSM_REDIRECT, "code").is_some());
+}
+
+#[test]
 fn only_editors_write() {
     let test = start();
     test.add("alice", Role::Editor, Some(PASSWORD));

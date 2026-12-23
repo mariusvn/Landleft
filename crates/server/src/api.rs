@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::fmt::Write;
 use store::xml::escaped;
-use store::{time, Action as StoreAction, Area, Data, Db, Edit, Error, Kind, Millis, Object, User, DEGREE, MAX_MEMBERS, MAX_WAY_NODES};
+use store::{time, Action as StoreAction, Area, Data, Db, Edit, Error, Kind, Millis, Object, Right, User, DEGREE, MAX_MEMBERS, MAX_WAY_NODES};
 
 /// The last visit written in the world file is precise to this much, so that reading a map does not write each time.
 const VISIT_PRECISION: Millis = 10 * 60 * 1000;
@@ -126,7 +126,7 @@ pub fn writer(shared: &Shared, call: &Call) -> Result<User, Refusal> {
 pub fn begin<'w>(shared: &'w Shared, user: &User) -> Result<Edit<'w>, Refusal> {
     let edit = shared.world.write()?;
     match edit.user(user.id)? {
-        Some(now) if !now.disabled && now.role.may_upload() => Ok(edit),
+        Some(now) if session::may(&now, Right::Map) => Ok(edit),
         _ => Err(Refusal::new(StatusCode::FORBIDDEN, "You may no longer change this world")),
     }
 }
@@ -218,7 +218,7 @@ fn capabilities(call: &Call, limits: &Limits) -> Answer {
 /// What the user may do; nothing for someone who did not log in.
 fn permissions(call: &Call, user: Option<&User>) -> Answer {
     let names: &[&str] = match user {
-        Some(user) if user.role.may_upload() => &["allow_read_prefs", "allow_write_api"],
+        Some(user) if session::may(user, Right::Map) => &["allow_read_prefs", "allow_write_api"],
         Some(_) => &["allow_read_prefs"],
         None => &[],
     };

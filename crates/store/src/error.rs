@@ -1,5 +1,6 @@
 use crate::types::Kind;
 use i18n::tr;
+use rusqlite::ErrorCode;
 use std::path::PathBuf;
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
@@ -48,7 +49,13 @@ impl std::fmt::Display for Error {
             Error::ManyVersions(kind, id) => f.write_str(&tr!("the file has several versions of {kind} {id}: only a file without history can be imported", kind = kind.name(), id = id)),
             Error::Damaged(what) => f.write_str(&tr!("the world file is damaged: {what}", what = what)),
             Error::Io(e) => e.fmt(f),
-            Error::Sqlite(e) => e.fmt(f),
+            Error::Sqlite(e) => match e.sqlite_error_code() {
+                Some(ErrorCode::DiskFull) => f.write_str(tr!("the disk is full")),
+                Some(ErrorCode::ReadOnly) => f.write_str(tr!("the file is read-only")),
+                Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked) => f.write_str(tr!("another program is using the file")),
+                Some(ErrorCode::SystemIoFailure | ErrorCode::CannotOpen) => f.write_str(tr!("the disk does not answer")),
+                _ => e.fmt(f),
+            },
         }
     }
 }

@@ -16,7 +16,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Nothing is ever lost. In the History layout, drag the cursor of the Timeline to see the map as it was.", "Rien n'est jamais perdu. Dans la disposition Historique, faites glisser le curseur de la Frise pour voir la carte telle qu'elle était."),
     ("Undo one changeset from the Changesets panel, or give a name to a moment to be able to come back to it.", "Annulez un changeset depuis le panneau Changesets, ou donnez un nom à un moment pour pouvoir y revenir."),
     ("With friends", "Avec des amis"),
-    ("Give each one an account: editors upload, viewers only look. You need a password yourself first.", "Donnez un compte à chacun : les éditeurs envoient, les lecteurs regardent seulement. Il vous faut d'abord un mot de passe à vous."),
+    ("Give each one an account and tick what they may do; without any tick, they only look. You need a password yourself first.", "Donnez un compte à chacun et cochez ce qu'il peut faire ; sans rien de coché, il regarde seulement. Il vous faut d'abord un mot de passe à vous."),
     ("Then choose who can reach the server: your network, or the internet. landleft asks your router to let them in and shows the address to give.", "Choisissez ensuite qui peut accéder au serveur : votre réseau, ou internet. landleft demande à votre box de les laisser entrer et montre l'adresse à donner."),
     ("The server stops with the window, unless you keep it in the notification area.", "Le serveur s'arrête avec la fenêtre, sauf si vous le gardez dans la zone de notification."),
     ("Keeping and sharing", "Garder et partager"),

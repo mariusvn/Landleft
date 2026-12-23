@@ -13,6 +13,7 @@ mod edit;
 mod error;
 mod export;
 mod import;
+mod lore;
 mod osm_tags;
 mod people;
 pub mod protobuf;
@@ -36,10 +37,15 @@ pub use edit::Edit;
 pub use error::{Error, Result};
 pub use export::{DataFormat, DataOptions};
 pub use import::{ImportReport, Step};
+pub use lore::{
+    lore_field, lore_kind, ChronicleEntry, LoreDate, LoreDocument, LoreField, LoreFieldKind, LoreFound, LoreHit, LoreKind, LoreNote, LoreNoteDetails, LoreProperty, LoreThing, LoreVersion, RemovedLore,
+    LORE_KINDS,
+};
 pub use osm_tags::{is_known, known_fields, known_tag, names_things, KnownTag, KNOWN_TAGS};
-pub use people::{NewUser, Role, Token, User};
+pub use people::{NewUser, Right, Rights, Role, Token, User};
 pub use restore::{Left, LeftBecause, RestorePoint, Undo};
 pub use saved_view::{SavedView, Sights};
+pub use search::fold;
 pub use query::{counted_value, Changeset, ChangesetFilter, Counts, Db, MapData, RevisionInfo};
 pub use styles::{Published, StoredStyle};
 pub use shape::rules::{first_zoom, is_area};

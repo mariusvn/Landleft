@@ -6,7 +6,7 @@ use i18n::tr;
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
-use store::{Db, Kind, Revision, Tags, World};
+use store::{fold, Db, Kind, Revision, Tags, World};
 
 #[derive(Clone, PartialEq, Debug)]
 pub enum Query {
@@ -36,13 +36,6 @@ impl Query {
         let name = fold(text);
         (name.chars().count() > 1).then_some(Query::Name(name))
     }
-}
-
-/// Small letters without accents.
-pub fn fold(text: &str) -> String {
-    let is_accent = |c: char| ('\u{300}'..='\u{36f}').contains(&c);
-    let plain = icu_normalizer::DecomposingNormalizerBorrowed::new_nfd().normalize(text).chars().filter(|&c| !is_accent(c)).collect::<String>();
-    plain.to_lowercase().replace('œ', "oe").replace('æ', "ae").replace('’', "'")
 }
 
 /// "43.41, 3.7", "43,41 3,7", "14/43.41/3.7", or an address that holds one of them after its `#`.
@@ -87,6 +80,8 @@ fn object(text: &str) -> Option<(Kind, i64)> {
 pub enum Hit {
     Place(Spot, Option<f64>),
     Object { kind: Kind, id: i64, name: String, note: String },
+    /// Found by the session, see `search`.
+    Lore(store::LoreHit),
 }
 
 struct Name {

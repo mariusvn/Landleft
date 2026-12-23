@@ -220,10 +220,10 @@ impl App {
         }
     }
 
-    /// Whether nobody is connected; else asks first, and does it later.
+    /// Whether nobody is connected, and nothing that was written here is still to be saved; else asks first, and does it later.
     pub fn may_leave(&mut self, leaving: Leaving) -> Result<(), ()> {
         if self.tools.serving.editors().is_empty() {
-            return Ok(());
+            return self.wait_for_words(leaving);
         }
         self.tools.serving.leaving = Some(leaving);
         Err(())
@@ -418,6 +418,11 @@ impl App {
             return;
         }
         self.tools.serving.stop();
+        self.leave(ctx, leaving);
+    }
+
+    /// Does what was asked for, once nothing keeps it from being done.
+    pub fn leave(&mut self, ctx: &Context, leaving: Leaving) {
         match leaving {
             Leaving::CloseWindow => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             Leaving::CloseWorld => self.pending.push(Action::CloseWorld),

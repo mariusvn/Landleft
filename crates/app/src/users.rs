@@ -2,13 +2,13 @@
 
 use crate::action::Action;
 use crate::app::App;
+use crate::reading::Reading;
 use crate::tool::Tool;
-use egui::{Context, Key, Rect, Sense, Shape, Ui};
+use egui::{pos2, vec2, Align2, Checkbox, Context, FontId, Key, Rect, Sense, Shape, Ui};
 use i18n::tr;
-use std::sync::Arc;
-use std::thread::JoinHandle;
-use std::time::Duration;
-use store::{Edit, Role, User, World};
+use session::{Asked, ChangeAccount, Local, News, ReadAccounts, Shared};
+use std::time::{Duration, Instant};
+use store::{Right, Rights, Role, User};
 use ui::dialog::{self, ButtonKind, Cell, DialogHeader};
 use ui::icons::icon;
 use ui::theme;
@@ -25,7 +25,12 @@ pub const TOOL: Tool = Tool {
     },
     // a change that has begun ends by itself
     on_world: |app, _| app.tools.users = State::default(),
-    is_busy: |app| app.tools.users.change.is_some(),
+    on_news: |app, news| {
+        if *news == News::ReadAgain(Shared::Accounts) {
+            app.tools.users.read_at = None;
+        }
+    },
+    is_busy: |app| app.tools.users.is_changing() || app.tools.users.reading.is_running(),
     ..Tool::NONE
 };
 
@@ -33,43 +38,81 @@ pub const TOOL: Tool = Tool {
 pub struct State {
     pub open: bool,
     pub is_log_open: bool,
-    /// In `store::Db::users`.
+    /// In the order they were added.
+    users: Vec<User>,
+    reading: Asked<Vec<User>>,
+    /// When it last began. None: to be done at once.
+    read_at: Option<Instant>,
+    /// In `users`.
     selected: usize,
     form: Option<Form>,
-    /// Being written: a password takes time to hash, and an upload may hold the file.
-    change: Option<JoinHandle<Result<(), String>>>,
+    /// A password takes time to hash. Then the account is changed.
+    hashing: Reading<Result<ChangeAccount, String>>,
+    change: Asked<Vec<User>>,
     error: Option<String>,
 }
 
 /// A new account, or a new password for this user.
 #[derive(Default)]
 struct Form {
-    user: Option<User>,
+    /// Id and name.
+    user: Option<(i64, String)>,
     name: String,
-    role: usize,
+    is_owner: bool,
+    /// Of a member.
+    rights: Rights,
     password: String,
     is_shown: bool,
 }
 
-pub fn role_name(role: Role) -> &'static str {
-    match role {
-        Role::Owner => tr!("Owner"),
-        Role::Editor => tr!("Editor"),
-        Role::Viewer => tr!("Viewer"),
+fn role_name(is_owner: bool) -> &'static str {
+    if is_owner { tr!("Owner") } else { tr!("Member") }
+}
+
+fn role_text(user: &User) -> String {
+    let role = role_name(user.role == Role::Owner);
+    if user.disabled { tr!("{role}, disabled", role = role) } else { role.into() }
+}
+
+/// What someone is and may do, on one line.
+pub fn account_text(user: &User) -> String {
+    let rights: Vec<&str> = Right::TICKS.into_iter().filter(|&right| user.rights.has(right)).map(session::right_name).collect();
+    if user.disabled || user.role == Role::Owner {
+        role_text(user)
+    } else if rights.is_empty() {
+        tr!("Member, only looks").into()
+    } else {
+        tr!("Member: {rights}", rights = rights.join(", "))
+    }
+}
+
+fn what_it_allows(right: Right) -> &'static str {
+    match right {
+        Right::Map => tr!("Uploading from rosm and JOSM"),
+        Right::Lore => tr!("Writing notes and documents"),
+        Right::Styles => tr!("Changing the styles, the dictionary and the saved views"),
+        Right::History => tr!("Undoing a changeset, going back to a restore point"),
+        Right::Ownership => tr!("An owner may do everything"),
     }
 }
 
 /// Visits are only written down every few minutes.
 const NOW: i64 = 10 * 60_000;
+/// How often the list is read again while it is open: someone may come in the meantime.
+const REFRESH: Duration = Duration::from_secs(5);
+// widths; the last visit takes what is left
+const NAME_COLUMN: f32 = 84.0;
+const ROLE_COLUMN: f32 = 116.0;
+const TICK_COLUMN: f32 = 46.0;
 
-fn cells(user: &User, now: store::Millis) -> [Cell; 3] {
-    let role = if user.disabled { tr!("{role}, disabled", role = role_name(user.role)) } else { role_name(user.role).to_string() };
+/// The ticks go over the empty ones.
+fn cells(user: &User, now: store::Millis) -> [Cell; 7] {
     let visit = match user.last_visit {
         None => tr!("Never").to_string(),
         Some(at) if now - at < NOW => tr!("Now").to_string(),
         Some(at) => crate::timeline::short_date_text(at),
     };
-    [&user.name, &role, &visit].map(|text| Cell { absent: user.disabled, ..Cell::plain(text) })
+    [user.name.as_str(), &role_text(user), "", "", "", "", &visit].map(|text| Cell { absent: user.disabled, ..Cell::plain(text) })
 }
 
 fn is_last_owner(users: &[User], user: &User) -> bool {
@@ -77,79 +120,96 @@ fn is_last_owner(users: &[User], user: &User) -> bool {
     is_owner(user) && users.iter().filter(|user| is_owner(user)).count() == 1
 }
 
-fn edit(world: &World, change: impl FnOnce(&mut Edit) -> store::Result<()>) -> Result<(), String> {
-    let edited = || {
-        let mut edit = world.write()?;
-        change(&mut edit)?;
-        edit.commit()
-    };
-    edited().map_err(|e| e.to_string())
-}
-
 impl State {
     pub fn is_form_open(&self) -> bool {
         self.form.is_some()
     }
 
-    fn start(&mut self, world: &Arc<World>, ctx: &Context, change: impl FnOnce(&World) -> Result<(), String> + Send + 'static) {
-        let (world, ctx) = (world.clone(), ctx.clone());
+    fn is_changing(&self) -> bool {
+        self.hashing.is_running() || self.change.is_running()
+    }
+
+    fn start(&mut self, session: &Local, change: ChangeAccount) {
         self.error = None;
-        self.change = Some(std::thread::spawn(move || {
-            let result = change(&world);
-            drop(world);
-            ctx.request_repaint();
-            result
-        }));
+        // a list that was asked for before would show the account as it was
+        self.reading = Asked::default();
+        self.change = session.change(change);
+    }
+
+    /// `rights`: None for an owner. Shown at once, and read again if it is refused.
+    fn set_rights(&mut self, session: &Local, user: i64, rights: Option<Rights>) {
+        if let Some(shown) = self.users.iter_mut().find(|shown| shown.id == user) {
+            (shown.role, shown.rights) = rights.map_or((Role::Owner, Rights::ALL), |rights| (rights.role(), rights));
+        }
+        self.start(session, ChangeAccount::SetRights { user, rights });
     }
 }
 
 impl App {
     /// To set a first password, for instance before others can reach the server.
     pub fn ask_password(&mut self, user: &User) {
-        self.tools.users.form = Some(Form { user: Some(user.clone()), ..Default::default() });
+        self.tools.users.form = Some(Form { user: Some((user.id, user.name.clone())), ..Default::default() });
     }
 
     fn users_window(&mut self, ctx: &Context) {
-        let Some(world) = self.world.as_ref().map(|world| world.world.clone()) else { return };
+        let Some(session) = self.world.as_ref().and_then(|world| world.session.here()) else { return };
         let state = &mut self.tools.users;
-        if let Some(change) = state.change.take_if(|change| change.is_finished()) {
-            match change.join().unwrap_or_else(|_| Err(tr!("an unexpected error").into())) {
-                Ok(()) => state.form = None,
-                Err(e) => state.error = Some(e),
-            }
+        match state.hashing.finished() {
+            Some(Ok(change)) => state.start(session, change),
+            Some(Err(e)) => state.error = Some(e),
+            None => {}
+        }
+        match state.change.finished() {
+            Some(Ok(users)) => (state.users, state.form) = (users, None),
+            Some(Err(e)) => (state.error, state.read_at) = (Some(e.to_string()), None),
+            None => {}
+        }
+        match state.reading.finished() {
+            Some(Ok(users)) => state.users = users,
+            Some(Err(e)) => state.error = Some(e.to_string()),
+            None => {}
         }
         if state.open {
-            // someone may come in the meantime
-            ctx.request_repaint_after(Duration::from_secs(5));
-            let users = world.read().and_then(|snapshot| snapshot.users());
+            ctx.request_repaint_after(REFRESH);
+            if !state.is_changing() && !state.reading.is_running() && state.read_at.is_none_or(|at| at.elapsed() >= REFRESH) {
+                (state.reading, state.read_at) = (session.ask(ReadAccounts), Some(Instant::now()));
+            }
+        }
+        // the first time, once there is something to show: a frame or two later
+        if state.open && !(state.users.is_empty() && state.error.is_none()) {
             let header = DialogHeader::new(tr!("Users")).icon(icon!("user"), dialog::ICON_BLUE);
-            let (_, x_clicked) = dialog::modal(ctx, "users", 520.0, header, |ui| match users {
-                Ok(users) => state.list(ui, &world, &users),
-                Err(e) => dialog::body(ui, |ui| dialog::error_line(ui, &e.to_string())),
-            });
+            let users = state.users.clone();
+            let (_, x_clicked) = dialog::modal(ctx, "users", 540.0, header, |ui| state.list(ui, session, &users));
             if x_clicked || state.form.is_none() && ctx.input(|input| input.key_pressed(Key::Escape)) {
-                (state.open, state.error) = (false, None);
+                (state.open, state.error, state.read_at) = (false, None, None);
             }
         }
         if state.form.is_some() {
-            state.form(ctx, &world);
+            state.form(ctx);
         }
     }
 }
 
 impl State {
-    fn list(&mut self, ui: &mut Ui, world: &Arc<World>, users: &[User]) {
+    fn list(&mut self, ui: &mut Ui, session: &Local, users: &[User]) {
         self.selected = self.selected.min(users.len().saturating_sub(1));
+        let is_free = !self.is_changing();
+        let mut ticked = None;
         dialog::body(ui, |ui| {
             egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
                 let now = store::now();
-                let rows: Vec<[Cell; 3]> = users.iter().map(|user| cells(user, now)).collect();
+                let rows: Vec<[Cell; 7]> = users.iter().map(|user| cells(user, now)).collect();
                 let (top, width) = (ui.cursor().min, ui.available_width());
                 let under = ui.painter().add(Shape::Noop);
-                dialog::table(ui, &[0.35, 0.3, 0.35], Some(&[tr!("Name"), tr!("Role"), tr!("Last visit")].map(str::to_string)), &rows);
+                let font = FontId::proportional(12.0);
+                let names = Right::TICKS.map(|right| ui.painter().layout_no_wrap(session::right_name(right).into(), font.clone(), theme::WEAK));
+                let [map, lore, styles, history] = names.map(|name| TICK_COLUMN.max(name.size().x + 14.0));
+                let columns = [NAME_COLUMN, ROLE_COLUMN, map, lore, styles, history];
+                let fractions = [NAME_COLUMN, ROLE_COLUMN, map, lore, styles, history, width - columns.iter().sum::<f32>()].map(|column| column / width);
+                dialog::table(ui, &fractions, Some(&[tr!("Name"), tr!("Role"), "", "", "", "", tr!("Last visit")].map(str::to_string)), &rows);
                 let row_height = ui.min_rect().height() / (rows.len() + 1) as f32;
                 for (i, user) in users.iter().enumerate() {
-                    let rect = Rect::from_min_size(top + egui::vec2(0.0, row_height * (i + 1) as f32), egui::vec2(width, row_height));
+                    let rect = Rect::from_min_size(top + vec2(0.0, row_height * (i + 1) as f32), vec2(width, row_height));
                     let response = ui.interact(rect, ui.id().with(("user", user.id)), Sense::click());
                     response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, self.selected == i, &user.name));
                     if response.clicked() {
@@ -159,53 +219,63 @@ impl State {
                         ui.painter().set(under, Shape::rect_filled(rect, 0.0, theme::SEL_BG));
                     }
                 }
+                for (column, right) in Right::TICKS.into_iter().enumerate() {
+                    let middle = top.x + columns[..column + 2].iter().sum::<f32>() + columns[column + 2] / 2.0;
+                    ui.painter().text(pos2(middle, top.y + row_height / 2.0), Align2::CENTER_CENTER, session::right_name(right), font.clone(), theme::WEAK);
+                    for (i, user) in users.iter().enumerate() {
+                        let place = Rect::from_center_size(pos2(middle, top.y + row_height * (i as f32 + 1.5)), vec2(ui.spacing().icon_width, ui.spacing().interact_size.y));
+                        if let Some(rights) = tick(ui, place, user, right) {
+                            (self.selected, ticked) = (i, Some((user.id, rights)));
+                        }
+                    }
+                }
             });
-            dialog::hint(ui, tr!("A disabled account keeps its name in the history."));
+            dialog::hint(ui, tr!("Map: upload from rosm and JOSM. Lore: write notes and documents. Styles: styles, dictionary, saved views. History: undo a changeset, restore points. Without any, one only looks."));
             if let Some(error) = self.error.as_ref().filter(|_| self.form.is_none()) {
                 dialog::error_line(ui, error);
             }
         });
+        // also while the one before is being written: changes are made in order, and the last answer holds them all
+        if let Some((user, rights)) = ticked {
+            self.set_rights(session, user, Some(rights));
+        }
         let Some(user) = users.get(self.selected) else { return };
         let is_last_owner = is_last_owner(users, user);
         let reason = tr!("the last owner must stay one: give this role to someone else first");
         dialog::footer(ui, |ui| {
-            let is_free = self.change.is_none();
             let (label, kind) = if user.disabled { (tr!("Enable"), ButtonKind::Plain) } else { (tr!("Disable"), ButtonKind::Danger) };
             let mut disable = dialog::button(ui, label, kind, is_free && !is_last_owner);
-            if is_last_owner {
-                disable = disable.on_disabled_hover_text(reason);
-            }
+            disable = if is_last_owner { disable.on_disabled_hover_text(reason) } else { disable.on_hover_text(tr!("A disabled account keeps its name in the history.")) };
             if disable.clicked() {
-                let (id, disabled) = (user.id, !user.disabled);
-                self.start(world, ui.ctx(), move |world| edit(world, |edit| edit.set_disabled(id, disabled)));
+                self.start(session, ChangeAccount::SetDisabled { user: user.id, is_disabled: !user.disabled });
             }
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 if dialog::button(ui, tr!("Add…"), ButtonKind::Plain, is_free).clicked() {
-                    self.form = Some(Form { role: Role::Editor as usize, ..Default::default() });
+                    self.form = Some(Form { rights: Rights::NEW, ..Default::default() });
                 }
                 ui.add_space(8.0);
                 dialog::label(ui, tr!("Role"));
-                let mut role = user.role;
-                let list = ui.add_enabled_ui(is_free && !is_last_owner, |ui| role_list(ui, &mut role)).response;
+                let was_owner = user.role == Role::Owner;
+                let mut is_owner = was_owner;
+                let list = ui.add_enabled_ui(is_free && !is_last_owner, |ui| role_list(ui, &mut is_owner)).response;
                 if is_last_owner {
                     list.on_disabled_hover_text(reason);
                 }
-                if role != user.role {
-                    let id = user.id;
-                    self.start(world, ui.ctx(), move |world| edit(world, |edit| edit.set_role(id, role)));
+                if is_owner != was_owner {
+                    self.set_rights(session, user.id, (!is_owner).then_some(Rights::NEW));
                 }
                 if dialog::button(ui, tr!("New Password…"), ButtonKind::Plain, is_free).clicked() {
-                    self.form = Some(Form { user: Some(user.clone()), ..Default::default() });
+                    self.form = Some(Form { user: Some((user.id, user.name.clone())), ..Default::default() });
                 }
             });
         });
     }
 
-    fn form(&mut self, ctx: &Context, world: &Arc<World>) {
+    fn form(&mut self, ctx: &Context) {
         let Some(mut form) = self.form.take() else { return };
-        let title = form.user.as_ref().map_or_else(|| tr!("New User").to_string(), |user| tr!("New Password for {name}", name = user.name));
-        let is_free = self.change.is_none();
-        let (choice, x_clicked) = dialog::modal(ctx, "user_form", 360.0, DialogHeader::new(&title), |ui| {
+        let title = form.user.as_ref().map_or_else(|| tr!("New User").to_string(), |user| tr!("New Password for {name}", name = user.1));
+        let is_free = !self.is_changing();
+        let (choice, x_clicked) = dialog::modal(ctx, "user_form", 400.0, DialogHeader::new(&title), |ui| {
             dialog::body(ui, |ui| {
                 egui::Grid::new("user_form").num_columns(2).min_col_width(78.0).spacing([12.0, 10.0]).show(ui, |ui| {
                     if form.user.is_none() {
@@ -213,9 +283,10 @@ impl State {
                         ui.add(egui::TextEdit::singleline(&mut form.name).desired_width(f32::INFINITY));
                         ui.end_row();
                         dialog::label(ui, tr!("Role"));
-                        let mut role = Role::ALL[form.role];
-                        role_list(ui, &mut role);
-                        form.role = role as usize;
+                        role_list(ui, &mut form.is_owner);
+                        ui.end_row();
+                        dialog::label(ui, tr!("Rights"));
+                        ui.horizontal(|ui| ticks(ui, form.is_owner, &mut form.rights));
                         ui.end_row();
                     }
                     dialog::label(ui, tr!("Password"));
@@ -242,25 +313,49 @@ impl State {
             return;
         }
         if confirmed || is_free && ctx.input(|input| input.key_pressed(Key::Enter)) {
-            let (user, name, role, password) = (form.user.as_ref().map(|user| user.id), form.name.clone(), Role::ALL[form.role], form.password.clone());
-            self.start(world, ctx, move |world| {
-                match user {
-                    Some(user) => server::set_password(world, user, &password),
-                    None => server::add_user(world, &name, role, &password),
-                }
-                .map_err(|e| e.to_string())
-            });
+            let (user, name, rights, password) = (form.user.as_ref().map(|user| user.0), form.name.clone(), (!form.is_owner).then_some(form.rights), form.password.clone());
+            self.error = None;
+            let hash = move || -> Result<ChangeAccount, server::PasswordError> {
+                Ok(match user {
+                    Some(user) => ChangeAccount::SetPassword { user, password: server::hash_new_password(&password)? },
+                    None => ChangeAccount::Add { name: server::check_name(&name)?.into(), rights, password: server::hash_new_password(&password)? },
+                })
+            };
+            self.hashing = Reading::start(ctx, move || hash().map_err(|e| e.to_string())).left_alone();
         }
         self.form = Some(form);
     }
 }
 
-fn role_list(ui: &mut Ui, role: &mut Role) {
-    egui::ComboBox::from_id_salt("role").width(90.0).selected_text(role_name(*role)).show_ui(ui, |ui| {
-        for choice in Role::ALL {
-            ui.selectable_value(role, choice, role_name(choice));
+fn role_list(ui: &mut Ui, is_owner: &mut bool) {
+    egui::ComboBox::from_id_salt("role").width(90.0).selected_text(role_name(*is_owner)).show_ui(ui, |ui| {
+        for choice in [true, false] {
+            ui.selectable_value(is_owner, choice, role_name(choice));
         }
     });
+}
+
+/// A right of somebody in the table. Gives all of theirs when it is changed.
+fn tick(ui: &mut Ui, place: Rect, user: &User, right: Right) -> Option<Rights> {
+    let is_owner = user.role == Role::Owner;
+    let mut is_ticked = user.rights.has(right);
+    let mut cell = ui.new_child(egui::UiBuilder::new().max_rect(place).id_salt(("right", user.id, right.word())));
+    let tick = cell.add_enabled(!is_owner && !user.disabled, Checkbox::without_text(&mut is_ticked));
+    let name = format!("{}, {}", user.name, session::right_name(right));
+    tick.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, !is_owner && !user.disabled, user.rights.has(right), &name));
+    let tick = if is_owner { tick.on_disabled_hover_text(tr!("An owner may do everything")) } else { tick.on_hover_text(what_it_allows(right)) };
+    tick.changed().then(|| user.rights.with(right, is_ticked))
+}
+
+/// For a new account. An owner has them all, whatever `rights` says.
+fn ticks(ui: &mut Ui, is_owner: bool, rights: &mut Rights) {
+    for right in Right::TICKS {
+        let mut is_ticked = is_owner || rights.has(right);
+        let tick = ui.add_enabled(!is_owner, Checkbox::new(&mut is_ticked, session::right_name(right)));
+        if tick.on_hover_text(what_it_allows(right)).on_disabled_hover_text(what_it_allows(Right::Ownership)).changed() {
+            *rights = rights.with(right, is_ticked);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -269,10 +364,11 @@ mod tests {
 
     #[test]
     fn the_last_owner_is_known() {
-        let user = |id, role, disabled| User { id, name: String::new(), role, password: None, disabled, created: 0, last_visit: Some(0) };
+        let user = |id, role, disabled| User { id, name: String::new(), role, rights: Rights::NEW, password: None, disabled, created: 0, last_visit: Some(0) };
         let users = [user(1, Role::Owner, false), user(2, Role::Owner, true), user(3, Role::Editor, false)];
         assert_eq!(users.iter().map(|user| is_last_owner(&users, user)).collect::<Vec<_>>(), [true, false, false]);
         assert!(!is_last_owner(&[users[0].clone(), user(4, Role::Owner, false)], &users[0]));
-        assert_eq!((cells(&users[1], 5)[1].text.as_str(), cells(&users[0], 5)[2].text.as_str()), ("Owner, disabled", "Now"));
+        assert_eq!((cells(&users[1], 5)[1].text.as_str(), cells(&users[0], 5)[6].text.as_str()), ("Owner, disabled", "Now"));
+        assert_eq!(account_text(&users[2]), "Member: Map, Lore");
     }
 }

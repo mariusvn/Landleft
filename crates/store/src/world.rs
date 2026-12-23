@@ -1,11 +1,12 @@
 use crate::edit::Edit;
-use crate::people::Role;
+use crate::people::{self, Role};
 use crate::query::Db;
 use crate::types::{now, Revision};
-use crate::{dictionary, restore, saved_view, schema, styles, Error, Result};
+use crate::{dictionary, lore, restore, saved_view, schema, styles, Error, Result};
 use rusqlite::{Connection, OpenFlags};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::Duration;
 
 /// Read connections kept ready between two requests.
@@ -13,7 +14,7 @@ const IDLE_READERS: usize = 8;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Those that older worlds receive when they are opened.
-const LATER_TABLES: [&str; 4] = [styles::TABLES, dictionary::TABLES, saved_view::TABLES, restore::TABLES];
+const LATER_TABLES: [&str; 6] = [styles::TABLES, dictionary::TABLES, saved_view::TABLES, restore::TABLES, lore::TABLES, people::TABLES];
 
 /// How SQLite can undo what was not committed.
 pub(crate) enum Journal {
@@ -64,6 +65,10 @@ pub struct Settings {
 pub struct World {
     path: PathBuf,
     id: String,
+    /// Tables that a file nobody may write lacks: each connection makes them for itself, empty, so that it can still be read.
+    tables_beside: String,
+    /// What SQLite says of the last writing by another program.
+    others_version: AtomicI64,
     // closed first: only a connection that writes, if it is the last one, puts the journal back into the file
     readers: Mutex<Vec<Db>>,
     writer: Mutex<Db>,
@@ -133,11 +138,26 @@ impl World {
         if header("user_version")? > schema::VERSION {
             return Err(Error::TooNew(path.into()));
         }
-        let world = World { path: path.into(), id: db.setting("id")?, writer: Mutex::new(db), readers: Mutex::new(Vec::new()) };
+        let id = db.setting("id")?;
+        let mut world = World { path: path.into(), id, tables_beside: String::new(), others_version: AtomicI64::new(0), writer: Mutex::new(db), readers: Mutex::new(Vec::new()) };
         // an import that was cut short leaves the other journal
         world.set_journal(Journal::Wal)?;
-        lock(&world.writer).0.execute_batch(&LATER_TABLES.concat())?;
+        world.tables_beside = add_later_tables(&lock(&world.writer))?;
+        world.has_changed_elsewhere();
         Ok(world)
+    }
+
+    /// Whether another program wrote in the file since the last call, such as `landleft users`. Costs a few microseconds. Never waits:
+    /// while this program writes, the answer comes with a later call.
+    pub fn has_changed_elsewhere(&self) -> bool {
+        let writer = match self.writer.try_lock() {
+            Ok(writer) => writer,
+            Err(TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(TryLockError::WouldBlock) => return false,
+        };
+        // it only counts what other connections write, and all of ours but this one only read
+        let version = writer.0.pragma_query_value(None, "data_version", |row| row.get::<_, i64>(0));
+        version.is_ok_and(|version| self.others_version.swap(version, Ordering::Relaxed) != version)
     }
 
     /// Returns false, and changes nothing, while a snapshot is open.
@@ -209,7 +229,11 @@ impl World {
         let idle = lock(&self.readers).pop();
         let db = match idle {
             Some(db) => db,
-            None => connect(&self.path, OpenFlags::SQLITE_OPEN_READ_ONLY, 16384)?,
+            None => {
+                let db = connect(&self.path, OpenFlags::SQLITE_OPEN_READ_ONLY, 16384)?;
+                db.0.execute_batch(&self.tables_beside)?;
+                db
+            }
         };
         db.0.execute_batch("BEGIN")?;
         // SQLite takes the picture at the first read, not at BEGIN
@@ -221,6 +245,35 @@ impl World {
     pub fn write(&self) -> Result<Edit<'_>> {
         Edit::begin(lock(&self.writer))
     }
+}
+
+/// Gives what to do on each other connection when the file cannot be written.
+fn add_later_tables(db: &Db) -> Result<String> {
+    let add = || -> Result<()> {
+        people::add_rights(db)?;
+        Ok(db.0.execute_batch(&LATER_TABLES.concat())?)
+    };
+    match add() {
+        Err(Error::Sqlite(e)) if e.sqlite_error_code() == Some(rusqlite::ErrorCode::ReadOnly) => {}
+        added => return added.map(|()| String::new()),
+    }
+    if !db.0.is_autocommit() {
+        db.0.execute_batch("ROLLBACK")?;
+    }
+    let mut beside = String::new();
+    for statement in LATER_TABLES.concat().split(';').map(str::trim).filter(|statement| !statement.is_empty()) {
+        let name = statement.split_once("EXISTS ").and_then(|(_, rest)| rest.split(['(', ' ']).next()).unwrap_or_default();
+        if db.first("SELECT 1 FROM sqlite_schema WHERE name=?", [name], |_| Ok(()))?.is_none() {
+            // an index goes where its table is
+            beside += &statement.replacen("CREATE TABLE", "CREATE TEMP TABLE", 1);
+            beside += ";";
+        }
+    }
+    if beside.contains(" user_right(") {
+        beside += people::FIRST_RIGHTS;
+    }
+    db.0.execute_batch(&beside)?;
+    Ok(beside)
 }
 
 fn not_a_world(e: Error, path: &Path) -> Error {

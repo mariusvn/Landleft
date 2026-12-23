@@ -88,7 +88,9 @@ impl App {
 
 fn on_map(app: &mut App, ui: &mut Ui, response: &Response, view: &MapView) {
     let ctx = ui.ctx().clone();
-    if app.mode == Action::ModeInspect && response.clicked_by(PointerButton::Primary) && let Some(spot) = app.pointed {
+    // in the Lore tab, the panels are for the notes
+    let is_wanted = app.layout != Layout::Lore || app.layouts[app.layout as usize].state(Panel::Object as usize).open;
+    if is_wanted && app.mode == Action::ModeInspect && response.clicked_by(PointerButton::Primary) && let Some(spot) = app.pointed {
         app.tools.object_panel.goes_below = ui.input(|input| input.modifiers.alt);
         app.tools.object_panel.picking = app.read_objects_at(&ctx, *view, spot);
     }

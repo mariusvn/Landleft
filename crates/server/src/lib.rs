@@ -6,6 +6,7 @@
 //!   recognise some of them. Only the login page is translated.
 //! - `/presets.xml` tells editors the world's own tags.
 //! - With `Extras::tiles`, it also shows the map: tiles, and a page for browsers. Those are waited for without a thread.
+//! - With `Extras::guests`, other landleft join the world at `/session`, on the same port, see `joining`.
 //! - Keys, tokens and passwords never reach a log or `Server::visitors`.
 
 mod access;
@@ -15,6 +16,7 @@ mod changesets;
 mod document;
 mod door;
 mod guarded;
+mod joining;
 mod login;
 mod oauth;
 mod page;
@@ -31,7 +33,7 @@ pub use door::{Door, ShutBecause};
 pub use changesets::{closed_at, MAX_CHANGES};
 pub use secure::Certificate;
 pub use upload::Uploaded;
-pub use login::{add_user, create_key, disconnect, is_key_of, needs_no_password, set_password, take_back_key, PasswordError, MIN_PASSWORD};
+pub use login::{add_user, check_name, create_key, disconnect, hash_new_password, is_key_of, needs_no_password, set_password, take_back_key, PasswordError, MIN_PASSWORD};
 
 use axum::body::{to_bytes, Body};
 use axum::extract::{ConnectInfo, Request, State};
@@ -40,16 +42,17 @@ use axum::serve::ListenerExt;
 use door::Doorman;
 use guarded::{Guarded, LONGEST_SILENCE, MOST_CONNECTIONS};
 use http_body_util::BodyExt;
+use hyper::upgrade::OnUpgrade;
 use i18n::tr;
 use request::{Answer, Call, Refusal, MAX_UPLOAD};
 use secure::SecureListener;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 use store::World;
 use tokio::runtime::Runtime;
 use tokio::sync::oneshot;
-use tokio::task::JoinHandle;
+use tokio::task::{JoinHandle, JoinSet};
 
 pub(crate) const VERSION: &str = include_str!("../../../VERSION").trim_ascii();
 
@@ -128,6 +131,9 @@ pub(crate) struct Shared {
     pub tiles: Option<Arc<map::Tiles>>,
     pub live: tiles::Live,
     pub on_upload: Option<Listener>,
+    pub guests: Option<Arc<session::Guests>>,
+    /// The connections of guests, which axum no longer knows of. None once the server stops: nobody comes in any more.
+    pub joined: Mutex<Option<JoinSet<()>>>,
     pub is_secure: bool,
 }
 
@@ -141,6 +147,8 @@ pub struct Extras {
     pub tiles: Option<Arc<map::Tiles>>,
     /// Called after each upload, once `tiles` know of it, on the thread that answers the editor: it must not wait.
     pub on_upload: Option<Listener>,
+    /// Those of the session of the same world. Without them, no other landleft can join it.
+    pub guests: Option<Arc<session::Guests>>,
     /// With it, only HTTPS is spoken.
     pub certificate: Option<Certificate>,
     /// For tests: the rules of `Reach::Network`, but only this computer is heard, so that no firewall asks the user.
@@ -162,6 +170,8 @@ impl Shared {
             live: Default::default(),
             is_secure: extras.certificate.is_some(),
             on_upload: extras.on_upload,
+            guests: extras.guests,
+            joined: Mutex::new(Some(JoinSet::new())),
         }
     }
 
@@ -206,6 +216,9 @@ impl Server {
             tiles.on_change(move |change| shared.upgrade().inspect(|shared| shared.live.tell(change)).is_some());
         }
         runtime.spawn(tiles::keep_pages_alive(shared.clone()));
+        if let Some(guests) = &shared.guests {
+            runtime.spawn(joining::sweep(guests.clone()));
+        }
         let service = axum::Router::new().fallback(serve).with_state(shared.clone()).into_make_service_with_connect_info::<SocketAddr>();
         let (ask_to_stop, stopping) = oneshot::channel::<()>();
         let listener = {
@@ -284,7 +297,8 @@ impl Server {
         }
     }
 
-    /// Lets the requests in progress finish, for a few seconds at most. Not from async code: it waits.
+    /// Lets the requests in progress finish, for a few seconds at most, and tells the guests that it stops. Not from async code: it
+    /// waits.
     pub fn stop(mut self) {
         self.shut_down();
     }
@@ -297,9 +311,20 @@ impl Server {
         }
         // they would last as long as their page is open
         self.shared.live.close();
-        if let Some(serving) = self.serving.take() {
-            let _ = runtime.block_on(async { tokio::time::timeout(STOP_TIME, serving).await });
+        let joined = self.shared.joined.lock().unwrap_or_else(PoisonError::into_inner).take();
+        if let Some(guests) = &self.shared.guests {
+            guests.close(session::line::Reason::Stopping);
         }
+        let serving = self.serving.take();
+        let end = async {
+            if let Some(serving) = serving {
+                let _ = serving.await;
+            }
+            if let Some(mut joined) = joined {
+                while joined.join_next().await.is_some() {}
+            }
+        };
+        let _ = runtime.block_on(async { tokio::time::timeout(STOP_TIME, end).await });
         runtime.shutdown_timeout(STOP_TIME);
     }
 }
@@ -350,10 +375,11 @@ async fn work<T: Send + 'static>(task: impl FnOnce() -> T + Send + 'static) -> R
 }
 
 async fn serve(State(shared): State<Arc<Shared>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, request: Request) -> Response<Body> {
-    let (head, body) = request.into_parts();
+    let (mut head, body) = request.into_parts();
+    let upgrade = head.extensions.remove::<OnUpgrade>();
     let call = Call::new(&head, peer.ip());
     let received = activity::Received::new(&call);
-    let mut answer = answer(shared.clone(), call, body).await;
+    let mut answer = answer(shared.clone(), call, body, upgrade).await;
     shared.activity.log(received, answer.status().as_u16());
     let headers = answer.headers_mut();
     // a page of another site must not get the world by loading it as something else
@@ -365,7 +391,7 @@ async fn serve(State(shared): State<Arc<Shared>>, ConnectInfo(peer): ConnectInfo
 }
 
 /// The answer, but for what all of them say.
-async fn answer(shared: Arc<Shared>, call: Call, body: Body) -> Response<Body> {
+async fn answer(shared: Arc<Shared>, call: Call, body: Body, upgrade: Option<OnUpgrade>) -> Response<Body> {
     // before who asks: they may be unknown here for this very reason
     if call.header(WORLD).is_some_and(|expected| expected != shared.world.id()) {
         discard(body).await;
@@ -376,6 +402,7 @@ async fn answer(shared: Arc<Shared>, call: Call, body: Body) -> Response<Body> {
         Ok(call) => match tiles::address(&call.path) {
             Some(address) => tiles::tile(shared, call, address).await,
             None if call.path == ["live"] => tiles::live(shared, call).await,
+            None if call.path == ["session"] => joining::join(shared, call, upgrade).await,
             None => work(move || respond(&shared, &call)).await.unwrap_or_else(Answer::from).map(Body::from),
         },
         Err(refusal) => api::open_to_sites(refusal.into()).map(Body::from),
@@ -413,7 +440,7 @@ async fn discard(mut body: Body) {
 
 /// The world that answers (`World::id`): the same address may serve another one tomorrow. An editor that sends it back is
 /// refused if it speaks to another world than it believes, so that no edit lands in the wrong one.
-const WORLD: HeaderName = HeaderName::from_static("landleft-world");
+const WORLD: HeaderName = HeaderName::from_static(session::WORLD);
 
 pub(crate) fn respond(shared: &Shared, call: &Call) -> Answer {
     let path: Vec<&str> = call.path.iter().map(String::as_str).collect();

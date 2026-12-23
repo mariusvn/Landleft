@@ -89,7 +89,9 @@ fn a_world_from_its_making_to_its_server() {
     let (code, text, error) = run(&["users", &other, "disable", "mvan"], "");
     assert!(code == 1 && text.is_empty() && error.contains("the last owner"), "{error}");
     let (_, text, error) = run(&["users", &other], "");
-    assert!(text.lines().count() == 2 && text.contains("alice") && text.contains("Viewer") && error.is_empty(), "{text} {error}");
+    assert!(text.lines().count() == 2 && text.contains("alice") && text.contains("Member, only looks") && error.is_empty(), "{text} {error}");
+    let (code, text, error) = run(&["users", &other, "rights", "alice", "lore,styles"], "");
+    assert!(code == 0 && text.trim() == "alice is now: Member: Lore, Styles", "{text} {error}");
     assert!(run(&["info", &world], "").1.contains("2 nodes, 1 ways, 0 relations"));
     let tiles = path("town.pmtiles");
     let (code, text, error) = run(&["export", &world, &tiles, "--zoom", "0-2"], "");

@@ -6,13 +6,30 @@ use crate::types::{now, Millis};
 use crate::{Error, Result};
 use rusqlite::Row;
 
+/// Made when the world is opened, also in those that were there before: each with `IF NOT EXISTS`. `Right::Map` is not there:
+/// it is what tells an editor from a viewer, for the programs that only know roles.
+pub(crate) const TABLES: &str = "CREATE TABLE IF NOT EXISTS user_right(user INTEGER, name TEXT, PRIMARY KEY(user, name)) WITHOUT ROWID;";
+
+/// See `add_rights`.
+pub(crate) const FIRST_RIGHTS: &str = "INSERT OR IGNORE INTO user_right SELECT id, 'lore' FROM user WHERE role='editor';";
+
+/// To be called before `TABLES`: the editors of a world made before there were rights may write its lore. Only once, or it would
+/// come back to those it was taken from.
+pub(crate) fn add_rights(db: &Db) -> Result<()> {
+    if db.first("SELECT 1 FROM sqlite_schema WHERE name='user_right'", [], |_| Ok(()))?.is_none() {
+        db.0.execute_batch(&format!("BEGIN IMMEDIATE; {TABLES} {FIRST_RIGHTS} COMMIT"))?;
+    }
+    Ok(())
+}
+
+/// As the file and older programs know people. What a member may do is in `Rights`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Role {
     /// Everything, users included.
     Owner,
-    /// Reads and uploads.
+    /// A member who may upload.
     Editor,
-    /// Reads.
+    /// A member who may not.
     Viewer,
 }
 
@@ -26,9 +43,62 @@ impl Role {
             Role::Viewer => "viewer",
         }
     }
+}
 
-    pub fn may_upload(self) -> bool {
-        self != Role::Viewer
+/// What someone needs to change something. Everybody may look at everything.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Right {
+    /// Uploading from an editor.
+    Map,
+    /// Writing notes and documents.
+    Lore,
+    /// Styles, dictionary, saved views.
+    Styles,
+    /// Undoing a changeset, restore points.
+    History,
+    /// The world's properties, accounts, the server: for owners, it cannot be ticked.
+    Ownership,
+}
+
+impl Right {
+    /// Those a member may be given.
+    pub const TICKS: [Right; 4] = [Right::Map, Right::Lore, Right::Styles, Right::History];
+
+    pub fn word(self) -> &'static str {
+        match self {
+            Right::Map => "map",
+            Right::Lore => "lore",
+            Right::Styles => "styles",
+            Right::History => "history",
+            Right::Ownership => "ownership",
+        }
+    }
+}
+
+/// The ticks of a member, in the order of `Right::TICKS`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Rights([bool; 4]);
+
+impl Rights {
+    pub const NONE: Rights = Rights([false; 4]);
+    pub const ALL: Rights = Rights([true; 4]);
+    /// Those of a new member: `Map` and `Lore`.
+    pub const NEW: Rights = Rights([true, true, false, false]);
+
+    pub fn has(self, right: Right) -> bool {
+        self.0.get(right as usize).copied().unwrap_or(false)
+    }
+
+    pub fn with(mut self, right: Right, is_ticked: bool) -> Rights {
+        if let Some(tick) = self.0.get_mut(right as usize) {
+            *tick = is_ticked;
+        }
+        self
+    }
+
+    /// Of a member who has them.
+    pub fn role(self) -> Role {
+        if self.has(Right::Map) { Role::Editor } else { Role::Viewer }
     }
 }
 
@@ -37,6 +107,8 @@ pub struct User {
     pub id: i64,
     pub name: String,
     pub role: Role,
+    /// An owner has them all. Who may do what is for `session::may` to say.
+    pub rights: Rights,
     /// Hash; None: no password was set.
     pub password: Option<String>,
     pub disabled: bool,
@@ -46,6 +118,7 @@ pub struct User {
 
 pub struct NewUser<'a> {
     pub name: &'a str,
+    /// Gives the rights that go with it, see `Edit::set_role`.
     pub role: Role,
     pub password: Option<&'a str>,
 }
@@ -58,12 +131,19 @@ pub struct Token {
     pub purpose: String,
 }
 
-const USERS: &str = "SELECT u.id, u.name, u.role, u.password, u.disabled, u.created, u.last_visit";
+const USERS: &str = "SELECT u.id, u.name, u.role, u.password, u.disabled, u.created, u.last_visit, (SELECT group_concat(r.name) FROM user_right r WHERE r.user=u.id)";
 
 fn user(row: &Row) -> Result<User> {
     let role = row.get_ref(2)?.as_str().map_err(rusqlite::Error::from)?;
     let role = Role::ALL.into_iter().find(|known| known.code() == role).ok_or_else(|| Error::Damaged(format!("role {role}")))?;
-    Ok(User { id: row.get(0)?, name: row.get(1)?, role, password: row.get(3)?, disabled: row.get(4)?, created: row.get(5)?, last_visit: row.get(6)? })
+    let ticked = row.get::<_, Option<String>>(7)?.unwrap_or_default();
+    let may = |right: Right| match (role, right) {
+        (Role::Owner, _) => true,
+        (_, Right::Map) => role == Role::Editor,
+        _ => ticked.split(',').any(|word| word == right.word()),
+    };
+    let rights = Right::TICKS.into_iter().fold(Rights::NONE, |rights, right| rights.with(right, may(right)));
+    Ok(User { id: row.get(0)?, name: row.get(1)?, role, rights, password: row.get(3)?, disabled: row.get(4)?, created: row.get(5)?, last_visit: row.get(6)? })
 }
 
 impl Db {
@@ -87,7 +167,7 @@ impl Db {
     }
 
     pub fn token(&self, hash: &[u8]) -> Result<Option<Token>> {
-        self.first(&format!("{USERS}, t.purpose FROM token t JOIN user u ON u.id = t.user WHERE t.hash=?"), [hash], |row| Ok(Token { user: user(row)?, purpose: row.get(7)? }))
+        self.first(&format!("{USERS}, t.purpose FROM token t JOIN user u ON u.id = t.user WHERE t.hash=?"), [hash], |row| Ok(Token { user: user(row)?, purpose: row.get(8)? }))
     }
 }
 
@@ -97,11 +177,27 @@ impl Edit<'_> {
             return Err(Error::UserExists(new.name.into()));
         }
         self.0.execute("INSERT INTO user(name, role, password, created) VALUES(?, ?, ?, ?)", (new.name, new.role.code(), new.password, now()))?;
-        Ok(self.0.last_insert_rowid())
+        let user = self.0.last_insert_rowid();
+        self.set_role(user, new.role)?;
+        Ok(user)
     }
 
+    /// With the rights that go with it: an editor gets those of a new member, a viewer none.
     pub fn set_role(&mut self, user: i64, role: Role) -> Result<()> {
+        self.write_rights(user, role, if role == Role::Editor { Rights::NEW } else { Rights::NONE })
+    }
+
+    /// Makes them a member who may do this and nothing else.
+    pub fn set_rights(&mut self, user: i64, rights: Rights) -> Result<()> {
+        self.write_rights(user, rights.role(), rights)
+    }
+
+    fn write_rights(&mut self, user: i64, role: Role, rights: Rights) -> Result<()> {
         self.0.execute("UPDATE user SET role=? WHERE id=?", (role.code(), user))?;
+        self.0.execute("DELETE FROM user_right WHERE user=?", [user])?;
+        for right in Right::TICKS.into_iter().filter(|&right| right != Right::Map && rights.has(right)) {
+            self.0.execute("INSERT INTO user_right VALUES(?, ?)", (user, right.word()))?;
+        }
         self.check_owner()
     }
 

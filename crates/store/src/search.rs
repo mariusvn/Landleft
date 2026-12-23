@@ -9,6 +9,13 @@ use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 /// Parts of the numbers read at once; numbers are not spread evenly.
 const PARTS: i64 = 256;
 
+/// Small letters without accents.
+pub fn fold(text: &str) -> String {
+    let is_accent = |c: char| ('\u{300}'..='\u{36f}').contains(&c);
+    let plain = icu_normalizer::DecomposingNormalizerBorrowed::new_nfd().normalize(text).chars().filter(|&c| !is_accent(c)).collect::<String>();
+    plain.to_lowercase().replace('œ', "oe").replace('æ', "ae").replace('’', "'")
+}
+
 impl World {
     /// Shows every visible object that has this key, with this value if one is given, on several threads and in no order,
     /// until `visit` answers false.

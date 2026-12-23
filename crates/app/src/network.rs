@@ -250,7 +250,7 @@ mod tests {
 
     #[test]
     fn an_owner_without_a_password_keeps_the_door_closed() {
-        let user = |role, password: Option<&str>, disabled| User { id: 1, name: String::new(), role, password: password.map(str::to_string), disabled, created: 0, last_visit: None };
+        let user = |role, password: Option<&str>, disabled| User { id: 1, name: String::new(), role, rights: Default::default(), password: password.map(str::to_string), disabled, created: 0, last_visit: None };
         assert!(without_password(&[user(Role::Owner, Some("hash"), false), user(Role::Owner, None, false)]).is_some());
         // they cannot log in at all
         assert!(without_password(&[user(Role::Owner, Some("hash"), false), user(Role::Owner, None, true), user(Role::Editor, None, false)]).is_none());

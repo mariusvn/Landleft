@@ -9,6 +9,8 @@ publish = false
 bzip2 = "0.6"
 flate2 = "1"
 i18n = { workspace = true }
+# letters without their accents; idna already brings it
+icu_normalizer = "2"
 osmpbf = "0.3"
 quick-xml = "0.42"
 rayon = "1"

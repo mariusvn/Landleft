@@ -52,7 +52,8 @@ fn move_with_mouse(view: &mut MapView, ui: &Ui, response: &Response, mode: Actio
         // egui waits a few points to tell a drag from a click: they count too
         view.pan(if response.drag_started() { response.total_drag_delta().unwrap_or_default() } else { response.drag_delta() });
     }
-    if let Some(at) = response.hover_pos() {
+    // also over what tools put on the map
+    if let Some(at) = ui.input(|input| input.pointer.hover_pos()).filter(|_| ui.rect_contains_pointer(response.rect)) {
         for event in ui.input(|input| input.events.clone()) {
             match event {
                 Event::MouseWheel { unit: MouseWheelUnit::Point, delta, .. } => view.zoom_to(view.zoom + delta.y as f64 / POINTS_PER_LEVEL, at),

@@ -2,6 +2,7 @@
 
 use crate::action::Action;
 use crate::app::App;
+use crate::panels::Layout;
 use crate::timeline::date_text;
 use crate::tool::Tool;
 use crate::world_styles::WorldStyles;
@@ -28,8 +29,14 @@ pub const TOOL: Tool = Tool {
         Action::DiscardStyle,
         Action::OpenStyleFile,
     ],
-    run: |app, ctx, action| app.run_style_action(ctx, action),
+    run: |app, ctx, action| match action {
+        Action::Undo | Action::Redo if app.layout == Layout::Lore => app.undo_lore(ctx, action),
+        _ => app.run_style_action(ctx, action),
+    },
     unavailable: |app, action| {
+        if app.layout == Layout::Lore && matches!(action, Action::Undo | Action::Redo) {
+            return app.lore_undo_unavailable(action);
+        }
         let Some(styles) = app.styles() else { return Some(tr!("Open a world first")) };
         match action {
             Action::Undo if !styles.can_undo() => Some(tr!("Nothing to undo")),

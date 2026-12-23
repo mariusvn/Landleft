@@ -1,0 +1,71 @@
+//! What a window may ask of an open world, what it may change, and the only place that checks rights.
+//!
+//! - `Host` is the session of a world: one for each world that is open, whoever looks at it.
+//! - `Local` is one window that speaks to it from the same program. Asking never waits: `Local::ask` and `Local::change` give an
+//!   `Asked`, to be looked at at each frame.
+//! - `Remote` is the window of a guest: the same, over a line that may break (`line`). On the host's side, `Guests` gives each of them a
+//!   `Local`.
+//! - A `Question` and a `Change` are plain data that own what they hold, and so are their answers: they must be able to travel.
+//!   Each says itself which right it needs and how the host answers it, in the file of what it is about.
+//! - What several people write at once does not go through changes: see `live` for how it travels, `Documents` for the window's side.
+//! - Everyone changes their own password: it needs no right, and has its own way in, see `password`.
+//! - A change can only write through the `Edit` it is given, once the right was checked in that same transaction.
+
+mod accounts;
+mod asking;
+#[cfg(test)]
+mod bad_line;
+mod check;
+mod content;
+mod copy;
+mod documents;
+mod failures;
+mod guests;
+mod host;
+mod keeper;
+pub mod line;
+mod live;
+#[cfg(test)]
+mod live_tests;
+mod local;
+mod password;
+mod reaching;
+mod remote;
+mod lore;
+mod right;
+mod saved_views;
+pub mod scram;
+mod session;
+mod shape;
+mod tickets;
+mod windows;
+pub mod wire;
+
+pub use accounts::{ChangeAccount, ReadAccounts};
+pub use asking::Travels;
+pub use content::{read_entry, LiveEntry, LiveNote, LiveText, LoreValue};
+pub use copy::{LiveCopy, Move, Unsent};
+pub use documents::Documents;
+pub use failures::{Failures, Source, WrongPassword};
+pub use guests::{protocol, Guests, LineKind, Seat, LINE, RECEIVED, SITTING, WORLD};
+pub use host::{Change, Host, Identity, Person, Question};
+pub use live::{Again, Cursor, DocumentKey, Myself, News, Opened, Place, Present, Say, Shared, Spot};
+pub use local::{Asked, Local};
+pub use password::{new_password, NewPassword, PasswordOffer, WINDOW_PURPOSE};
+pub use reaching::{Address, Refused};
+pub use remote::{Connection, Over, Remote};
+pub use lore::{
+    AddLoreDocuments, AddLoreNote, FindLore, Lore, LoreId, LoreText, LoreToExport, MoveLoreDocument, ReadLore, ReadLoreNote, ReadLoreTexts, ReadLoreVersion, ReadLoreVersions, RemoveLore,
+    MOST_LORE_HITS,
+};
+pub use right::{may, right_name, Refusal};
+pub use saved_views::{DrawSavedView, FindSights, KeepSavedViews, ReadSavedViews, SAVED_VIEW_PICTURE};
+pub use session::Session;
+pub use tickets::Tickets;
+
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+/// What is behind these locks is replaced whole: a thread that panicked left nothing half done.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}

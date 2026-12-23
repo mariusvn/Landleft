@@ -77,6 +77,13 @@ pub fn short_date_text(at: Millis) -> String {
     }
 }
 
+/// The same after other words: "today 16:38".
+pub fn date_in_a_sentence(at: Millis) -> String {
+    let date = short_date_text(at);
+    let mut letters = date.chars();
+    letters.next().map_or(String::new(), |first| first.to_lowercase().chain(letters).collect())
+}
+
 /// "2 minutes ago" for what is recent.
 pub fn ago_text(at: Millis) -> String {
     match (store::now() - at) / 60_000 {
@@ -87,23 +94,40 @@ pub fn ago_text(at: Millis) -> String {
     }
 }
 
-/// The part of the axis that shows, in milliseconds: first and last moments.
-type Span = (f64, f64);
+/// The part of an axis that shows: first and last moments. In milliseconds here, in years in the Chronicle.
+pub type Span = (f64, f64);
 
 /// A minute from an end to the other.
 const SHORTEST_SPAN: f64 = 60_000.0;
 
 /// `factor` times as long, where what is at `anchor` (0 to 1 along the axis) stays there; never out of `whole`.
-fn zoomed(span: Span, whole: Span, factor: f64, anchor: f64) -> Span {
-    let length = ((span.1 - span.0) * factor).max(SHORTEST_SPAN).min(whole.1 - whole.0);
+pub fn zoomed(span: Span, whole: Span, factor: f64, anchor: f64, shortest: f64) -> Span {
+    let length = ((span.1 - span.0) * factor).max(shortest).min(whole.1 - whole.0);
     let first = span.0 + (span.1 - span.0 - length) * anchor;
     moved((first, first + length), whole, 0.0)
 }
 
-fn moved(span: Span, whole: Span, by: f64) -> Span {
+pub fn moved(span: Span, whole: Span, by: f64) -> Span {
     let length = span.1 - span.0;
     let first = (span.0 + by).min(whole.1 - length).max(whole.0);
     (first, first + length)
+}
+
+/// What the wheel and the right button do to the part of an axis that shows. The panel does not scroll with it.
+pub fn follow_mouse(ui: &Ui, response: &egui::Response, axis: Rect, span: Span, whole: Span, shortest: f64) -> Span {
+    let mut span = span;
+    if let Some(at) = response.hover_pos() {
+        let turned: f32 = ui.input(|input| input.events.iter().map(|event| if let egui::Event::MouseWheel { unit, delta, .. } = event { if *unit == egui::MouseWheelUnit::Point { delta.y / 50.0 } else { delta.y } } else { 0.0 }).sum());
+        if turned != 0.0 {
+            let anchor = ((at.x - axis.left()) / axis.width()).clamp(0.0, 1.0) as f64;
+            span = zoomed(span, whole, (-turned as f64 / 2.0).exp2(), anchor, shortest);
+            ui.ctx().input_mut(|input| input.smooth_scroll_delta = egui::Vec2::ZERO);
+        }
+    }
+    if response.dragged_by(egui::PointerButton::Secondary) {
+        span = moved(span, whole, -(response.drag_delta().x / axis.width()) as f64 * (span.1 - span.0));
+    }
+    span
 }
 
 pub const TOOL: Tool = Tool { panels: &[Panel::Timeline], panel: |app, ui, _| app.timeline(ui), on_world: |app, _| app.tools.timeline = State::default(), ..Tool::NONE };
@@ -151,19 +175,8 @@ impl App {
         let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 58.0), Sense::click_and_drag());
         let axis = Rect::from_min_max(pos2(rect.left() + 14.0, rect.top() + 16.0), pos2(rect.right() - 14.0, rect.bottom() - 18.0));
         let whole = (first.1 as f64, store::now().max(last.1).max(first.1 + 1) as f64);
-        let mut span = self.tools.timeline.span.unwrap_or(whole);
         let along = |at: egui::Pos2| ((at.x - axis.left()) / axis.width()).clamp(0.0, 1.0) as f64;
-        if let Some(at) = response.hover_pos() {
-            let turned: f32 = ui.input(|input| input.events.iter().map(|event| if let egui::Event::MouseWheel { unit, delta, .. } = event { if *unit == egui::MouseWheelUnit::Point { delta.y / 50.0 } else { delta.y } } else { 0.0 }).sum());
-            if turned != 0.0 {
-                span = zoomed(span, whole, (-turned as f64 / 2.0).exp2(), along(at));
-                // the panel does not scroll with it
-                ui.input_mut(|input| input.smooth_scroll_delta = egui::Vec2::ZERO);
-            }
-        }
-        if response.dragged_by(egui::PointerButton::Secondary) {
-            span = moved(span, whole, -(response.drag_delta().x / axis.width()) as f64 * (span.1 - span.0));
-        }
+        let span = follow_mouse(ui, &response, axis, self.tools.timeline.span.unwrap_or(whole), whole, SHORTEST_SPAN);
         let is_whole = span.1 - span.0 >= whole.1 - whole.0;
         self.tools.timeline.span = (!is_whole).then_some(span);
         let x_of = |at: Millis| axis.left() + ((at as f64 - span.0) / (span.1 - span.0)) as f32 * axis.width();
@@ -214,12 +227,12 @@ mod tests {
     #[test]
     fn a_long_history_is_looked_at_closely() {
         let whole = (0.0, 1e9);
-        let half = zoomed(whole, whole, 0.5, 0.25);
+        let half = zoomed(whole, whole, 0.5, 0.25, SHORTEST_SPAN);
         assert_eq!(half, (1.25e8, 6.25e8), "a quarter of the way stays there");
-        assert_eq!((zoomed(half, whole, 8.0, 0.9), zoomed(half, whole, 1e-9, 0.0)), (whole, (1.25e8, 1.25e8 + SHORTEST_SPAN)));
+        assert_eq!((zoomed(half, whole, 8.0, 0.9, SHORTEST_SPAN), zoomed(half, whole, 1e-9, 0.0, SHORTEST_SPAN)), (whole, (1.25e8, 1.25e8 + SHORTEST_SPAN)));
         assert_eq!((moved(half, whole, -1e9), moved(half, whole, 1e9)), ((0.0, 5e8), (5e8, 1e9)));
         // shorter than the shortest
-        assert_eq!(zoomed((5.0, 6.0), (5.0, 6.0), 0.5, 0.5), (5.0, 6.0));
+        assert_eq!(zoomed((5.0, 6.0), (5.0, 6.0), 0.5, 0.5, SHORTEST_SPAN), (5.0, 6.0));
     }
 
     #[test]

@@ -316,7 +316,7 @@ fn users_and_tokens() {
     let token = test.world.read().unwrap().token(b"secret").unwrap().unwrap();
     let tokens = test.world.read().unwrap().tokens_of(alice).unwrap();
     assert_eq!((tokens.len(), tokens[0].0.as_slice(), tokens[0].1.as_str()), (1, b"secret".as_slice(), "oauth:rosm"));
-    assert_eq!((token.user.id, token.purpose.as_str(), token.user.role.may_upload(), token.user.last_visit.is_some()), (alice, "oauth:rosm", true, true));
+    assert_eq!((token.user.id, token.purpose.as_str(), token.user.rights == Rights::NEW, token.user.last_visit.is_some()), (alice, "oauth:rosm", true, true));
     let mut edit = test.world.write().unwrap();
     edit.set_disabled(alice, true).unwrap();
     edit.set_role(alice, Role::Viewer).unwrap();
@@ -324,5 +324,87 @@ fn users_and_tokens() {
     let snapshot = test.world.read().unwrap();
     assert_eq!(snapshot.token(b"secret").unwrap(), None, "a disabled user keeps no way in");
     let alice = snapshot.user_named("ALICE").unwrap().unwrap();
-    assert!(alice.disabled && !alice.role.may_upload());
+    assert!(alice.disabled && alice.rights == Rights::NONE);
+}
+
+#[test]
+fn an_older_world_gets_its_rights_once() {
+    let test = new_world();
+    let mut edit = test.world.write().unwrap();
+    let [alice, bob] = [("alice", Role::Editor), ("bob", Role::Viewer)].map(|(name, role)| edit.add_user(&NewUser { name, role, password: None }).unwrap());
+    edit.commit().unwrap();
+    drop(test.world);
+    let file = rusqlite::Connection::open(&test.path).unwrap();
+    file.execute_batch("DROP TABLE user_right").unwrap();
+    drop(file);
+    let rights = |world: &World| world.read().unwrap().users().unwrap().iter().map(|user| (user.role, user.rights)).collect::<Vec<_>>();
+
+    let world = World::open(&test.path).unwrap();
+    assert_eq!(rights(&world), [(Role::Owner, Rights::ALL), (Role::Editor, Rights::NEW), (Role::Viewer, Rights::NONE)]);
+    let (styles_only, map_only) = (Rights::NONE.with(Right::Styles, true), Rights::NONE.with(Right::Map, true));
+    let mut edit = world.write().unwrap();
+    edit.set_rights(alice, map_only).unwrap();
+    edit.set_rights(bob, styles_only).unwrap();
+    assert!(matches!(edit.set_rights(1, Rights::ALL), Err(Error::LastOwner)));
+    drop(edit);
+    let mut edit = world.write().unwrap();
+    edit.set_rights(alice, map_only).unwrap();
+    edit.set_rights(bob, styles_only).unwrap();
+    edit.commit().unwrap();
+    drop(world);
+    let world = World::open(&test.path).unwrap();
+    assert_eq!(rights(&world)[1..], [(Role::Editor, map_only), (Role::Viewer, styles_only)], "what was unticked stays so");
+}
+
+#[test]
+fn an_older_world_that_cannot_be_written_can_be_read() {
+    let test = new_world();
+    let mut edit = test.world.write().unwrap();
+    edit.add_user(&NewUser { name: "alice", role: Role::Editor, password: None }).unwrap();
+    edit.commit().unwrap();
+    drop(test.world);
+    let file = rusqlite::Connection::open(&test.path).unwrap();
+    // as 0.1.0 made it
+    file.execute_batch("DROP TABLE user_right; DROP TABLE lore_note; DROP TABLE lore_property; DROP TABLE lore_document; DROP TABLE lore_version").unwrap();
+    drop(file);
+    let before = std::fs::metadata(&test.path).unwrap().permissions();
+    let mut read_only = before.clone();
+    read_only.set_readonly(true);
+    std::fs::set_permissions(&test.path, read_only).unwrap();
+
+    let world = World::open(&test.path).unwrap();
+    // two connections: the tables are made for each
+    let (one, other) = (world.read().unwrap(), world.read().unwrap());
+    for snapshot in [&one, &other] {
+        assert_eq!(snapshot.users().unwrap()[1].rights, Rights::NEW);
+        assert_eq!((snapshot.lore_notes().unwrap().len(), snapshot.settings().unwrap().name.is_empty()), (0, false));
+    }
+    drop((one, other));
+    // an administrator writes all the same
+    if std::fs::File::options().write(true).open(&test.path).is_err() {
+        let mut edit = world.write().unwrap();
+        let written = edit.rename_world("another").and_then(|()| edit.commit());
+        assert_eq!(written.unwrap_err().to_string(), "the file is read-only");
+    }
+    drop(world);
+    std::fs::set_permissions(&test.path, before).unwrap();
+}
+
+#[test]
+fn what_another_program_writes_is_noticed() {
+    let test = new_world();
+    assert!(!test.world.has_changed_elsewhere());
+    // another name each time: SQLite writes nothing when nothing changes
+    let write = |world: &World, name: &str| {
+        let mut edit = world.write().unwrap();
+        edit.rename_world(name).unwrap();
+        edit.commit().unwrap();
+    };
+    write(&test.world, "ours");
+    assert!(!test.world.has_changed_elsewhere(), "by this one");
+    // as another program would
+    let other = World::open(&test.path).unwrap();
+    test.world.has_changed_elsewhere();
+    write(&other, "theirs");
+    assert_eq!([test.world.has_changed_elsewhere(), test.world.has_changed_elsewhere()], [true, false]);
 }

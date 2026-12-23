@@ -1,0 +1,183 @@
+pub const ENTRIES: &[(&str, &str)] = &[
+    ("Note", "Note"),
+    ("Chronicle", "Chronique"),
+    // the types of notes and their properties, in `store::LORE_KINDS`
+    ("Towns", "Villes"),
+    ("Villages", "Villages"),
+    ("Country or region", "Pays ou région"),
+    ("Capital", "Capitale"),
+    ("Government", "Gouvernement"),
+    ("Languages", "Langues"),
+    ("Currency", "Monnaie"),
+    ("Population", "Population"),
+    ("Founded", "Fondation"),
+    ("Name of its people", "Nom de ses habitants"),
+    ("Status", "Statut"),
+    ("County town", "Chef-lieu"),
+    ("Market town", "Bourg"),
+    ("Part of", "Fait partie de"),
+    ("Why it is there", "Raison d'être"),
+    ("Lives from", "Vit de"),
+    ("District", "Quartier"),
+    ("Built from", "Début de la construction"),
+    ("Built to", "Fin de la construction"),
+    ("Character", "Caractère"),
+    ("Building or monument", "Bâtiment ou monument"),
+    ("Use", "Usage"),
+    ("Built", "Construction"),
+    ("Architect", "Architecte"),
+    ("Standing", "Debout"),
+    ("Ruined", "En ruine"),
+    ("Gone", "Disparu"),
+    ("Road or railway", "Route ou voie ferrée"),
+    ("From", "De"),
+    ("To", "À"),
+    ("Opened", "Ouverture"),
+    ("Closed", "Fermeture"),
+    ("Run by", "Exploitant"),
+    ("Nature", "Nature"),
+    ("Kind", "Genre"),
+    ("Lake", "Lac"),
+    ("Mountain", "Montagne"),
+    ("Valley", "Vallée"),
+    ("Forest", "Forêt"),
+    ("Marsh", "Marais"),
+    ("Height (m)", "Hauteur (m)"),
+    ("Length (km)", "Longueur (km)"),
+    ("Where its name comes from", "Origine de son nom"),
+    ("Event", "Événement"),
+    ("What it changed on the map", "Ce qu'il a changé sur la carte"),
+    ("Countries and regions", "Pays et régions"),
+    ("Towns", "Villes"),
+    ("Villages", "Villages"),
+    ("Districts", "Quartiers"),
+    ("Buildings and monuments", "Bâtiments et monuments"),
+    ("Roads and railways", "Routes et voies ferrées"),
+    ("Events", "Événements"),
+    // the list
+    ("The World", "Le monde"),
+    ("Filter notes", "Filtrer les notes"),
+    ("{count} notes", "{count} notes"),
+    ("{count} note", "{count} note"),
+    ("{count} documents", "{count} documents"),
+    ("{count} document", "{count} document"),
+    ("Removed", "Supprimés"),
+    ("Take Back", "Rétablir"),
+    ("Export all documents as .md files, in folders", "Exporter tous les documents en fichiers .md, dans des dossiers"),
+    ("Import .md files into The World", "Importer des fichiers .md dans Le monde"),
+    ("Type", "Type"),
+    // a note
+    ("Choose a note in the list or on the map", "Choisissez une note dans la liste ou sur la carte"),
+    ("This note was removed", "Cette note a été supprimée"),
+    ("this note is not there any more", "cette note n'existe plus"),
+    ("Properties", "Propriétés"),
+    ("Add a Property", "Ajouter une propriété"),
+    ("Name of the property, then Enter", "Nom de la propriété, puis Entrée"),
+    ("not filled in", "non renseigné"),
+    ("not there any more", "n'existe plus"),
+    ("Open this note", "Ouvrir cette note"),
+    ("Change", "Modifier"),
+    ("A year is a whole number, negative before the year 1", "Une année est un nombre entier, négatif avant l'an 1"),
+    ("This is not a number", "Ce n'est pas un nombre"),
+    ("Linked here", "Liées ici"),
+    ("Remove this note", "Supprimer cette note"),
+    ("Export these documents as .md files", "Exporter ces documents en fichiers .md"),
+    ("Import .md files here", "Importer des fichiers .md ici"),
+    ("{name} was removed", "{name} a été supprimé"),
+    ("Takes it back", "Rétablit ce qui a été supprimé"),
+    // its documents
+    ("Documents", "Documents"),
+    ("Document", "Document"),
+    ("Add a document", "Ajouter un document"),
+    ("New document", "Nouveau document"),
+    ("{name}, {when}", "{name}, {when}"),
+    ("Back to the note", "Revenir à la note"),
+    ("Open Large", "Ouvrir en grand"),
+    ("Back to the map (Esc)", "Revenir à la carte (Échap)"),
+    ("Export as a .md file", "Exporter en fichier .md"),
+    ("Remove this document", "Supprimer ce document"),
+    ("Read", "Lire"),
+    ("Write", "Écrire"),
+    ("Date", "Date"),
+    ("around 1280", "vers 1280"),
+    ("Years", "Années"),
+    ("{name} is writing too", "{name} écrit aussi"),
+    ("{count} others are writing", "{count} autres personnes écrivent"),
+    ("Nothing is written here yet", "Rien n'est encore écrit ici"),
+    ("first version", "première version"),
+    ("as many words", "autant de mots"),
+    ("1 word more", "1 mot de plus"),
+    ("1 word less", "1 mot de moins"),
+    ("{count} words more", "{count} mots de plus"),
+    ("{count} words less", "{count} mots de moins"),
+    ("Take This One Back", "Rétablir cette version"),
+    ("This is the document as it is", "C'est le document tel qu'il est"),
+    // its links
+    ("No note is called {name}", "Aucune note ne s'appelle {name}"),
+    ("{link} leads to nothing here", "{link} ne mène à rien ici"),
+    ("Open a Link", "Ouvrir un lien"),
+    ("This link leaves landleft and opens in your browser:", "Ce lien quitte landleft et s'ouvre dans votre navigateur :"),
+    ("Open the Link", "Ouvrir le lien"),
+    // files
+    ("Markdown documents", "Documents Markdown"),
+    ("Where to make the folder of the documents", "Où créer le dossier des documents"),
+    ("There is no document to export", "Il n'y a aucun document à exporter"),
+    ("{count} documents were written in {path}", "{count} documents ont été écrits dans {path}"),
+    ("{count} document was written in {path}", "{count} document a été écrit dans {path}"),
+    ("{count} documents were added to {name}", "{count} documents ont été ajoutés à {name}"),
+    ("{count} document was added to {name}", "{count} document a été ajouté à {name}"),
+    ("{path} is not a text in UTF-8", "{path} n'est pas un texte en UTF-8"),
+    ("Untitled", "Sans titre"),
+    // the Chronicle
+    ("{count} dates, {years}", "{count} dates, {years}"),
+    ("{count} date, {years}", "{count} date, {years}"),
+    ("Nothing has a year yet: give one to an event or to a document", "Rien n'a encore d'année : donnez-en une à un événement ou à un document"),
+    // words that are not in the world file
+    ("{title}: {part}", "{title} : {part}"),
+    ("Not saved", "Non enregistré"),
+    ("Saved as {path}", "Enregistré dans {path}"),
+    ("Save as a File…", "Enregistrer dans un fichier…"),
+    ("Copy All", "Tout copier"),
+    ("Try Again", "Réessayer"),
+    ("Close Anyway", "Fermer quand même"),
+    ("What you wrote is not saved yet", "Ce que vous avez écrit n'est pas encore enregistré"),
+    (
+        "The world file cannot be written: {error}. Copy or save what you want to keep, or try again.",
+        "Impossible d'écrire dans le fichier du monde : {error}. Copiez ou enregistrez ce que vous voulez garder, ou réessayez.",
+    ),
+    (
+        "The world file is busy, after a large upload for instance. landleft goes on as soon as your words are in it.",
+        "Le fichier du monde est occupé, après un gros envoi par exemple. landleft continue dès que votre texte y est.",
+    ),
+    ("{count} changes could not be kept", "{count} modifications n'ont pas pu être gardées"),
+    ("1 change could not be kept", "1 modification n'a pas pu être gardée"),
+    (
+        "Your last changes were not taken: {reason}. Copy or save what you want to keep.",
+        "Vos dernières modifications n'ont pas été prises : {reason}. Copiez ou enregistrez ce que vous voulez garder.",
+    ),
+    (
+        "This was made again from the world file meanwhile, and these words had not arrived. Copy or save what you want to keep.",
+        "Ceci a été refait entre-temps depuis le fichier du monde, et ces mots n'étaient pas arrivés. Copiez ou enregistrez ce que vous voulez garder.",
+    ),
+];
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+    use store::{LoreFieldKind, LORE_KINDS};
+
+    #[test]
+    fn types_of_notes_have_an_icon_and_a_french_name() {
+        let french: HashSet<&str> = crate::french::CATALOGS.iter().flat_map(|entries| entries.iter()).map(|entry| entry.0).collect();
+        let mut icons = HashSet::new();
+        for kind in LORE_KINDS {
+            // panics if Casing has none of this name
+            ui::icons::svg(kind.icon);
+            assert!(icons.insert(kind.icon) && french.contains(kind.name) && french.contains(kind.group), "{}", kind.word);
+            for field in kind.fields {
+                let choices = if let LoreFieldKind::Choice(choices) = field.kind { choices } else { &[] };
+                assert!(french.contains(field.name) && choices.iter().all(|choice| french.contains(choice.1)), "{}: {}", kind.word, field.word);
+            }
+        }
+    }
+}

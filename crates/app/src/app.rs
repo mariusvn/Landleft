@@ -21,7 +21,7 @@ use ui::splash::{self, RecentFile};
 use ui::{bars, icons, theme};
 
 /// The modes of the left palette, in order.
-const MODES: [Action; 6] = [Action::ModeInspect, Action::ModeStylePicker, Action::ModeCompare, Action::ModeZoom, Action::ModeMeasure, Action::ModeArea];
+const MODES: [Action; 7] = [Action::ModeInspect, Action::ModeStylePicker, Action::ModeCompare, Action::ModeZoom, Action::ModeMeasure, Action::ModeArea, Action::ModeNewNote];
 
 /// What `World::import` reads.
 const OSM_EXTENSIONS: [&str; 5] = ["osm", "pbf", "xml", "gz", "bz2"];
@@ -29,6 +29,8 @@ const OSM_EXTENSIONS: [&str; 5] = ["osm", "pbf", "xml", "gz", "bz2"];
 pub struct App {
     pub tools: tool::States,
     pub world: Option<OpenWorld>,
+    /// What is being written in it, by this window and by others.
+    pub live: session::Documents,
     /// A world being opened or filled.
     job: Option<Job>,
     /// Closed worlds that still finish a picture.
@@ -48,7 +50,7 @@ pub struct App {
     pub pending: Vec<Action>,
     pub layout: Layout,
     /// Indexed by `Layout as usize`: each layout keeps its own panels.
-    pub layouts: [Panels; 3],
+    pub layouts: [Panels; 4],
     /// Only the map and the status bar.
     panels_hidden: bool,
     /// One of `MODES`.
@@ -81,6 +83,7 @@ impl App {
         let mut app = App {
             tools: Default::default(),
             world: None,
+            live: Default::default(),
             job: None,
             closing: Vec::new(),
             recent_worlds: Vec::new(),
@@ -206,9 +209,16 @@ impl App {
             Action::LayoutWatch => self.show_layout(Layout::Watch),
             Action::LayoutStyle => self.show_layout(Layout::Style),
             Action::LayoutHistory => self.show_layout(Layout::History),
+            Action::LayoutLore => self.show_layout(Layout::Lore),
             Action::Shortcuts => self.shortcuts_open = !self.shortcuts_open,
             Action::About => self.about_open = true,
-            mode if MODES.contains(&mode) => self.mode = mode,
+            mode if MODES.contains(&mode) => {
+                self.mode = mode;
+                // where the notes are on the map, and the new one in its panel
+                if mode == Action::ModeNewNote && !self.tools.lore.is_overlay_on {
+                    self.show_layout(Layout::Lore);
+                }
+            }
             _ => match Tool::of(action) {
                 Some(tool) => (tool.run)(self, ctx, action),
                 None => unreachable!("{action:?} is said to be built"),
@@ -243,9 +253,11 @@ impl App {
     }
 
     pub fn start(&mut self, ctx: &egui::Context, task: Task, path: PathBuf) {
-        // a file is only filled once nobody reads it
-        let is_open = matches!(task, Task::Import(_)) && self.world.as_ref().is_some_and(|world| world.world.path() == path);
-        if !is_open && self.may_leave(Leaving::OpenAnother(task.clone(), path.clone())).is_err() {
+        // a file is only filled once nobody reads it, and a world has one session: it closes first
+        let is_open = matches!(task, Task::Import(_) | Task::Open) && self.world.as_ref().is_some_and(|world| world.world.path() == path);
+        let leaving = Leaving::OpenAnother(task.clone(), path.clone());
+        let may_leave = if is_open && matches!(task, Task::Import(_)) { self.wait_for_words(leaving) } else { self.may_leave(leaving) };
+        if may_leave.is_err() {
             return;
         }
         self.status = None;
@@ -255,6 +267,7 @@ impl App {
     }
 
     fn take_world(&mut self, ctx: &egui::Context) -> Option<OpenWorld> {
+        self.close_documents();
         let mut world = self.world.take()?;
         self.left_views.remember(&world);
         world.server = self.tools.serving.take_server();
@@ -346,7 +359,7 @@ impl App {
                 ui.menu_button(tr!("View"), |ui| self.view_menu(ui)).response,
                 ui.menu_button(tr!("World"), |ui| self.menu_groups(ui, &[&[WorldProperties, TagDictionary], &[CheckProblems, ObjectHistory], &[RestorePoints, NewRestorePoint]])).response,
                 ui.menu_button(tr!("Style"), |ui| self.style_menu(ui)).response,
-                ui.menu_button(tr!("Server"), |ui| self.menu_groups(ui, &[&[ServerSettings, ToggleServer, OpenToNetwork], &[ConnectEditor], &[Users, ActivityLog]])).response,
+                ui.menu_button(tr!("Server"), |ui| self.menu_groups(ui, &[&[ServerSettings, ToggleServer, OpenToNetwork], &[ConnectEditor], &[Users, ActivityLog], &[ChangePassword]])).response,
                 ui.menu_button(tr!("Help"), |ui| self.menu_groups(ui, &[&[Guide, Shortcuts], &[About]])).response,
             ];
             bars::open_menus_on_hover(ui, &titles);
@@ -355,7 +368,7 @@ impl App {
 
     fn file_menu(&mut self, ui: &mut Ui) {
         use Action::*;
-        self.menu_groups(ui, &[&[NewWorld, OpenWorld]]);
+        self.menu_groups(ui, &[&[NewWorld, OpenWorld, JoinWorld]]);
         ui.add_enabled_ui(!self.recent_worlds.is_empty(), |ui| {
             ui.menu_button((bars::menu_icon(None), tr!("Open Recent")), |ui| {
                 for recent in self.recent_worlds.clone() {
@@ -376,6 +389,7 @@ impl App {
         self.menu_choice(ui, FollowEdits, self.tools.follow.is_on);
         ui.menu_button((bars::menu_icon(None), tr!("Overlays")), |ui| {
             ui.checkbox(&mut self.tools.tile_grid.is_shown, tr!("Tile grid"));
+            ui.checkbox(&mut self.tools.lore.is_overlay_on, tr!("Lore"));
         });
         ui.separator();
         ui.menu_button((bars::menu_icon(None), tr!("Mode")), |ui| {
@@ -384,7 +398,7 @@ impl App {
             }
         });
         ui.separator();
-        for (layout, action) in Layout::ALL.into_iter().zip([LayoutWatch, LayoutStyle, LayoutHistory]) {
+        for (layout, action) in Layout::ALL.into_iter().zip([LayoutWatch, LayoutStyle, LayoutHistory, LayoutLore]) {
             self.menu_choice(ui, action, self.layout == layout);
         }
         ui.menu_button((bars::menu_icon(None), tr!("Windows")), |ui| {
@@ -489,6 +503,9 @@ impl App {
             cells.rest(ui, &tr!("The map cannot be drawn: {error}", error = e), theme::ERROR);
             return;
         }
+        if self.status_has_undo() && cells.cell(ui, 60.0, None, tr!("Undo"), theme::LINK, Some(tr!("Takes it back"))).clicked() {
+            self.undo_lore(ui.ctx(), Action::Undo);
+        }
         let (message, is_error) = self.status.clone().unwrap_or_default();
         cells.rest(ui, &message, if is_error { theme::ERROR } else { theme::MENU_TEXT });
     }
@@ -501,6 +518,12 @@ impl App {
         let told = |app: &App| (app.pointed, app.world.as_ref().map(|world| (world.view, world.pictures.drawing)));
         let told_before = told(self);
         self.pointed = None;
+        if self.world.is_some() && self.is_document_large() {
+            if let Some(world) = &mut self.world {
+                world.follow_changes();
+            }
+            return self.large_document(ui);
+        }
         match &mut self.world {
             Some(world) => {
                 let (response, pointed) = map_ui::show(world, ui, self.mode, &mut self.zoom_box);
@@ -627,6 +650,7 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         ui::startup::begin_frame(&ctx);
+        self.hear_news();
         log::debug!("frame at {:.4} s, the one before took {:.1} ms", ctx.input(|input| input.time), frame.info().cpu_usage.unwrap_or_default() * 1e3);
         let typing = ctx.egui_wants_keyboard_input() || self.command_palette.is_some() || ctx.memory(|memory| memory.top_modal_layer().is_some());
         if !typing && let Some(action) = self.keymap.pressed(&ctx) {
@@ -645,9 +669,12 @@ impl eframe::App for App {
         ui::panels::drop_overlay(self, &ctx);
         // after the map: a world that arrives knows the size it gets
         self.receive_world(&ctx);
-        if let Some(path) = ctx.input(|input| input.raw.dropped_files.iter().find_map(|file| file.path.clone())) {
+        let dropped: Vec<PathBuf> = ctx.input(|input| input.raw.dropped_files.iter().filter_map(|file| file.path.clone()).collect());
+        if self.world.is_some() && dropped.iter().any(|path| crate::lore::is_document(path)) {
+            self.import_lore(&ctx, dropped.into_iter().filter(|path| crate::lore::is_document(path)).collect());
+        } else if let Some(path) = dropped.first() {
             self.welcome = None;
-            self.open_file(&ctx, &path);
+            self.open_file(&ctx, path);
         }
         let mut palette = self.command_palette.take();
         self.pending.extend(ui::palette::show(&ctx, &mut palette, &self.keymap, |action: Action| (action.icon(), self.unavailable(action).is_none())));
@@ -670,6 +697,7 @@ impl eframe::App for App {
             // a few frames first: icons load and panels settle
             screenshot.end_frame(&ctx, script_done && ctx.cumulative_frame_nr() > 8);
         }
+        self.say_changes();
     }
 
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
@@ -697,6 +725,7 @@ impl eframe::App for App {
     /// Worlds are closed before the program ends: each is then a single file.
     fn on_exit(&mut self) {
         self.job = None;
+        self.close_documents();
         drop(self.tools.serving.take_server());
         self.tools.serving.wait_for_stop();
         self.world = None;

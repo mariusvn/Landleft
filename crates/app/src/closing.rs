@@ -97,6 +97,10 @@ impl App {
         let is_exit = std::mem::take(&mut serving.closing.is_exit);
         let choice = closing(serving.closing.when_closed, serving.closing.may_hide(), is_exit, serving.is_on(), !serving.editors().is_empty());
         if choice == Closing::Close {
+            if self.wait_for_words(Leaving::CloseWindow).is_err() {
+                self.tools.serving.closing.is_exit = is_exit;
+                ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            }
             return;
         }
         ctx.send_viewport_cmd(ViewportCommand::CancelClose);
@@ -143,6 +147,10 @@ impl App {
             }
             Choice::Stop => {
                 self.tools.serving.stop();
+                // what is not saved is asked about in the window
+                if self.live.unsafe_changes() > 0 {
+                    ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+                }
                 ctx.send_viewport_cmd(ViewportCommand::Close);
             }
         }

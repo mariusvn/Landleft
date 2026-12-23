@@ -9,6 +9,7 @@ use ui::keymap::parse_shortcut;
 pub enum Action {
     NewWorld,
     OpenWorld,
+    JoinWorld,
     DuplicateWorld,
     Import,
     Export,
@@ -30,12 +31,14 @@ pub enum Action {
     LayoutWatch,
     LayoutStyle,
     LayoutHistory,
+    LayoutLore,
     ModeInspect,
     ModeStylePicker,
     ModeCompare,
     ModeZoom,
     ModeMeasure,
     ModeArea,
+    ModeNewNote,
     EditInRosm,
     WorldProperties,
     TagDictionary,
@@ -49,12 +52,14 @@ pub enum Action {
     PublishStyle,
     DiscardStyle,
     OpenStyleFile,
+    CopyDraftAddress,
     ServerSettings,
     ToggleServer,
     OpenToNetwork,
     ConnectEditor,
     Users,
     ActivityLog,
+    ChangePassword,
     Guide,
     Shortcuts,
     About,
@@ -80,6 +85,7 @@ impl Action {
                 | LayoutWatch
                 | LayoutStyle
                 | LayoutHistory
+                | LayoutLore
                 | ModeInspect
                 | ModeStylePicker
                 | ModeCompare
@@ -120,6 +126,9 @@ impl Action {
             ObjectHistory => icon!("history"),
             ToggleServer => icon!("cloud-sync"),
             ConnectEditor => icon!("plugin"),
+            JoinWorld => icon!("plugin"),
+            ChangePassword => icon!("lock"),
+            ModeNewNote => icon!("pin"),
             Users => icon!("user"),
             Guide => icon!("help"),
             Shortcuts => icon!("keyboard"),
@@ -131,16 +140,17 @@ impl Action {
 
 impl ui::keymap::Action for Action {
     const ALL: &'static [Action] = &[
-        NewWorld, OpenWorld, DuplicateWorld, Import, Export, SaveImage, CloseWorld, Exit, Undo, Redo, CopyCoordinates, Search, CommandPalette, Preferences, ZoomIn, ZoomOut,
-        ZoomWorld, GoToCoordinates, FollowEdits, HidePanels, LayoutWatch, LayoutStyle, LayoutHistory, ModeInspect, ModeStylePicker, ModeCompare, ModeZoom, ModeMeasure, ModeArea,
-        EditInRosm, WorldProperties, TagDictionary, CheckProblems, ObjectHistory, RestorePoints, NewRestorePoint, NewStyle, ImportStyle, ExportStyle, PublishStyle, DiscardStyle,
-        OpenStyleFile, ServerSettings, ToggleServer, OpenToNetwork, ConnectEditor, Users, ActivityLog, Guide, Shortcuts, About,
+        NewWorld, OpenWorld, JoinWorld, DuplicateWorld, Import, Export, SaveImage, CloseWorld, Exit, Undo, Redo, CopyCoordinates, Search, CommandPalette, Preferences, ZoomIn, ZoomOut,
+        ZoomWorld, GoToCoordinates, FollowEdits, HidePanels, LayoutWatch, LayoutStyle, LayoutHistory, LayoutLore, ModeInspect, ModeStylePicker, ModeCompare, ModeZoom, ModeMeasure, ModeArea,
+        ModeNewNote, EditInRosm, WorldProperties, TagDictionary, CheckProblems, ObjectHistory, RestorePoints, NewRestorePoint, NewStyle, ImportStyle, ExportStyle, PublishStyle, DiscardStyle,
+        OpenStyleFile, CopyDraftAddress, ServerSettings, ToggleServer, OpenToNetwork, ConnectEditor, Users, ActivityLog, ChangePassword, Guide, Shortcuts, About,
     ];
 
     fn label(self) -> &'static str {
         i18n::translate(match self {
             NewWorld => "New World…",
             OpenWorld => "Open World…",
+            JoinWorld => "Join a World…",
             DuplicateWorld => "Duplicate World…",
             Import => "Import…",
             Export => "Export…",
@@ -162,12 +172,14 @@ impl ui::keymap::Action for Action {
             LayoutWatch => "Watch Layout",
             LayoutStyle => "Style Layout",
             LayoutHistory => "History Layout",
+            LayoutLore => "Lore Layout",
             ModeInspect => "Inspect",
             ModeStylePicker => "Style Picker",
             ModeCompare => "Compare",
             ModeZoom => "Zoom",
             ModeMeasure => "Measure",
             ModeArea => "Area",
+            ModeNewNote => "New Note",
             EditInRosm => "Edit in rosm",
             WorldProperties => "World Properties…",
             TagDictionary => "Tag Dictionary…",
@@ -181,12 +193,14 @@ impl ui::keymap::Action for Action {
             PublishStyle => "Publish",
             DiscardStyle => "Discard Changes",
             OpenStyleFile => "Open the Text File",
+            CopyDraftAddress => "Copy Draft Address",
             ServerSettings => "Server…",
             ToggleServer => "Start or Stop the Server",
             OpenToNetwork => "Open to My Network",
             ConnectEditor => "Connect an Editor…",
             Users => "Users…",
             ActivityLog => "Activity Log",
+            ChangePassword => "Change My Password…",
             Guide => "Guide",
             Shortcuts => "Keyboard Shortcuts",
             About => "About landleft",
@@ -213,12 +227,14 @@ impl ui::keymap::Action for Action {
             ("Ctrl+1", LayoutWatch),
             ("Ctrl+2", LayoutStyle),
             ("Ctrl+3", LayoutHistory),
+            ("Ctrl+4", LayoutLore),
             ("S", ModeInspect),
             ("I", ModeStylePicker),
             ("C", ModeCompare),
             ("Z", ModeZoom),
             ("M", ModeMeasure),
             ("A", ModeArea),
+            ("L", ModeNewNote),
             ("E", EditInRosm),
             ("F1", Shortcuts),
         ]

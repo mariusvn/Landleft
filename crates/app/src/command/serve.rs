@@ -50,8 +50,8 @@ pub fn run(serve: Serve) -> Outcome {
     let certificate = serve.certificate.as_ref().map(|(chain, key)| Certificate::read(chain, key)).transpose()?;
     let is_secure = certificate.is_some();
     let style = serve.style.as_deref().map(read_style).transpose()?;
+    let _claim = serve.world.exists().then(|| claim::claim(&serve.world)).transpose()?;
     let world = Arc::new(World::open(&serve.world)?);
-    let _claim = claim::note_if_open(&serve.world);
     let usual = TileLimits::default();
     let limits = TileLimits { file: tile_file(), cores: serve.cores.unwrap_or(usual.cores), memory: serve.tile_memory.map_or(usual.memory, |megabytes| megabytes << 20), ..usual };
     let tiles = Arc::new(Tiles::with(world.clone(), style, Fonts::usual(), Icons::default(), limits)?);

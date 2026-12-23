@@ -6,6 +6,7 @@ use crate::view::{self, MapView, Spot, LAST_ZOOM};
 use crate::world_styles::WorldStyles;
 use egui::Color32;
 use map::{Fonts, Icons, Style, TileLimits, Tiles};
+use session::{Host, Identity, Session};
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 use store::{Area, Base, Changeset, ChangesetFilter, Counts, Millis, Revision, Settings, World};
@@ -76,10 +77,12 @@ pub struct OpenWorld {
     /// Only while the world closes: its server stops before the file does.
     pub server: Option<server::Server>,
     // before the file, which they hold too
+    /// What the window asks and changes: it speaks for whoever is in front of this computer.
+    pub session: Session,
     pub styles: WorldStyles,
     pub tiles: Arc<Tiles>,
     pub world: Arc<World>,
-    pub claim: Claim,
+    _claim: Claim,
     pub name: String,
     pub base: Base,
     /// Where it opens the first time.
@@ -104,10 +107,15 @@ impl OpenWorld {
     pub fn open(path: &Path, ctx: &egui::Context) -> Result<OpenWorld, String> {
         // SQLite only says that it cannot
         std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let claim = claim::claim(path)?;
         let open = || -> store::Result<OpenWorld> {
             let world = Arc::new(World::open(path)?);
             let settings = world.read()?.settings()?;
             let content = Content::of(&world)?;
+            let session = Host::open(world.clone())?.join(Identity::Here, {
+                let ctx = ctx.clone();
+                move || ctx.request_repaint()
+            });
             // tests leave the user's own alone
             let limits = TileLimits { file: if cfg!(test) { None } else { crate::command::tile_file() }, ..Default::default() };
             let tiles = Arc::new(Tiles::with(world.clone(), None, Fonts::usual(), Icons::default(), limits)?);
@@ -128,7 +136,7 @@ impl OpenWorld {
             tiles.on_picture(move || ctx.request_repaint());
             let first_view = chosen_view(&settings);
             let (name, base) = (settings.name, settings.base);
-            Ok(OpenWorld { server: None, styles, tiles, claim: claim::claim(path), world, name, base, first_view, content, new_content, past: None, pictures: Pictures::default(), view: None })
+            Ok(OpenWorld { server: None, session: Session::Here(session), styles, tiles, _claim: claim, world, name, base, first_view, content, new_content, past: None, pictures: Pictures::default(), view: None })
         };
         open().map_err(|e| in_words(e, path))
     }

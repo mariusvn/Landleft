@@ -6,6 +6,7 @@ use crate::panels::Panel;
 use crate::view::MapView;
 use egui::{Context, Response, Ui};
 use i18n::tr;
+use session::News;
 
 pub struct Tool {
     /// What it can do: an action no tool runs is shown greyed out.
@@ -28,6 +29,8 @@ pub struct Tool {
     pub on_map: fn(&mut App, &mut Ui, &Response, &MapView),
     /// A world was opened (`App::world` holds it) or is about to be closed (None).
     pub on_world: fn(&mut App, &Context),
+    /// Something changed that this window did not ask about. Also when this window changed it.
+    pub on_news: fn(&mut App, &News),
     /// A screenshot waits for it.
     pub is_busy: fn(&App) -> bool,
     /// Its rows in the Preferences, a grid of two columns.
@@ -49,6 +52,7 @@ impl Tool {
         frame: |_, _| (),
         on_map: |_, _, _, _| (),
         on_world: |_, _| (),
+        on_news: |_, _| (),
         is_busy: |_| false,
         preferences: |_, _| (),
         restore: |_, _| (),
@@ -65,7 +69,7 @@ impl Tool {
 }
 
 /// In the order in which they draw over the map.
-pub static ALL: [Tool; 24] = [
+pub static ALL: [Tool; 27] = [
     crate::timeline::TOOL,
     crate::tile_grid::TOOL,
     crate::styling::TOOL,
@@ -79,6 +83,7 @@ pub static ALL: [Tool; 24] = [
     crate::style_panel::TOOL,
     crate::saved_views::TOOL,
     crate::object_panel::TOOL,
+    crate::lore::TOOL,
     crate::search::TOOL,
     crate::follow::TOOL,
     crate::editor::TOOL,
@@ -89,7 +94,9 @@ pub static ALL: [Tool; 24] = [
     crate::map_image::TOOL,
     crate::export::TOOL,
     crate::users::TOOL,
+    crate::my_password::TOOL,
     crate::guide::TOOL,
+    crate::unsent::TOOL,
 ];
 
 #[derive(Default)]
@@ -110,6 +117,7 @@ pub struct States {
     pub style_panel: crate::style_panel::State,
     pub saved_views: crate::saved_views::State,
     pub object_panel: crate::object_panel::State,
+    pub lore: crate::lore::State,
     pub search: crate::search::State,
     pub follow: crate::follow::State,
     pub editor: crate::editor::State,
@@ -120,7 +128,9 @@ pub struct States {
     pub map_image: crate::map_image::State,
     pub export: crate::export::State,
     pub users: crate::users::State,
+    pub my_password: crate::my_password::State,
     pub guide: crate::guide::State,
+    pub unsent: crate::unsent::State,
 }
 
 #[cfg(test)]

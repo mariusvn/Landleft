@@ -1,1 +1,2 @@
 *.ttf binary
+*.sh text eol=lf

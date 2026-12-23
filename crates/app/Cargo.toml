@@ -11,14 +11,15 @@ osm = { workspace = true }
 ui = { workspace = true }
 map = { path = "../map" }
 server = { path = "../server" }
+session = { path = "../session" }
 store = { path = "../store" }
 eframe = { version = "0.34", default-features = false, features = ["wgpu", "default_fonts", "accesskit", "persistence", "x11", "wayland"] }
 egui = "0.34"
+# its own default features fetch pictures from the web
+egui_commonmark = { version = "0.23", default-features = false, features = ["pulldown_cmark"] }
 egui_extras = { version = "0.34", default-features = false, features = ["svg"] }
 env_logger = "0.11"
 form_urlencoded = "1"
-# letters without their accents; idna already brings it
-icu_normalizer = "2"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 jiff = "1"
 log = "0.4"
