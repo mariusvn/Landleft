@@ -2,7 +2,7 @@
 //! user's computer and can keep no secret, so what protects the code is its verifier (RFC 7636) and the exact address it
 //! is sent to.
 
-use crate::login::{self, LoginError, PROGRAM_PURPOSE};
+use crate::login::{self, Given, LoginError, PROGRAM_PURPOSE};
 use crate::request::{answer, value, Answer, Call, Refusal};
 use crate::Shared;
 use axum::http::{header, HeaderValue, Method, StatusCode};
@@ -11,7 +11,7 @@ use i18n::tr;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::net::IpAddr;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{LazyLock, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use store::xml::escaped;
 use store::User;
@@ -164,8 +164,8 @@ fn read_page(shared: &Shared, call: &Call) -> Result<Answer, Refusal> {
     if !call.is_same_origin() {
         return expired();
     }
-    let page = value(&form, "page").and_then(|page| shared.logins.pages.take(page));
-    let Some(asked) = page.filter(|asked| asked.peer == call.peer) else { return expired() };
+    let page = value(&form, "page").unwrap_or_default();
+    let Some(asked) = shared.logins.pages.take(page).filter(|asked| asked.peer == call.peer) else { return expired() };
     if value(&form, "refuse").is_some() {
         return Ok(redirect(asked.client, asked.state.as_deref(), "error", "access_denied"));
     }
@@ -178,7 +178,7 @@ fn read_page(shared: &Shared, call: &Call) -> Result<Answer, Refusal> {
         }
         None => {
             let name = value(&form, "name").unwrap_or_default().trim();
-            match shared.passwords.check(&db, name, value(&form, "password").unwrap_or_default(), call) {
+            match shared.passwords.check(&db, name, Given::Proof { proof: value(&form, "proof").unwrap_or_default(), message: page }, call) {
                 Ok(user) => user,
                 Err(LoginError::Store(e)) => return Err(e.into()),
                 Err(e) => return login_page(shared, call, asked, name, Some(e)),
@@ -188,6 +188,18 @@ fn read_page(shared: &Shared, call: &Call) -> Result<Answer, Refusal> {
     let granted = Granted { client: asked.client, scope: asked.scope, challenge: asked.challenge, user: user.id, password: user.password };
     Ok(redirect(asked.client, asked.state.as_deref(), "code", &shared.logins.codes.issue(granted)))
 }
+
+/// For the login page, before it proves that it knows the password.
+pub fn salt(shared: &Shared, call: &Call) -> Result<Answer, Refusal> {
+    if call.method != Method::POST {
+        return Ok(method_not_allowed("POST"));
+    }
+    let salt = shared.passwords.salt_for(&*shared.world.read()?, value(&call.form(), "name").unwrap_or_default().trim())?;
+    Ok(answer("text/plain; charset=utf-8", salt.into_bytes()))
+}
+
+/// See `page::SCRIPT`.
+static SCRIPT: LazyLock<String> = LazyLock::new(|| include_str!("page/login.js").replace("\r\n", "\n"));
 
 const STYLE: &str = "
 body{margin:0;min-height:100vh;display:grid;place-items:center;background:#17191c;color:#d3d7dc;font:14px/1.5 'Segoe UI',system-ui,sans-serif}
@@ -214,7 +226,8 @@ fn page(status: StatusCode, title: &str, content: &str, sends_to: &str) -> Answe
     );
     // browsers also apply `form-action` to where the form's answer leads: the program's address must be in it
     let style = BASE64_STANDARD.encode(Sha256::digest(STYLE));
-    let policy = format!("default-src 'none'; style-src 'sha256-{style}'; form-action 'self' {sends_to}; frame-ancestors 'none'; base-uri 'none'");
+    let script = BASE64_STANDARD.encode(Sha256::digest(SCRIPT.as_bytes()));
+    let policy = format!("default-src 'none'; style-src 'sha256-{style}'; script-src 'sha256-{script}'; connect-src 'self'; form-action 'self' {sends_to}; frame-ancestors 'none'; base-uri 'none'");
     let mut answer = answer("text/html; charset=utf-8", html.into_bytes());
     *answer.status_mut() = status;
     let headers = answer.headers_mut();
@@ -242,19 +255,23 @@ fn login_page(shared: &Shared, call: &Call, asked: Asked, name: &str, error: Opt
     let owners: Vec<User> = if call.is_local() { db.users()?.into_iter().filter(login::needs_no_password).collect() } else { Vec::new() };
     let client = asked.client;
     let ticket = shared.logins.pages.issue(asked);
-    let form = format!("<form method=\"post\" action=\"/oauth2/authorize\"><input type=\"hidden\" name=\"page\" value=\"{ticket}\">");
+    let form = |more: &str| format!("<form method=\"post\" action=\"/oauth2/authorize\"{more}><input type=\"hidden\" name=\"page\" value=\"{ticket}\">");
     // a form of their own: Enter in the fields below must not press one of these buttons
     let owner_form = if owners.is_empty() {
         String::new()
     } else {
         let button = |owner: &User| format!("<button class=\"main wide\" name=\"owner\" value=\"{}\">{}</button>", owner.id, escaped(&tr!("Continue as {name}", name = owner.name)));
-        format!("{form}{}</form><hr>", owners.iter().map(button).collect::<String>())
+        format!("{}{}</form><hr>", form(""), owners.iter().map(button).collect::<String>())
     };
+    // the password's field has no name: browsers never send it, even when the script does not run
     let content = format!(
-        "<p>{purpose}</p>{error}{owner_form}{form}\
+        "<p>{purpose}</p>{error}<noscript><p class=\"error\">{no_script}</p></noscript>{owner_form}{form}<input type=\"hidden\" name=\"proof\">\
          <label>{name_label}<input name=\"name\" value=\"{name}\" autocomplete=\"username\" required></label>\
-         <label>{password_label}<input name=\"password\" type=\"password\" autocomplete=\"current-password\" required></label>\
-         <div class=\"buttons\"><button name=\"allow\" value=\"1\"{allow_class}>{allow}</button><button name=\"refuse\" value=\"1\" formnovalidate>{refuse}</button></div></form>",
+         <label>{password_label}<input id=\"password\" type=\"password\" autocomplete=\"current-password\" required></label>\
+         <div class=\"buttons\"><button name=\"allow\" value=\"1\"{allow_class}>{allow}</button><button name=\"refuse\" value=\"1\" formnovalidate>{refuse}</button></div></form><script>{SCRIPT}</script>",
+        SCRIPT = *SCRIPT,
+        form = form(&format!(" id=\"login\" data-rounds=\"{}\" data-working=\"{}\"", login::ROUNDS, escaped(tr!("Logging in…")))),
+        no_script = escaped(tr!("This page needs JavaScript, so that your password is never sent as it is.")),
         purpose = escaped(&purpose),
         error = if error.is_empty() { String::new() } else { format!("<p class=\"error\" role=\"alert\">{}</p>", escaped(&error)) },
         name_label = escaped(tr!("Name")),

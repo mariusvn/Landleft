@@ -182,6 +182,18 @@ pub fn page_of(reply: &Reply) -> String {
     reply.text().split("name=\"page\" value=\"").nth(1).unwrap().split('"').next().unwrap().into()
 }
 
+/// What the login page sends in place of a password: SCRAM-SHA-256.
+pub fn proof(test: &Test, name: &str, password: &str, page: &str) -> String {
+    use aws_lc_rs::{hmac, pbkdf2};
+    let sign = |key: &[u8], message: &[u8]| hmac::sign(&hmac::Key::new(hmac::HMAC_SHA256, key), message);
+    let salt = BASE64_STANDARD.decode(test.post("/oauth2/salt", &[], &[("name", name)]).text()).unwrap();
+    let mut salted = [0; 32];
+    pbkdf2::derive(pbkdf2::PBKDF2_HMAC_SHA256, 600_000.try_into().unwrap(), &salt, password.as_bytes(), &mut salted);
+    let key = sign(&salted, b"Client Key");
+    let signature = sign(aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, key.as_ref()).as_ref(), page.as_bytes());
+    BASE64_STANDARD.encode(key.as_ref().iter().zip(signature.as_ref()).map(|(a, b)| a ^ b).collect::<Vec<u8>>())
+}
+
 /// rosm's own login, with a browser made of a few requests: the owner's button is pressed. Its port is always the same: one
 /// test of a program at most.
 pub fn log_in_with_rosm(test: &Test) -> String {

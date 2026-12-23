@@ -249,13 +249,13 @@ connected now, and what they last did. The Activity Log, for those who want it, 
 
 The address shown is the one to give: 127.0.0.1, that of this computer on its network, or that of the router on the internet, with the
 nearer ones below. For the internet, landleft asks the router to open the port (UPnP), renews it, and closes it with the server; when
-the router does not, it says why. Changing who can reach the server says that the address has changed, there and in Connect an Editor.
+the router does not, it says why. Over the internet, only OAuth 2.0 logs in: neither plain passwords nor personal addresses. Changing who can reach the server says that the address has changed, there and in Connect an Editor.
 
 ### 7.2 Connect an Editor
 A dialog with one page per program, each a short list of steps with values to copy and a **Test** that waits for the first
 request and confirms it:
 - **rosm**: one button;
-- **JOSM**: address, login, where the expert-mode option is, presets, background map;
+- **JOSM**: address, login by OAuth 2.0, where the expert-mode option is, presets, background map;
 - **other programs**: addresses of the tiles, style and presets.
 
 ### 7.3 Users

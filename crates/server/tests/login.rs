@@ -181,14 +181,23 @@ fn josm_logs_in_with_a_password() {
     let policy = opened.header("content-security-policy").unwrap();
     assert!(policy.contains("frame-ancestors 'none'") && policy.contains(&format!("form-action 'self' {JOSM_REDIRECT};")), "{policy}");
     assert_eq!((opened.header("x-frame-options"), opened.header("cache-control")), (Some("DENY"), Some("private, no-store")));
-    let wrong = test.post("/oauth2/authorize", &[ELSEWHERE], &[("page", &page_of(&opened)), ("name", "alice\"><b>"), ("password", "x"), ("allow", "1")]);
+    let wrong = test.post("/oauth2/authorize", &[ELSEWHERE], &[("page", &page_of(&opened)), ("name", "alice\"><b>"), ("proof", "x")]);
     assert!(wrong.text().contains("Wrong name or password.") && wrong.text().contains("value=\"alice&quot;&gt;&lt;b&gt;\""), "{}", wrong.text());
     let page = page_of(&wrong);
-    let fields = [("page", page.as_str()), ("name", " alice "), ("password", PASSWORD), ("allow", "1")];
+    let right = proof(&test, "alice", PASSWORD, &page);
+    let fields = [("page", page.as_str()), ("name", " alice "), ("proof", right.as_str())];
     let done = test.post("/oauth2/authorize", &[ELSEWHERE], &fields);
     assert_eq!(sent_back(&done, JOSM_REDIRECT, "state").as_deref(), Some("a state&more"));
     let code = sent_back(&done, JOSM_REDIRECT, "code").unwrap();
     assert_eq!(test.post("/oauth2/authorize", &[ELSEWHERE], &fields).status, 400, "a page works once");
+    // what someone who listens could send again, on a page of their own; and a password is no proof
+    for proof in [&right, PASSWORD] {
+        let page = page_of(&test.send("GET", &josm_address(&[]), &[ELSEWHERE], ""));
+        let again = test.post("/oauth2/authorize", &[ELSEWHERE], &[("page", &page), ("name", "alice"), ("proof", proof), ("password", PASSWORD)]);
+        assert!(again.text().contains("Wrong name or password."));
+    }
+    let salt = |name: &str| test.post("/oauth2/salt", &[ELSEWHERE], &[("name", name)]).text().to_string();
+    assert!(salt("nobody") == salt("Nobody") && salt("nobody").len() == salt("alice").len() && salt("alice") != salt("nobody"));
 
     let answered = test.post("/oauth2/token", &[ELSEWHERE], &trade(&code, &[]));
     let json = answered.json();
@@ -202,6 +211,21 @@ fn josm_logs_in_with_a_password() {
     edit.set_disabled(alice, true).unwrap();
     edit.commit().unwrap();
     assert_eq!(test.whoami("/api/0.6", &[("Authorization", &bearer)]), Err(401));
+}
+
+#[test]
+fn over_the_internet_only_the_browser_login_works() {
+    let test = start_with(Options { reach: Reach::Internet, ..Default::default() });
+    let alice = test.add("alice", Role::Editor, Some(PASSWORD));
+    let refused = test.send("GET", "/api/0.6/user/details", &[("Authorization", &basic("alice", PASSWORD))], "");
+    assert_eq!((refused.status, refused.header("www-authenticate")), (401, Some("Bearer realm=\"landleft\"")), "no browser asks for a password");
+    let key = server::create_key(&test.world, alice).unwrap();
+    assert_eq!(test.status(&format!("/k/{key}/api/0.6/node/1"), &[]), 403);
+    let page = page_of(&test.send("GET", &josm_address(&[]), &[ELSEWHERE], ""));
+    let proof = proof(&test, "alice", PASSWORD, &page);
+    let code = sent_back(&test.post("/oauth2/authorize", &[ELSEWHERE], &[("page", &page), ("name", "alice"), ("proof", &proof)]), JOSM_REDIRECT, "code").unwrap();
+    let token = test.post("/oauth2/token", &[ELSEWHERE], &trade(&code, &[])).json()["access_token"].as_str().unwrap().to_string();
+    assert_eq!(test.whoami("/api/0.6", &[ELSEWHERE, ("Authorization", &format!("Bearer {token}"))]), Ok("alice".into()));
 }
 
 #[test]

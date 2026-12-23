@@ -339,9 +339,10 @@ Every version is kept, so nothing here needs a backup system.
 
 ### 3.8 Sharing with the group
 - By default the server only answers this computer. **"Open to my network"** is an explicit switch.
-- Roles: owner, editor, viewer. Passwords hashed with Argon2, tokens revocable, attempts limited.
-- **Over the internet, passwords must not travel in clear.** For a home PC: a private network tool such as Tailscale,
-  explained step by step. For a rented server with a domain name: built-in HTTPS certificate.
+- Roles: owner, editor, viewer. Passwords kept as SCRAM-SHA-256 does (600,000 rounds), tokens revocable, attempts limited.
+- **Over the internet, passwords must not travel in clear.** For a home PC: OAuth 2.0 only, and a login page that proves the password
+  instead of sending it. No automatic certificate: it would publish the address of the house. For a rented server with a domain name:
+  built-in HTTPS certificate.
 - A rented server needs no graphics card (3.4).
 
 ---
@@ -412,7 +413,7 @@ Chosen for ease, speed, looks and freedom to customise; every line marked "trial
 | Vector tiles, archives | `fast-mvt`, `pmtiles` | to try in blocks E1 and E3 |
 | HTTP | `axum` | the usual choice; not tried |
 | Several cores | `rayon` | rosm's |
-| Passwords | `argon2` | the usual choice |
+| Passwords | `aws-lc-rs` | already there for HTTPS; what a page without HTTPS can compute too |
 
 Everything is Rust except SQLite, compiled into the program.
 

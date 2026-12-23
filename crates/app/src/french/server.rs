@@ -18,6 +18,8 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Zoom Out", "Zoom arrière"),
     // login page, shown by the browser
     ("Log in", "Se connecter"),
+    ("Logging in…", "Connexion…"),
+    ("This page needs JavaScript, so that your password is never sent as it is.", "Cette page a besoin de JavaScript, pour que votre mot de passe ne soit jamais envoyé tel quel."),
     ("Log in to {world}", "Se connecter à {world}"),
     (
         "{program} will be able to read this world and to change it in your name, as far as your role allows.",

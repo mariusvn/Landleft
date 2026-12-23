@@ -4,6 +4,7 @@ use crate::action::Action;
 use crate::app::App;
 use crate::reading::Reading;
 use egui::{Context, Key, RichText, Ui};
+use server::Reach;
 use i18n::tr;
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
@@ -327,11 +328,15 @@ fn josm_page(app: &mut App, ui: &mut Ui, connecting: &mut ConnectDialog, address
     if let Some(nearer) = app.nearer_addresses() {
         ui.indent("josm_nearer", |ui| dialog::hint(ui, nearer));
     }
-    step(ui, 3, tr!("Just below, choose OAuth 2.0 and authorize JOSM: a page opens in your browser, where you say who you are. Or choose Basic Authentication, with your landleft name and password."));
+    step(ui, 3, tr!("Just below, choose OAuth 2.0 and authorize JOSM: a page opens in your browser, where you say who you are."));
     ui.indent("josm_port", |ui| dialog::hint(ui, tr!("OAuth needs rosm closed: both listen at the same port.")));
     step(ui, 4, tr!("Add the world's own tags under Tagging Presets, and its map under Imagery, as a TMS source."));
     // JOSM never logs in for these
     let readable = match app.chosen_reach() {
+        (Reach::Internet, false) => {
+            ui.indent("josm_no_key", |ui| dialog::hint(ui, tr!("JOSM does not log in for these two: over the internet, they only work if the map can be seen without logging in, which the Server dialog allows.")));
+            None
+        }
         (reach, false) if reach.is_open() => {
             ui.indent("josm_key", |ui| dialog::hint(ui, tr!("JOSM does not log in for these two: they need a personal address.")));
             personal_address(app, ui, connecting, address)
@@ -345,10 +350,22 @@ fn josm_page(app: &mut App, ui: &mut Ui, connecting: &mut ConnectDialog, address
 }
 
 fn other_page(app: &mut App, ui: &mut Ui, connecting: &mut ConnectDialog, address: &str) {
-    ui.label(tr!("Editors log in with a landleft name and password:"));
-    values(ui, "other_address", &[(tr!("Editors"), format!("{address}/api")), (tr!("Tiles"), format!("{address}/{{z}}/{{x}}/{{y}}.png")), (tr!("Presets"), format!("{address}/presets.xml")), (tr!("Browser"), format!("{address}/"))]);
+    let (reach, open_reading) = app.chosen_reach();
+    let only_oauth = reach == Reach::Internet;
+    ui.label(if only_oauth { tr!("Over the internet, editors log in with OAuth 2.0:") } else { tr!("Editors log in with a landleft name and password:") });
+    let mut addresses = vec![(tr!("Editors"), format!("{address}/api"))];
+    if !only_oauth || open_reading {
+        addresses.extend([(tr!("Tiles"), format!("{address}/{{z}}/{{x}}/{{y}}.png")), (tr!("Presets"), format!("{address}/presets.xml")), (tr!("Browser"), format!("{address}/"))]);
+    }
+    values(ui, "other_address", &addresses);
     if let Some(nearer) = app.nearer_addresses() {
         dialog::hint(ui, nearer);
+    }
+    if only_oauth {
+        if !open_reading {
+            dialog::hint(ui, tr!("The map in a browser and the tiles only work there if they can be seen without logging in, which the Server dialog allows."));
+        }
+        return;
     }
     ui.label(tr!("For programs that cannot log in, a personal address:"));
     if let Some(personal) = personal_address(app, ui, connecting, address) {

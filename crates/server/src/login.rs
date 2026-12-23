@@ -1,13 +1,13 @@
 //! Passwords, and the secrets given to programs. The world file only holds hashes of them.
 
 use crate::request::Call;
-use argon2::password_hash::phc::PasswordHash;
-use argon2::{Argon2, PasswordHasher, PasswordVerifier};
+use aws_lc_rs::{hmac, pbkdf2};
 use base64::prelude::*;
 use i18n::tr;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::net::IpAddr;
+use std::num::NonZeroU32;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 use store::{Db, NewUser, Role, User, World};
@@ -19,6 +19,11 @@ pub const PROGRAM_PURPOSE: &str = "oauth:";
 
 /// Characters. Guessing is slowed down, not stopped.
 pub const MIN_PASSWORD: usize = 8;
+
+/// What a guess costs to whoever stole the world file or listened to a login; one second or so in the page of a browser.
+pub const ROUNDS: u32 = 600_000;
+/// Then the salt and the stored key, in base 64.
+const FORMAT: &str = "scram-sha-256$600000$";
 
 /// How long a right password is accepted again without hashing it again.
 const REMEMBERED: Duration = Duration::from_secs(10 * 60);
@@ -56,12 +61,52 @@ impl From<store::Error> for PasswordError {
     }
 }
 
-fn hash_password(password: &str) -> String {
-    Argon2::default().hash_password(password.as_bytes()).expect("the default settings are valid").to_string()
+// Passwords are kept as SCRAM-SHA-256 does (RFC 5802), so that the login page can prove that it knows one without sending
+// it: neither what it sends nor what the world file holds is enough to log in again.
+
+fn sign(key: &[u8], message: &[u8]) -> hmac::Tag {
+    hmac::sign(&hmac::Key::new(hmac::HMAC_SHA256, key), message)
 }
 
-fn is_password(password: &str, hash: &str) -> bool {
-    PasswordHash::new(hash).is_ok_and(|hash| Argon2::default().verify_password(password.as_bytes(), &hash).is_ok())
+fn client_key(password: &str, salt: &[u8], rounds: u32) -> hmac::Tag {
+    let mut salted = [0; 32];
+    pbkdf2::derive(pbkdf2::PBKDF2_HMAC_SHA256, NonZeroU32::new(rounds).expect("not zero"), salt, password.as_bytes(), &mut salted);
+    sign(&salted, b"Client Key")
+}
+
+fn hash_password(password: &str) -> String {
+    let mut salt = [0; 16];
+    getrandom::fill(&mut salt).expect("the system gives random numbers");
+    let stored_key = Sha256::digest(client_key(password, &salt, ROUNDS));
+    format!("{FORMAT}{}${}", BASE64_STANDARD.encode(salt), BASE64_STANDARD.encode(stored_key))
+}
+
+/// The salt and the stored key. None: not a hash of ours.
+fn parts(hash: &str) -> Option<(Vec<u8>, Vec<u8>)> {
+    let (salt, stored_key) = hash.strip_prefix(FORMAT)?.split_once('$')?;
+    Some((BASE64_STANDARD.decode(salt).ok()?, BASE64_STANDARD.decode(stored_key).ok()?))
+}
+
+/// What someone gives to log in.
+#[derive(Clone, Copy)]
+pub enum Given<'a> {
+    Password(&'a str),
+    /// By the login page: SCRAM's proof, and the message it is about. The message must never be accepted twice.
+    Proof { proof: &'a str, message: &'a str },
+}
+
+impl Given<'_> {
+    fn is_right(self, hash: &str) -> bool {
+        let Some((salt, stored_key)) = parts(hash) else { return false };
+        let key = match self {
+            Given::Password(password) => client_key(password, &salt, ROUNDS).as_ref().to_vec(),
+            Given::Proof { proof, message } => {
+                let Some(proof) = BASE64_STANDARD.decode(proof).ok().filter(|proof| proof.len() == 32) else { return false };
+                proof.iter().zip(sign(&stored_key, message.as_bytes()).as_ref()).map(|(a, b)| a ^ b).collect()
+            }
+        };
+        Sha256::digest(key).as_slice() == stored_key
+    }
 }
 
 /// Also logs out every program of this user, and takes back their personal addresses.
@@ -98,7 +143,7 @@ pub fn new_secret() -> String {
     BASE64_URL_SAFE_NO_PAD.encode(bytes)
 }
 
-/// Enough for secrets nobody can guess; passwords need Argon2.
+/// Enough for secrets nobody can guess; passwords need more.
 pub fn hash_secret(secret: &str) -> Vec<u8> {
     Sha256::digest(secret.as_bytes()).to_vec()
 }
@@ -216,17 +261,30 @@ impl Passwords {
         Passwords { salt: new_secret(), verified: Mutex::default(), failures: Mutex::default(), decoy: hash_password(&new_secret()) }
     }
 
-    pub fn check(&self, db: &Db, name: &str, password: &str, call: &Call) -> Result<User, LoginError> {
-        self.check_at(db, name, password, call.peer, call.is_local(), Instant::now())
+    /// The salt the login page needs for this name, in base 64. A name that does not exist gets one too, always the same.
+    // shortcut: until the server restarts, which shows whoever asked before and after that the name is unknown
+    pub fn salt_for(&self, db: &Db, name: &str) -> store::Result<String> {
+        let user = db.user_named(name)?.filter(|user| !user.disabled);
+        let salt = user.and_then(|user| parts(user.password.as_deref()?)).map(|(salt, _)| salt);
+        Ok(BASE64_STANDARD.encode(salt.unwrap_or_else(|| hash_secret(&format!("{}\n{}", self.salt, name.to_ascii_lowercase()))[..16].to_vec())))
     }
 
-    fn check_at(&self, db: &Db, name: &str, password: &str, peer: IpAddr, is_local: bool, now: Instant) -> Result<User, LoginError> {
+    pub fn check(&self, db: &Db, name: &str, given: Given, call: &Call) -> Result<User, LoginError> {
+        self.check_at(db, name, given, call.peer, call.is_local(), Instant::now())
+    }
+
+    fn check_at(&self, db: &Db, name: &str, given: Given, peer: IpAddr, is_local: bool, now: Instant) -> Result<User, LoginError> {
         let user = db.user_named(name)?.filter(|user| !user.disabled);
-        if let Some(user) = user.as_ref().filter(|user| is_local && password.is_empty() && needs_no_password(user)) {
+        if let Some(user) = user.as_ref().filter(|user| is_local && matches!(given, Given::Password("")) && needs_no_password(user)) {
             return Ok(user.clone());
         }
         let hash = user.as_ref().and_then(|user| user.password.as_deref());
-        let fingerprint = hash_secret(&format!("{}\n{}\n{password}", self.salt, hash.unwrap_or_default()));
+        // a proof only works once: its message, new each time, makes its fingerprint useless later
+        let secret = match given {
+            Given::Password(password) => password.to_string(),
+            Given::Proof { proof, message } => format!("{message}\n{proof}"),
+        };
+        let fingerprint = hash_secret(&format!("{}\n{}\n{secret}", self.salt, hash.unwrap_or_default()));
         let is_remembered = || hash.is_some() && lock(&self.verified).get(&fingerprint).is_some_and(|&since| now.duration_since(since) < REMEMBERED);
         // someone already at work is not disturbed by an attack on their name
         if let Some(user) = user.as_ref().filter(|_| is_remembered()) {
@@ -242,7 +300,7 @@ impl Passwords {
         if !wait.is_zero() {
             return Err(LoginError::Wait(wait.as_secs() + 1));
         }
-        let is_right = is_password(password, hash.unwrap_or(&self.decoy));
+        let is_right = given.is_right(hash.unwrap_or(&self.decoy));
         match user.filter(|user| is_right && user.password.is_some()) {
             Some(user) => {
                 for source in &sources {
@@ -286,6 +344,20 @@ mod tests {
     }
 
     #[test]
+    fn proofs_are_those_of_the_standard() {
+        // the example of RFC 7677
+        let message = "n=user,r=rOprNGfwEbeRWgbNEkqO,r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0,s=W22ZaJ0SNY7soEsUEjb6gQ==,i=4096,c=biws,r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0";
+        let salt = "W22ZaJ0SNY7soEsUEjb6gQ==";
+        let stored_key = Sha256::digest(client_key("pencil", &BASE64_STANDARD.decode(salt).unwrap(), 4096));
+        let hash = format!("{FORMAT}{salt}${}", BASE64_STANDARD.encode(stored_key));
+        let given = |proof, message| Given::Proof { proof, message }.is_right(&hash);
+        let proof = "dHzbZapWIk4jUhN+Ute9ytag9zjfMHgsqmmiz7AndVQ=";
+        assert!(given(proof, message));
+        assert!(!given(proof, "another message") && !given("", message) && !given("dHzb", message));
+        assert!(FORMAT.contains(&format!("${ROUNDS}$")));
+    }
+
+    #[test]
     fn failures_are_slowed_down_by_address_and_by_name() {
         let (_directory, world, alice) = new_world();
         set_password(&world, alice, "correct horse").unwrap();
@@ -294,12 +366,12 @@ mod tests {
         let start = Instant::now();
         let at = |seconds: u64| start + Duration::from_secs(seconds);
         let address = |last: u8| IpAddr::from([192, 168, 1, last]);
-        let try_from = |peer: IpAddr, password: &str, now: Instant| passwords.check_at(&db, "Alice", password, peer, false, now);
+        let try_from = |peer: IpAddr, password: &str, now: Instant| passwords.check_at(&db, "Alice", Given::Password(password), peer, false, now);
         for _ in 0..FREE_FAILURES_OF_ADDRESS {
             assert!(matches!(try_from(address(1), "wrong", start), Err(LoginError::Wrong)));
         }
         assert!(matches!(try_from(address(1), "correct horse", start), Err(LoginError::Wait(_))), "not even looked at");
-        assert!(matches!(passwords.check_at(&db, "nobody", "x", address(1), false, start), Err(LoginError::Wait(_))), "whatever the name");
+        assert!(matches!(passwords.check_at(&db, "nobody", Given::Password("x"), address(1), false, start), Err(LoginError::Wait(_))), "whatever the name");
         // the wait gets longer each time
         assert!(matches!(try_from(address(1), "wrong", at(2)), Err(LoginError::Wrong)));
         assert!(matches!(try_from(address(1), "wrong", at(3)), Err(LoginError::Wait(_))));
@@ -322,7 +394,7 @@ mod tests {
         let (_directory, world, alice) = new_world();
         set_password(&world, alice, "correct horse").unwrap();
         let passwords = Passwords::new();
-        let check = |password: &str| passwords.check_at(&world.read().unwrap(), "alice", password, IpAddr::from([10, 0, 0, 1]), false, Instant::now());
+        let check = |password: &str| passwords.check_at(&world.read().unwrap(), "alice", Given::Password(password), IpAddr::from([10, 0, 0, 1]), false, Instant::now());
         assert!(check("correct horse").is_ok() && check("correct horse").is_ok());
         set_password(&world, alice, "battery staple").unwrap();
         assert!(matches!(check("correct horse"), Err(LoginError::Wrong)));
@@ -337,7 +409,7 @@ mod tests {
     fn only_the_owner_does_without_a_password_and_only_here() {
         let (_directory, world, alice) = new_world();
         let passwords = Passwords::new();
-        let check = |name: &str, password: &str, is_local: bool| passwords.check_at(&world.read().unwrap(), name, password, IpAddr::from([127, 0, 0, 1]), is_local, Instant::now()).is_ok();
+        let check = |name: &str, password: &str, is_local: bool| passwords.check_at(&world.read().unwrap(), name, Given::Password(password), IpAddr::from([127, 0, 0, 1]), is_local, Instant::now()).is_ok();
         assert!(check("mvan", "", true));
         assert!(!check("mvan", "", false) && !check("mvan", "guess", true));
         assert!(!check("alice", "", true), "an editor whose password was not set yet");
@@ -354,7 +426,7 @@ mod tests {
             assert!(add_user(&world, name, Role::Editor, password).is_err(), "{name}");
         }
         let passwords = Passwords::new();
-        let tomas = passwords.check_at(&world.read().unwrap(), "tomas", "correct horse", IpAddr::from([10, 0, 0, 1]), false, Instant::now()).unwrap();
+        let tomas = passwords.check_at(&world.read().unwrap(), "tomas", Given::Password("correct horse"), IpAddr::from([10, 0, 0, 1]), false, Instant::now()).unwrap();
         assert_eq!(tomas.role, Role::Viewer);
         let change = |change: &dyn Fn(&mut store::Edit) -> store::Result<()>| {
             let mut edit = world.write()?;
