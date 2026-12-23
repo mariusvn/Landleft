@@ -15,6 +15,8 @@ pub struct TileExport<'a> {
     pub world: &'a World,
     /// None: vector tiles.
     pub style: Option<&'a Style>,
+    /// Those of the world, with those the style came with.
+    pub icons: Icons,
     pub container: Container,
     pub frame: Frame,
     pub first_zoom: u8,
@@ -154,12 +156,12 @@ impl TileExport<'_> {
             let snapshot = self.world.read()?;
             (snapshot.revision, snapshot.settings()?.base)
         };
-        let (fonts, icons, blocks) = (Fonts::usual(), Icons::default(), Mutex::new(blocks));
+        let (fonts, icons, blocks) = (Fonts::usual(), &self.icons, Mutex::new(blocks));
         let next = || blocks.lock().unwrap_or_else(PoisonError::into_inner).next();
         std::thread::scope(|scope| {
             let (give, given) = mpsc::sync_channel(self.cores.max(1));
             for _ in 0..self.cores.max(1) {
-                let (give, next, fonts, icons) = (give.clone(), &next, &fonts, &icons);
+                let (give, next, fonts) = (give.clone(), &next, &fonts);
                 scope.spawn(move || {
                     let mut painter = Painter::new(fonts, icons);
                     while let Some(block) = next() {
@@ -231,7 +233,7 @@ mod tests {
         let style = Style::atlas();
         // from 10° W to 10° E, across the edge of four blocks at zoom 6
         let frame = Frame { min: store::project(100_000_000, -100_000_000), max: store::project(-100_000_000, 100_000_000) };
-        let export = |container, scale| TileExport { world: &world, style: Some(&style), container, frame, first_zoom: 0, last_zoom: 6, scale, cores: 2, credit: Some("© O".into()) };
+        let export = |container, scale| TileExport { world: &world, style: Some(&style), icons: Icons::default(), container, frame, first_zoom: 0, last_zoom: 6, scale, cores: 2, credit: Some("© O".into()) };
         assert_eq!(export(Container::Folder, 1).tiles(), 1 + 4 + 4 + 4 + 4 + 4 + 16);
 
         let mut told = 0;

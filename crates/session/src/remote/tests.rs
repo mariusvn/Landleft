@@ -4,6 +4,7 @@ use super::*;
 use crate::bad_line::BadLine;
 use crate::live_tests::{Dice, Test, Window};
 use crate::reaching::Opened;
+use crate::{AddIcon, ReadIcons, ReadStyles, Shared};
 use crate::{ChangeAccount, ChangeSavedViews, Guests, Host, Local, ReadSavedViews, SavedViewChange, Session};
 use map::MapLook;
 use std::future::Future;
@@ -504,6 +505,21 @@ fn a_guest_gets_what_shows_and_nothing_twice() {
         show(6, 1..5, &known);
         assert!(take(&remote, 1, 16).await.iter().all(is_same));
         assert!(remote.pictures(0).is_empty());
+    });
+}
+
+#[test]
+fn a_guest_receives_the_icons_of_the_world() {
+    run(async {
+        let One { test: _test, near: _near, here, remote } = one().await;
+        here.news();
+        let svg = b"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 9 9'><path d='M0 0h9v9z'/></svg>".to_vec();
+        let name = answer(remote.change(AddIcon { file_name: "Château.svg".into(), svg })).await.unwrap();
+        until("told", || here.news().contains(&News::ReadAgain(Shared::Styles))).await;
+        let names = answer(remote.ask(ReadStyles)).await.unwrap().icons;
+        assert_eq!((names.as_slice(), name.as_str()), (&["my/château".to_string()][..], "my/château"));
+        let read = answer(remote.ask(ReadIcons { names: vec![name.clone(), "my/none".into()] })).await.unwrap();
+        assert!(read[0].0 == name && read[0].1.as_ref().is_some_and(|svg| svg.contains("<path")) && read[1] == ("my/none".to_string(), None));
     });
 }
 

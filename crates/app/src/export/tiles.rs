@@ -65,6 +65,7 @@ fn export_of(order: &Order) -> Result<TileExport<'_>, String> {
     Ok(TileExport {
         world: &order.world,
         style: (choices.kind().word == KIND.word).then_some(&*order.style),
+        icons: order.icons.clone(),
         container: CONTAINERS[choices.format],
         frame: order.frame()?,
         first_zoom: choices.first_zoom,

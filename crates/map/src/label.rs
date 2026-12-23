@@ -91,6 +91,12 @@ fn cells(area: &Rect) -> impl Iterator<Item = (i32, i32)> + use<> {
     columns.flat_map(move |column| rows.clone().map(move |row| (column, row)))
 }
 
+/// The nearest place to `wanted` where what reaches this far on each side is whole in the page; the middle of the page if it is too large.
+fn whole_in(page: Rect, wanted: Point, reach: Vec2) -> Point {
+    let along = |wanted: f64, first: f64, last: f64| if first < last { wanted.clamp(first, last) } else { (first + last) / 2.0 };
+    Point::new(along(wanted.x, page.x0 + reach.x, page.x1 - reach.x), along(wanted.y, page.y0 + reach.y, page.y1 - reach.y))
+}
+
 impl Labels<'_> {
     fn is_free(&self, area: &Rect) -> bool {
         let page = self.page;
@@ -175,8 +181,9 @@ impl Labels<'_> {
         if let Some((icon, (drawing, _))) = drawing.filter(|_| side > 0.0) {
             let half = side / 2.0 + self.scale.pixels;
             // a few pixels aside rather than cut by the edge
-            centre = Point::new(place.x.clamp(self.page.x0 + half, self.page.x1 - half), place.y.clamp(self.page.y0 + half, self.page.y1 - half));
-            if !self.claim(&[Rect::from_center_size(centre, (2.0 * half, 2.0 * half))]) {
+            centre = whole_in(self.page, place, Vec2::new(half, half));
+            // one that is larger than a small picture, such as a sample, still shows
+            if !self.claim(&[Rect::from_center_size(centre, (2.0 * half, 2.0 * half)).intersect(self.page)]) {
                 return;
             }
             self.icon(icon, &drawing, centre, side);
@@ -204,7 +211,7 @@ impl Labels<'_> {
             if 2.0 * half_width > self.page.width() || 2.0 * half_height > self.page.height() {
                 return;
             }
-            let middle = Point::new(wanted.x.clamp(self.page.x0 + half_width, self.page.x1 - half_width), wanted.y.clamp(self.page.y0 + half_height, self.page.y1 - half_height));
+            let middle = whole_in(self.page, wanted, Vec2::new(half_width, half_height));
             if self.claim(&[Rect::from_center_size(middle, (2.0 * half_width, 2.0 * half_height))]) {
                 let path = written.path(Affine::translate((middle.x - across, middle.y - down)));
                 self.ink(path, self.style.rgba(&label.colour), label.halo.as_ref().map(|halo| self.style.rgba(halo)), label.halo_width);

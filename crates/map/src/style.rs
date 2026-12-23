@@ -1,7 +1,8 @@
 //! A style: rules saying "this tag, from this zoom, looks like this". Its text is described in `format`.
 
 use crate::format::Setting;
-use std::collections::HashMap;
+use crate::icon::OWN;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{LazyLock, OnceLock};
 use store::{Base, Geometry, Shape};
 
@@ -436,6 +437,12 @@ rule!(
 );
 
 impl Rule {
+    /// The icons of the world that it draws, by name.
+    pub fn own_icons(&self) -> impl Iterator<Item = &str> {
+        let named = [self.pattern.as_ref().map(|pattern| &pattern.icon), self.symbols.as_ref().map(|symbols| &symbols.icon), self.icon.as_ref().map(|icon| &icon.name)];
+        named.into_iter().flatten().map(String::as_str).filter(|name| name.starts_with(OWN))
+    }
+
     fn colours_mut(&mut self) -> impl Iterator<Item = &mut Colour> {
         let plain = [
             self.fill.as_mut().map(|fill| &mut fill.colour),
@@ -665,6 +672,23 @@ impl Style {
             *uses.entry(ground.paint.clone()).or_default() += 1;
         }
         uses
+    }
+
+    /// As `Rule::own_icons`, of all of them.
+    pub fn own_icons(&self) -> impl Iterator<Item = &str> {
+        self.rules.iter().flat_map(Rule::own_icons)
+    }
+
+    /// Gives other names to the icons it draws, all at once: one may take the name another one leaves.
+    pub fn rename_icons(&mut self, names: &BTreeMap<String, String>) {
+        for rule in &mut self.rules {
+            let named = [rule.pattern.as_mut().map(|pattern| &mut pattern.icon), rule.symbols.as_mut().map(|symbols| &mut symbols.icon), rule.icon.as_mut().map(|icon| &mut icon.name)];
+            for name in named.into_iter().flatten() {
+                if let Some(new) = names.get(name.as_str()) {
+                    name.clone_from(new);
+                }
+            }
+        }
     }
 
     /// Puts a colour everywhere another one is used; how much each lets through stays.

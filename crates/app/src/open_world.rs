@@ -153,7 +153,7 @@ impl OpenWorld {
         let claim = claim::claim(path)?;
         let open = || -> store::Result<OpenWorld> {
             let world = Arc::new(World::open(path)?);
-            let (id, settings, styles) = {
+            let (id, settings, mut styles) = {
                 let db = world.read()?;
                 (world.id().to_string(), db.settings()?, WorldStyles::new(session::styles_of(&db)?))
             };
@@ -167,6 +167,7 @@ impl OpenWorld {
             let limits = TileLimits { file: if cfg!(test) { None } else { crate::command::tile_file() }, ..Default::default() };
             let tiles = Arc::new(Tiles::with(world.clone(), None, Fonts::usual(), Icons::default(), limits)?);
             host.follow(&tiles);
+            styles.icons = tiles.icons().clone();
             tiles.on_picture({
                 let ctx = ctx.clone();
                 move || ctx.request_repaint()

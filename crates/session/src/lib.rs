@@ -26,6 +26,7 @@ pub mod geometry;
 mod guests;
 mod history;
 mod host;
+mod icons;
 mod keeper;
 pub mod line;
 mod live;
@@ -69,6 +70,7 @@ pub use history::{
     WorldContent, MOST_CHANGESETS,
 };
 pub use host::{Change, Host, Identity, Person, Question};
+pub use icons::{AddIcon, ReadIcons, RemoveIcon};
 pub use live::{Again, Applying, Cursor, DocumentKey, LongWork, Myself, News, Opened, Place, Present, Say, Shared, Spot};
 pub use local::{Asked, Local};
 pub use login::{Login, LoginFailure};

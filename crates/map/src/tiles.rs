@@ -109,9 +109,12 @@ struct Look {
 /// The number of the look only the window has.
 const OWN: u32 = 0;
 
-fn kept(text: String, signature: u64, base: Base) -> Option<Arc<disk::Look>> {
+fn kept(style: &Style, icons: &Icons, signature: u64, base: Base) -> Option<Arc<disk::Look>> {
+    let text = style.to_string();
     let mut hasher = DefaultHasher::new();
     (signature, &text, base == Base::Land).hash(&mut hasher);
+    // in a copy of the world, or before it came, a name can draw something else
+    icons.drawings_of(style).iter().for_each(|drawing| drawing.hash(&mut hasher));
     Some(Arc::new(disk::Look { name: format!("{:016x}", hasher.finish()), text }))
 }
 
@@ -159,6 +162,8 @@ struct State {
     /// Those that somebody asks for.
     drafts: Vec<Draft>,
     published: Published,
+    /// Icons of the world that came since the pictures were last looked at.
+    new_icons: Vec<String>,
     /// The style the window asked for; None: the usual one.
     own: Option<Look>,
     /// Number of the look the window shows: a served one if it is the same style.
@@ -217,7 +222,7 @@ impl State {
 
     /// Replaces the styles that are served, by their word in addresses. Gives back the pictures nobody can see any more.
     #[must_use]
-    fn serve(&mut self, styles: Vec<(String, Style)>, signature: u64) -> Vec<Drawn> {
+    fn serve(&mut self, styles: Vec<(String, Style)>, icons: &Icons, signature: u64) -> Vec<Drawn> {
         let mut before = std::mem::take(&mut self.looks);
         for (address, style) in styles {
             let known = before.iter().position(|look| look.address == address).map(|at| before.swap_remove(at));
@@ -234,7 +239,7 @@ impl State {
             );
             self.pictures.iter_mut().filter(|(key, _)| key.look == number).for_each(|(_, drawn)| drawn.picture.is_current = false);
             self.make_due(|key| key.look == number);
-            let kept = kept(style.to_string(), signature, self.base);
+            let kept = kept(&style, icons, signature, self.base);
             self.looks.push(Look { number, address, style: Arc::new(style), version: 0, kept });
         }
         // whoever waits for a style that is no longer there gets the usual one
@@ -448,7 +453,7 @@ impl Tiles {
         Tiles::with(world, style, fonts, icons, TileLimits::default())
     }
 
-    /// `style`: the usual one; None: the styles are those the world has published, and follow them.
+    /// `style`: the usual one; None: the styles are those the world has published, and follow them. `icons`: those of the world join them.
     pub fn with(world: Arc<World>, style: impl Into<Option<Style>>, fonts: Fonts, icons: Icons, limits: TileLimits) -> store::Result<Tiles> {
         let mut hasher = DefaultHasher::new();
         (env!("DRAWING"), fonts.families()).hash(&mut hasher);
@@ -466,6 +471,7 @@ impl Tiles {
         let is_style_given = given.is_some();
         let (moment, base, published, styles) = {
             let snapshot = world.read()?;
+            icons.learn(&snapshot)?;
             let published = snapshot.published()?;
             let styles = given.map_or_else(|| published_styles(&snapshot, published.usual.as_deref()), |style| Ok(given_styles(style)))?;
             (now.map_or_else(|| Moment::now(&snapshot), Ok)?, snapshot.settings()?.base, published, styles)
@@ -476,6 +482,7 @@ impl Tiles {
             last_look: OWN,
             drafts: Vec::new(),
             published,
+            new_icons: Vec::new(),
             own: None,
             window_look: OWN,
             engine: None,
@@ -501,7 +508,7 @@ impl Tiles {
             idle: 0,
             is_closing: false,
         };
-        drop(state.serve(styles, signature));
+        drop(state.serve(styles, &icons, signature));
         let shared = Shared { world, fonts, icons, limits, signature, disk, is_style_given, state: Mutex::new(state), news: Condvar::new(), on_picture: Mutex::new(None), listeners: Mutex::default() };
         Ok(Tiles { shared: Arc::new(shared) })
     }
@@ -514,6 +521,11 @@ impl Tiles {
     /// One of them, by its word in addresses.
     pub fn style(&self, address: &str) -> Option<Arc<Style>> {
         lock(&self.shared.state).look_of(address).map(|look| look.style.clone())
+    }
+
+    /// Those of the program and of the world. A copy follows the world too.
+    pub fn icons(&self) -> &Icons {
+        &self.shared.icons
     }
 
     /// The last revision whose changes were taken into account.
@@ -648,7 +660,7 @@ impl Tiles {
         lock(&self.shared.listeners).push(Box::new(call));
     }
 
-    /// To be called after each upload, and once a style was published.
+    /// To be called after each upload, once a style was published, and once the world has another icon.
     pub fn world_changed(&self) -> store::Result<()> {
         self.shared.world_changed()
     }
@@ -760,6 +772,10 @@ impl Shared {
         };
         let (now, base, areas, published, styles) = {
             let snapshot = self.world.read()?;
+            let new_icons = self.icons.learn(&snapshot)?;
+            if !new_icons.is_empty() {
+                lock(&self.state).new_icons.extend(new_icons);
+            }
             let published = snapshot.published()?;
             let styles = (published != published_before && !self.is_style_given).then(|| published_styles(&snapshot, published.usual.as_deref())).transpose()?;
             (Moment::now(&snapshot)?, snapshot.settings()?.base, snapshot.redrawn_since(before.revision)?, published, styles)
@@ -771,28 +787,32 @@ impl Shared {
             return self.world_changed();
         }
         state.published = published;
-        let is_other_base = base != state.base;
-        if now.revision <= before.revision && !is_other_base && styles.is_none() {
+        // one is only named once it is there, but by hand
+        let new_icons = std::mem::take(&mut state.new_icons);
+        let is_missing_one = |look: &Look| look.style.own_icons().any(|name| new_icons.iter().any(|new| new == name));
+        let has_new_icon = !new_icons.is_empty() && state.looks.iter().chain(&state.own).chain(state.drafts.iter().filter_map(|draft| draft.look.as_ref())).any(is_missing_one);
+        let is_all_old = base != state.base || has_new_icon;
+        if now.revision <= before.revision && !is_all_old && styles.is_none() {
             return Ok(());
         }
         state.base = base;
-        if is_other_base {
+        if is_all_old {
             for look in &mut state.looks {
-                look.kept = kept(look.style.to_string(), self.signature, base);
+                look.kept = kept(&look.style, &self.icons, self.signature, base);
             }
         }
-        let is_everywhere = is_other_base || styles.is_some();
-        let gone = styles.map(|styles| state.serve(styles, self.signature));
+        let is_everywhere = is_all_old || styles.is_some();
+        let gone = styles.map(|styles| state.serve(styles, &self.icons, self.signature));
         let State { looks, own, drafts, viewers, pictures, drawing, .. } = &mut *state;
         let style_of = |number: u32| looks.iter().chain(&*own).chain(drafts.iter().filter_map(|draft| draft.look.as_ref())).find(|look| look.number == number).map(|look| &look.style);
-        // the past does not change, but for the base, which was always what it is now
-        let is_touched = |key: &Key| is_other_base || key.at.is_none() && style_of(key.look).is_some_and(|style| touches(&areas, key.block, style));
+        // the past does not change, but for the base and the icons, which were always what they are now
+        let is_touched = |key: &Key| is_all_old || key.at.is_none() && style_of(key.look).is_some_and(|style| touches(&areas, key.block, style));
         for (key, drawn) in pictures.iter_mut() {
-            drawn.picture.is_current &= drawn.revision >= now.revision && !is_other_base || !is_touched(key);
+            drawn.picture.is_current &= drawn.revision >= now.revision && !is_all_old || !is_touched(key);
         }
         for (key, changed) in drawing.iter_mut() {
             if is_touched(key) {
-                *changed = (*changed).max(if is_other_base { Revision::MAX } else { now.revision });
+                *changed = (*changed).max(if is_all_old { Revision::MAX } else { now.revision });
             }
         }
         for place in viewers.iter_mut().flat_map(|viewed| &mut viewed.blocks) {

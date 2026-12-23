@@ -2,6 +2,7 @@
 //! `DocumentKey::Draft`; the rest goes through the changes of this file.
 
 use crate::host::{Change, Host, Question};
+use crate::icons;
 use crate::live::{DocumentKey, News, Shared};
 use crate::right::Refusal;
 use map::Style;
@@ -29,6 +30,8 @@ pub struct Styles {
     pub served: String,
     /// The one that the window of the host showed last.
     pub shown: Option<String>,
+    /// The names of the icons that the world has of its own, but for those that were removed.
+    pub icons: Vec<String>,
 }
 
 fn read(text: &str, word: &str) -> Style {
@@ -58,7 +61,7 @@ pub fn styles_of(db: &Db) -> store::Result<Styles> {
     }
     all.retain(|style| style.published.is_some() || style.draft.is_some());
     let usual = db.published()?.usual.filter(|usual| all.iter().any(|style| style.word == *usual && style.published.is_some()));
-    Ok(Styles { served: usual.unwrap_or_else(|| all[0].word.clone()), shown: db.shown_style()?, all })
+    Ok(Styles { served: usual.unwrap_or_else(|| all[0].word.clone()), shown: db.shown_style()?, icons: db.icons()?, all })
 }
 
 /// What a draft is made from: the one of the world file, else what was published.
@@ -109,15 +112,23 @@ impl Question for ReadPublication {
 #[derive(Clone, PartialEq, Debug)]
 pub struct AddStyle {
     pub style: Style,
+    /// The icons it brings from another world, by the names it gives them.
+    pub drawings: Vec<(String, String)>,
 }
 
 impl Change for AddStyle {
     type Done = String;
     const RIGHT: Right = Right::Styles;
 
+    fn prepare(self, is_wanted: &(dyn Fn() -> bool + Sync)) -> Result<AddStyle, Refusal> {
+        let drawings = icons::prepare_all(&self.style, self.drawings, is_wanted)?;
+        Ok(AddStyle { style: self.style, drawings })
+    }
+
     fn make(self, edit: &mut Edit, by: &User) -> Result<String, Refusal> {
         let all = styles_of(edit)?.all;
         let mut style = self.style;
+        icons::put_all(edit, &mut style, &self.drawings)?;
         style.name = free_name(&style.name, |name| !all.iter().any(|other| other.draft.as_ref().or(other.published.as_ref()).is_some_and(|other| other.name == name)));
         let word = map::style_word(&style.name);
         let is_free = |word: &String| !all.iter().any(|other| other.word == *word);
@@ -127,6 +138,8 @@ impl Change for AddStyle {
     }
 
     fn committed(host: &Host, _: &String) {
+        // it may have brought icons
+        host.map_changed();
         host.tell(News::ReadAgain(Shared::Styles));
     }
 }

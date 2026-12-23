@@ -2,7 +2,7 @@ use crate::edit::Edit;
 use crate::people::{self, Role};
 use crate::query::Db;
 use crate::types::{now, Revision};
-use crate::{dictionary, lore, restore, saved_view, schema, styles, Error, Result};
+use crate::{dictionary, icon, lore, restore, saved_view, schema, styles, Error, Result};
 use rusqlite::{Connection, OpenFlags};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -14,7 +14,7 @@ const IDLE_READERS: usize = 8;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Those that older worlds receive when they are opened.
-const LATER_TABLES: [&str; 6] = [styles::TABLES, dictionary::TABLES, saved_view::TABLES, restore::TABLES, lore::TABLES, people::TABLES];
+const LATER_TABLES: [&str; 7] = [styles::TABLES, icon::TABLES, dictionary::TABLES, saved_view::TABLES, restore::TABLES, lore::TABLES, people::TABLES];
 
 /// How SQLite can undo what was not committed.
 pub(crate) enum Journal {

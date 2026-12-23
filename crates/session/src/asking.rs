@@ -4,6 +4,7 @@
 
 use crate::local::{Asked, Local};
 use crate::lock;
+use crate::icons::{AddIcon, ReadIcons, RemoveIcon};
 use crate::password::NewPassword;
 use crate::style_tools::{FindRuleOutline, FindRulesUsed, FindUnder, ReadFontFamilies};
 use crate::styles::{AddStyle, PublishStyle, ReadPublication, ReadStyles, RemoveStyle};
@@ -66,14 +67,14 @@ list!(read_question, ask:
     10 ReadLore, 11 ReadLoreNote, 12 ReadLoreVersions, 13 ReadLoreVersion, 14 FindLore, 15 ReadLoreTexts,
     30 ReadObject, 31 FindNear, 32 ReadContent, 33 ReadChangesets, 34 ReadUpload, 35 ReadChangesetObjects, 36 PlanUndo, 37 ReadRestorePoints,
     50 FindObjects, 51 ReadProblems, 52 ReadDictionary, 53 ReadProperties, 54 FindRulesUsed, 55 FindRuleOutline, 56 FindUnder, 57 ReadFontFamilies,
-    70 ReadStyles, 71 ReadPublication,
+    70 ReadStyles, 71 ReadPublication, 72 ReadIcons,
 );
 list!(read_change, change:
     0 ChangeSavedViews,
     10 AddLoreNote, 11 RemoveLore, 12 AddLoreDocuments, 13 MoveLoreDocument,
     30 ApplyUndo, 31 ChangeRestorePoints,
     50 ApplyDictionary, 51 CorrectTag, 52 SetProperties,
-    70 AddStyle, 71 PublishStyle, 72 RemoveStyle,
+    70 AddStyle, 71 PublishStyle, 72 RemoveStyle, 73 AddIcon, 74 RemoveIcon,
 );
 
 wire!(struct AboutWorld {});
@@ -107,9 +108,12 @@ wire!(struct SetProperties { before, after });
 
 wire!(struct ReadStyles {});
 wire!(struct ReadPublication { number });
-wire!(struct AddStyle { style });
+wire!(struct AddStyle { style, drawings });
 wire!(struct PublishStyle { word, style, is_direct });
 wire!(struct RemoveStyle { word });
+wire!(struct AddIcon { file_name, svg });
+wire!(struct RemoveIcon { name });
+wire!(struct ReadIcons { names });
 
 /// The two messages of a new password: a question, then a change. They need no right, see `password`.
 pub(crate) const OFFER_PASSWORD: u8 = 255;

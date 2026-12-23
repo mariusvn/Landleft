@@ -2,8 +2,9 @@
 //! What this window changes shows at once, and joins the live draft a moment later.
 
 use i18n::tr;
-use map::{MapLook, Style};
-use session::{AddStyle, Asked, DocumentKey, Documents, LiveCopy, News, PublishStyle, ReadPublication, ReadStyles, RemoveStyle, Session, Shared, SharedStyle, ShowStyle, Styles};
+use map::{Icons, MapLook, Style};
+use session::{AddStyle, Asked, DocumentKey, Documents, LiveCopy, News, PublishStyle, ReadIcons, ReadPublication, ReadStyles, RemoveStyle, Session, Shared, SharedStyle, ShowStyle, Styles};
+use std::collections::{BTreeSet, HashSet};
 use std::time::{Duration, Instant};
 use store::{Millis, Revision};
 
@@ -67,6 +68,15 @@ pub struct WorldStyles {
     shown: usize,
     /// The word of the style given to who asks for none.
     served: String,
+    /// What the styles can name. From another computer, those of the world come once each.
+    pub icons: Icons,
+    /// The icons that the world has of its own, by name.
+    offered_icons: Vec<String>,
+    /// `version` when the ones that are missing here were last looked for. None: since then, there may be others.
+    icons_looked_for: Option<u64>,
+    reading_icons: Asked<Vec<(String, Option<String>)>>,
+    /// Named by a style, but the world has none of that name.
+    unknown_icons: HashSet<String>,
     /// Another one after each change of what the window shows.
     pub version: u64,
     /// `version` after the last change made in this window.
@@ -105,6 +115,11 @@ impl WorldStyles {
             list,
             shown,
             served: read.served,
+            icons: Icons::default(),
+            offered_icons: read.icons,
+            icons_looked_for: None,
+            reading_icons: Asked::default(),
+            unknown_icons: HashSet::new(),
             version: 0,
             own_version: 0,
             myself: String::new(),
@@ -287,10 +302,55 @@ impl WorldStyles {
         session::free_name(name, |name| !self.list.iter().any(|style| style.style().name == name))
     }
 
-    /// Adds a draft, shown once it is in the world.
-    pub fn add(&mut self, session: &Session, mut style: Style) {
+    /// Adds a draft, shown once it is in the world. `drawings`: the icons it brings from another one.
+    pub fn add(&mut self, session: &Session, mut style: Style, drawings: Vec<(String, String)>) {
         style.name = if style.name.trim().is_empty() { tr!("Style").into() } else { style.name.trim().to_string() };
-        (self.adding, self.add_asked_at) = (session.change(AddStyle { style }), Instant::now());
+        (self.adding, self.add_asked_at) = (session.change(AddStyle { style, drawings }), Instant::now());
+    }
+
+    // ---------------- icons ----------------
+
+    pub fn offered_icons(&self) -> &[String] {
+        &self.offered_icons
+    }
+
+    /// Those that the style on screen names, and that are still on their way.
+    fn missing_icons(&self) -> impl Iterator<Item = &str> {
+        self.style().own_icons().filter(move |name| !self.icons.has(name) && !self.unknown_icons.contains(*name))
+    }
+
+    pub fn is_missing_icons(&self) -> bool {
+        self.missing_icons().next().is_some()
+    }
+
+    fn follow_icons(&mut self, session: &Session) {
+        match self.reading_icons.finished() {
+            Some(Ok(read)) => {
+                let is_shown = read.iter().any(|(name, svg)| svg.is_some() && self.style().own_icons().any(|shown| shown == name));
+                for (name, svg) in read {
+                    match svg {
+                        Some(svg) => self.icons.add_own(&name, &svg),
+                        None => drop(self.unknown_icons.insert(name)),
+                    }
+                }
+                self.version += u64::from(is_shown);
+                self.icons_looked_for = None;
+            }
+            // asked again when the styles are, or when this one changes
+            Some(Err(e)) => log::warn!("reading the icons of the world: {e}"),
+            None => {}
+        }
+        if self.icons_looked_for == Some(self.version) || self.reading_icons.is_running() {
+            return;
+        }
+        self.icons_looked_for = Some(self.version);
+        let offered = self.offered_icons.iter().map(String::as_str).filter(|name| !self.icons.has(name));
+        // first those that show
+        let mut asked = BTreeSet::new();
+        let names: Vec<String> = self.missing_icons().chain(offered).filter(|name| asked.insert(*name)).map(str::to_string).collect();
+        if !names.is_empty() {
+            self.reading_icons = session.ask(ReadIcons { names });
+        }
     }
 
     /// Since when a new one is on its way to the world file. None: there is none. What is changed meanwhile would go to the one before.
@@ -358,6 +418,7 @@ impl WorldStyles {
         if self.is_old && !self.reading.is_running() {
             (self.is_old, self.reading) = (false, session.ask(ReadStyles));
         }
+        self.follow_icons(session);
 
         if !is_mouse_held {
             self.send(live);
@@ -392,7 +453,9 @@ impl WorldStyles {
             is_other_look |= known.style() != style.style();
         }
         let (word, name) = (self.shown().word.clone(), self.shown().label().to_string());
-        (self.list, self.served) = (list, read.served);
+        (self.list, self.served, self.offered_icons) = (list, read.served, read.icons);
+        self.icons_looked_for = None;
+        self.unknown_icons.clear();
         let Some(at) = self.list.iter().position(|style| style.word == word) else {
             self.shown = self.served_at();
             self.show(session);
@@ -406,7 +469,7 @@ impl WorldStyles {
     }
 
     pub fn is_settled(&self) -> bool {
-        let is_reading = self.is_old || self.reading.is_running() || self.older.is_running() || self.added.is_some();
+        let is_reading = self.is_old || self.reading.is_running() || self.older.is_running() || self.added.is_some() || self.reading_icons.is_running();
         let is_writing = self.adding.is_running() || self.removing.is_running() || !self.writes.is_empty() || self.list.iter().any(|style| style.unsent.is_some());
         !is_reading && !is_writing
     }
@@ -561,7 +624,7 @@ mod tests {
         for level in [20, 30] {
             let mut mine = window.styles.style().clone();
             mine.name = "Atlas".into();
-            window.styles.add(&window.session, mine);
+            window.styles.add(&window.session, mine, vec![]);
             window.settle();
             assert_eq!((window.styles.style().name.as_str(), window.styles.shown().word.as_str()), ("Atlas 2", "atlas-2"));
             assert_eq!(window.styles.style().land, Colour::exact([4; 3]), "what was removed under this word does not come back");
@@ -618,7 +681,7 @@ mod tests {
         bob.until(|bob| bob.styles.shown().draft.is_none() && bob.styles.other_writers().is_empty());
 
         // one that leaves while somebody else has it open
-        mine.styles.add(&mine.session, Style::night());
+        mine.styles.add(&mine.session, Style::night(), vec![]);
         mine.settle();
         bob.until(|bob| bob.styles.all().len() == 4);
         bob.choose("night-2");
@@ -681,6 +744,25 @@ mod tests {
         mine.settle();
         mine.styles.step_back(&mut mine.live, false);
         assert_eq!(mine.styles.other_writers(), "");
+    }
+
+    #[test]
+    fn icons_come_to_every_window() {
+        let test = Test::new();
+        let [mut mine, mut bob] = [Identity::Here, Identity::Account(test.bob)].map(|identity| test.window(identity));
+        let svg = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 9 9'><path d='M0 0h9v9z'/></svg>";
+        let mut style = Style::night();
+        style.rules_mut()[0].pattern = Some(map::style::Pattern { icon: "my/mill".into(), ..Default::default() });
+        mine.styles.add(&mine.session, style, vec![("my/mill".into(), svg.into())]);
+        mine.settle();
+        bob.until(|bob| bob.styles.offered_icons() == ["my/mill"] && bob.styles.icons.has("my/mill"));
+        assert_eq!(bob.styles.icons.drawings_of(mine.styles.style()).len(), 1);
+        assert!(test.tiles.icons().has("my/mill") && !mine.styles.is_missing_icons());
+        // one that does not exist is asked for once
+        bob.edit("Rule", |style| style.rules_mut()[0].pattern = Some(map::style::Pattern { icon: "my/none".into(), ..Default::default() }));
+        assert!(bob.styles.is_missing_icons());
+        bob.settle();
+        assert!(!bob.styles.is_missing_icons());
     }
 
     #[test]

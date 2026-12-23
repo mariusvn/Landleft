@@ -721,6 +721,10 @@ impl eframe::App for App {
         let dropped: Vec<PathBuf> = ctx.input(|input| input.raw.dropped_files.iter().filter_map(|file| file.path.clone()).collect());
         if self.world.is_some() && dropped.iter().any(|path| crate::lore::is_document(path)) {
             self.import_lore(&ctx, dropped.into_iter().filter(|path| crate::lore::is_document(path)).collect());
+        } else if self.takes_icons() && dropped.iter().any(|path| crate::rule_panel::is_svg(path)) {
+            self.add_icons(&ctx, dropped.into_iter().filter(|path| crate::rule_panel::is_svg(path)).collect(), None);
+        } else if self.world.is_some() && dropped.iter().any(|path| crate::rule_panel::is_svg(path)) {
+            self.status = Some((tr!("Choose a rule in the Style panel first, then drop the icon again").into(), true));
         } else if let Some(path) = dropped.first() {
             self.welcome = None;
             self.open_file(&ctx, path);

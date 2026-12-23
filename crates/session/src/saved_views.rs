@@ -5,7 +5,7 @@ use crate::live::{News, Shared};
 use crate::right::Refusal;
 use crate::lock;
 use i18n::tr;
-use map::{Fonts, Icons, Image, Painter, Style, View};
+use map::{Fonts, Image, Painter, Style, View};
 use std::sync::Mutex;
 use store::{Edit, Right, SavedView, Sights, User};
 
@@ -59,8 +59,10 @@ impl Question for DrawSavedView {
             shapes.push(shape);
             Ok(())
         })?;
+        let icons = host.icons()?;
         let mut kept = lock(&PAINTER);
-        let mut painter = kept.take().unwrap_or_else(|| Painter::new(&Fonts::usual(), &Icons::default()));
+        let mut painter = kept.take().unwrap_or_else(|| Painter::new(&Fonts::usual(), &icons));
+        painter.use_icons(&icons);
         let picture = painter.draw(&self.style, host.base, view, &shapes, 1);
         *kept = Some(painter);
         Ok(picture)

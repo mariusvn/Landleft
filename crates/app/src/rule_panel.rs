@@ -2,7 +2,10 @@
 
 mod colour;
 mod effects;
+mod own_icons;
 mod size;
+
+pub use own_icons::is_svg;
 
 use crate::app::App;
 use crate::french::rule_name;
@@ -14,7 +17,8 @@ use egui::{pos2, vec2, Id, Rect, Response, Sense, Stroke, Ui};
 use i18n::tr;
 use map::format::{read_conditions, write_conditions};
 use map::style::{Swatch, LAST_ZOOM};
-use map::{Rule, Style};
+use map::{Icons, Rule, Style};
+use own_icons::Wish;
 use session::{Asked, Session};
 use store::Geometry;
 use ui::dialog;
@@ -35,7 +39,8 @@ pub const TOOL: Tool = Tool {
         app.tools.rule_panel = State::default();
         app.tools.samples = Default::default();
     },
-    is_busy: |app| app.tools.samples.is_busy(),
+    frame: |app, _| app.follow_own_icons(),
+    is_busy: |app| app.tools.samples.is_busy() || app.tools.rule_panel.own_icons.is_busy(),
     ..Tool::NONE
 };
 
@@ -50,6 +55,7 @@ pub struct State {
     new_colour: String,
     /// Typed to find an icon.
     icon_filter: String,
+    own_icons: own_icons::State,
     /// Those of the computer that draws the map, asked for the first time they are needed.
     fonts: Option<Vec<String>>,
     asked_fonts: Asked<Vec<String>>,
@@ -71,6 +77,10 @@ impl Around {
 
 struct Editor<'a> {
     style: &'a Style,
+    icons: &'a Icons,
+    /// Those of the world, by name.
+    offered_icons: &'a [String],
+    wish: Option<Wish>,
     /// The rule as others receive it.
     published: Option<&'a Rule>,
     rule_id: String,
@@ -190,6 +200,9 @@ impl App {
         let before = rule.clone();
         let mut editor = Editor {
             style: world.styles.style(),
+            icons: &world.styles.icons,
+            offered_icons: world.styles.offered_icons(),
+            wish: None,
             published: world.styles.shown().published.as_ref().and_then(|style| style.rules().iter().find(|published| published.id == rule.id)),
             rule_id: rule.id.clone(),
             around,
@@ -203,7 +216,7 @@ impl App {
             ui.spacing_mut().item_spacing.y = 0.0;
             editor.show(ui, &mut rule);
         });
-        let swatch = editor.new_swatch.take();
+        let (swatch, wish) = (editor.new_swatch.take(), editor.wish.take());
         if rule != before || swatch.is_some() {
             self.edit_style("Rule", |style| {
                 style.palette.extend(swatch);
@@ -213,6 +226,9 @@ impl App {
             });
         }
         self.zoom_strip(ui, &before.id, around.zoom);
+        if let Some(wish) = wish {
+            self.grant(ui.ctx(), wish);
+        }
     }
 
     /// The same sample at every zoom: a road that becomes too thick at zoom 9 is seen without going there.

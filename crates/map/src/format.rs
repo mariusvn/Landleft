@@ -31,7 +31,18 @@
 //!
 //! Reading loses nothing but blank lines: a comment goes with the colour or the
 //! rule that follows it, or that it is in.
+//!
+//! A file that leaves its world also holds the drawings of the world's own icons that it uses, see `StyleFile`:
+//!
+//! ```text
+//! drawing my/castle
+//! <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+//!   <path fill="#7a4b2a" d="M10 90L10 30L30 30L30 90Z"/>
+//! </svg>
+//! end drawing
+//! ```
 
+use crate::icon::OWN;
 use crate::style::*;
 use i18n::tr;
 use std::collections::HashSet;
@@ -444,6 +455,60 @@ impl Style {
     }
 }
 
+const DRAWING: &str = "drawing";
+const END_OF_DRAWING: &str = "end drawing";
+
+/// A style with the drawings it needs: how it leaves a world and comes into another one. In a world, they are kept once for all its styles.
+#[derive(Clone, PartialEq, Debug)]
+pub struct StyleFile {
+    pub style: Style,
+    /// Icons of the world, by name, as SVG files.
+    pub drawings: Vec<(String, String)>,
+}
+
+impl StyleFile {
+    /// As `Style::parse`. What is in a drawing is not looked at.
+    pub fn parse(text: &str) -> (StyleFile, Vec<StyleError>) {
+        let (mut of_style, mut drawings, mut errors) = (String::new(), Vec::new(), Vec::new());
+        // the drawing being read, and the line where it starts
+        let mut open: Option<(String, usize, Vec<&str>)> = None;
+        for (number, line) in text.lines().enumerate() {
+            let number = number + 1;
+            if let Some((name, start, svg)) = &mut open {
+                if line.trim() != END_OF_DRAWING {
+                    svg.push(line);
+                } else if !name.strip_prefix(OWN).is_some_and(is_word) {
+                    errors.push(StyleError { line: *start, message: tr!("a drawing has a name such as {name}", name = "my/castle") });
+                    open = None;
+                } else {
+                    drawings.push((std::mem::take(name), svg.join("\n").trim().to_string()));
+                    open = None;
+                }
+            } else if let Some(name) = line.trim().strip_prefix(DRAWING).filter(|name| name.starts_with(char::is_whitespace)) {
+                open = Some((name.trim().to_string(), number, Vec::new()));
+            } else {
+                of_style += line;
+            }
+            // the others keep their numbers
+            of_style.push('\n');
+        }
+        if let Some((_, line, _)) = open {
+            errors.push(StyleError { line, message: tr!("a drawing ends with a line \"{words}\"", words = END_OF_DRAWING) });
+        }
+        let (style, of_lines) = Style::parse(&of_style);
+        errors.extend(of_lines);
+        errors.sort_by_key(|error| error.line);
+        (StyleFile { style, drawings }, errors)
+    }
+}
+
+impl std::fmt::Display for StyleFile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.style)?;
+        self.drawings.iter().try_for_each(|(name, svg)| write!(f, "\n{DRAWING} {name}\n{svg}\n{END_OF_DRAWING}\n"))
+    }
+}
+
 /// The text of the style, which `parse` reads back to the same style.
 impl std::fmt::Display for Style {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -548,6 +613,20 @@ rule canal_street Canal street, wide = new
         assert_eq!(style.to_string(), text);
         assert_eq!(style.rules()[0].any_of.len(), 2);
         assert_eq!(style.rules()[0].any_of[0][1].key, "odd,key");
+    }
+
+    #[test]
+    fn a_file_takes_its_drawings_along() {
+        let text = "style S\nbackground land #ffffff\nbackground ocean #ffffff\n\n\ngroup Water\n\nrule a A\n  for point x=y\n  icon my/castle, size 9\n\n// tail\n\ndrawing my/castle\n<svg>\n\n  // not a comment\n  rule b\n</svg>\nend drawing\n\ndrawing my/é_2\n<svg/>\nend drawing\n";
+        let (file, errors) = StyleFile::parse(text);
+        assert_eq!((errors, file.to_string().as_str()), (vec![], text));
+        assert_eq!(file.drawings, [("my/castle", "<svg>\n\n  // not a comment\n  rule b\n</svg>"), ("my/é_2", "<svg/>")].map(|(name, svg)| (name.to_string(), svg.to_string())));
+        assert_eq!(file.style.own_icons().collect::<Vec<_>>(), ["my/castle"]);
+        // a style of a world, and one without any, are the same text as before
+        let style = Style::atlas();
+        assert_eq!(StyleFile { style: style.clone(), drawings: vec![] }.to_string(), style.to_string());
+        let lines = |text: &str| StyleFile::parse(text).1.iter().map(|error| error.line).collect::<Vec<_>>();
+        assert_eq!(lines("style S\ndrawing castle\n<svg/>\nend drawing\nglow\ndrawing my/a\n<svg/>\nrule b"), [2, 5, 6]);
     }
 
     #[test]

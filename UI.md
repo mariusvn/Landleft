@@ -172,6 +172,18 @@ Sections that fold, in the order they are drawn; absent effects take one line, "
 | **Name** | which tag, font, size by zoom, colour, halo, spacing, capitals, along the line or in the middle |
 | **Icon** | SVG from the library or a file, size, colour |
 
+**Icons from a file.** *From a File…*, above the list of icons, takes SVG files, several at once; dropping them on the window while a rule is
+open does the same. The first one is chosen as soon as it is there.
+- They belong to the world: all its styles can use them, everybody who has it open finds them, first in the list. They are named after their
+  file, `my/old-mill`.
+- What a name draws never changes. The same drawing again gives the same icon; another one from a file of the same name is `my/old-mill-2`.
+- A world keeps what the map draws of a file: outlines and plain colours. A gradient becomes one colour in between; texts,
+  photographs, masks and filters are left out. A file is refused, with the reason, if nothing is left to draw, if it is over 256 KB or too
+  detailed.
+- In the effect Icon, one of the world is drawn with its own colours. One of the program has none: it is grey until another colour is chosen,
+  which stays from one to the next. As a pattern or along a line, both take the colour of the rule.
+- One that no draft and no publication uses can be removed from the list. Otherwise the message names a style that uses it.
+
 Three controls need care, because they are used all the time:
 - **Width by zoom**: a small curve, zoom across, width up, with points to drag and a table to type in. Each point is in
   pixels or in **real metres**. The current zoom is marked on it.
@@ -195,6 +207,10 @@ world. A click goes there.
 ### 4.6 Styles as files
 A style is a readable text file, exchangeable without its world. "Open the Text File" uses the system's editor and the map
 follows each save. An error keeps the last good style and gives the line in Problems.
+
+The icons of the world that a style uses are at the end of its file, each as an SVG text between `drawing my/old-mill` and `end drawing`.
+Importing it brings them along, under another name if this world has a different drawing of that name. A drawing changed in the text editor
+becomes a new icon, and the text gets its name.
 
 ---
 

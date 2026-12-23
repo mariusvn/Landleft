@@ -4,7 +4,7 @@ use super::{is_watched, read_style, show_progress, Command, Outcome, Words};
 use crate::export::{deliver, frame_of, size_text, time_text, Choices, Order, Place, KINDS};
 use crate::view::spot_of;
 use i18n::tr;
-use map::{Fonts, Icons, TileLimits, Tiles};
+use map::{Fonts, TileLimits, Tiles};
 use std::path::PathBuf;
 use std::sync::Arc;
 use store::{World};
@@ -59,12 +59,12 @@ pub fn parse(mut words: Words) -> Result<Command, String> {
 
 pub fn run(export: Export) -> Outcome {
     let world = Arc::new(World::open(&export.world)?);
-    let style = export.style.as_deref().map(read_style).transpose()?;
-    let tiles = Tiles::with(world.clone(), style, Fonts::usual(), Icons::default(), TileLimits::default())?;
+    let (style, icons) = read_style(export.style.as_deref())?;
+    let tiles = Tiles::with(world.clone(), style, Fonts::usual(), icons, TileLimits::default())?;
     let style = tiles.style(&tiles.styles().swap_remove(0).0).ok_or("no style")?;
     let credit = Some(world.read()?.credit()?).filter(|credit| !credit.is_empty());
     let area = export.area.map(|[west, south, east, north]| frame_of([spot_of(north, west), spot_of(south, east)]));
-    let order = Order { world, style, choices: export.choices, area, credit };
+    let order = Order { world, style, icons: tiles.icons().clone(), choices: export.choices, area, credit };
     if export.is_estimate {
         let mut known = Default::default();
         (order.choices.kind().estimate)(&order, &mut |estimate| {

@@ -9,9 +9,10 @@ use crate::tool::Tool;
 use crate::world_styles::WorldStyles;
 use egui::{Context, RichText, Ui};
 use i18n::tr;
-use map::{Style, StyleError};
+use map::{Style, StyleError, StyleFile};
 use server::Reach;
-use session::{Documents, Session};
+use session::{AddIcon, Asked, Documents, Session};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 use store::Right;
@@ -130,6 +131,39 @@ struct TextFile {
     /// The last good one that was read or written there. What a save changes is told from it.
     style: Style,
     errors: Vec<StyleError>,
+    save: Option<Save>,
+}
+
+/// What an editor has just written, until the drawings it changed are in the world.
+struct Save {
+    before: Style,
+    after: Style,
+    /// Each with the name it has in the text.
+    adding: Vec<(String, Asked<String>)>,
+    /// The names they got: a drawing that changed has another one.
+    names: BTreeMap<String, String>,
+    /// The name of one that was not taken, and why.
+    refused: Option<(String, String)>,
+}
+
+impl Save {
+    fn is_done(&mut self) -> bool {
+        self.adding.retain_mut(|(name, asked)| {
+            match asked.finished() {
+                None => return true,
+                Some(Ok(made)) if made == *name => {}
+                Some(Ok(made)) => drop(self.names.insert(name.clone(), made)),
+                Some(Err(refusal)) => self.refused = Some((name.clone(), refusal.to_string())),
+            }
+            false
+        });
+        self.adding.is_empty()
+    }
+}
+
+/// The style on screen, with the icons of the world that it uses.
+fn file_of(styles: &WorldStyles) -> StyleFile {
+    StyleFile { style: styles.style().clone(), drawings: styles.icons.drawings_of(styles.style()) }
 }
 
 fn modified(path: &Path) -> Option<SystemTime> {
@@ -137,15 +171,15 @@ fn modified(path: &Path) -> Option<SystemTime> {
 }
 
 impl TextFile {
-    fn write(&mut self, style: &Style) -> std::io::Result<()> {
-        let text = style.to_string();
+    fn write(&mut self, file: StyleFile) -> std::io::Result<()> {
+        let text = file.to_string();
         std::fs::write(&self.path, &text)?;
-        (self.text, self.style, self.modified) = (text, style.clone(), modified(&self.path));
+        (self.text, self.style, self.modified) = (text, file.style, modified(&self.path));
         Ok(())
     }
 
     /// What it was and what the editor made of it since the last time, or the first thing that is wrong in it: all of them are kept.
-    fn read_again(&mut self) -> Option<Result<(Style, Style), StyleError>> {
+    fn read_again(&mut self) -> Option<Result<(Style, StyleFile), StyleError>> {
         let now = modified(&self.path);
         if now == self.modified {
             return None;
@@ -156,13 +190,13 @@ impl TextFile {
         if text == self.text {
             return None;
         }
-        let (style, errors) = Style::parse(&text);
+        let (file, errors) = StyleFile::parse(&text);
         self.text = text;
         self.errors = errors;
         if let Some(error) = self.errors.first() {
             return Some(Err(error.clone()));
         }
-        Some(Ok((std::mem::replace(&mut self.style, style.clone()), style)))
+        Some(Ok((std::mem::replace(&mut self.style, file.style.clone()), file)))
     }
 }
 
@@ -290,8 +324,12 @@ impl App {
                     self.status = Some(result.map_or_else(|e| (e, true), |message| (message, false)));
                 }
             }
+            // they would be left out of the file
+            Action::ExportStyle | Action::OpenStyleFile if styles.is_missing_icons() => {
+                self.status = Some((tr!("The icons of this style are still on their way. Try again in a moment.").into(), true));
+            }
             Action::ExportStyle => {
-                let (text, name) = (styles.style().to_string(), format!("{}.style", styles.shown().word));
+                let (text, name) = (file_of(styles).to_string(), format!("{}.style", styles.shown().word));
                 if let Some(path) = rfd::FileDialog::new().add_filter(tr!("Map styles"), &["style"]).set_file_name(name).save_file() {
                     let written = std::fs::write(&path, text);
                     self.status = Some(match written {
@@ -340,8 +378,8 @@ impl App {
         let word = world.styles.shown().word.clone();
         // texts have a program on every system, styles have none
         let path = folder.join(format!("{word}.style.txt"));
-        let mut file = TextFile { path, word, text: String::new(), modified: None, looked_at: Instant::now(), version: world.styles.own_version, style: Style::default(), errors: vec![] };
-        file.write(world.styles.style())?;
+        let mut file = TextFile { path, word, text: String::new(), modified: None, looked_at: Instant::now(), version: world.styles.own_version, style: Style::default(), errors: vec![], save: None };
+        file.write(file_of(&world.styles))?;
         open_in_text_editor(&file.path)?;
         self.tools.styling.file = Some(file);
         Ok(())
@@ -355,19 +393,20 @@ impl App {
         let (styles, session, live) = (&mut world.styles, &world.session, &mut self.live);
         let is_mouse_held = ctx.input(|input| input.pointer.any_down());
         if let Some(file) = file {
-            if file.looked_at.elapsed() >= FILE_PERIOD {
+            if file.save.is_none() && file.looked_at.elapsed() >= FILE_PERIOD {
                 file.looked_at = Instant::now();
                 let had_errors = !file.errors.is_empty();
                 match file.read_again() {
                     None => {}
                     Some(Err(error)) => self.status = Some((format!("{}: {error}", file.path.display()), true)),
-                    Some(Ok((before, after))) => {
+                    Some(Ok((before, StyleFile { style: after, drawings }))) => {
                         if let Some(refusal) = refusal {
                             self.status = Some((refusal.into(), true));
-                        } else if let Some(at) = styles.all().iter().position(|style| style.word == file.word) {
-                            styles.choose(session, live, at);
-                            styles.edit(live, "Open the Text File", |style| *style = style.with_changes(&before, &after));
-                            file.version = styles.own_version;
+                        } else {
+                            let is_new = |(name, svg): &(String, String)| after.own_icons().any(|used| used == name) && styles.icons.svg(name).is_none_or(|known| *known != *svg.as_bytes());
+                            let add = |(name, svg): (String, String)| (name.clone(), session.change(AddIcon { file_name: name, svg: svg.into_bytes() }));
+                            let adding = drawings.into_iter().filter(is_new).map(add).collect();
+                            file.save = Some(Save { before, after, adding, names: BTreeMap::new(), refused: None });
                         }
                         if had_errors && refusal.is_none() {
                             self.status = None;
@@ -375,10 +414,28 @@ impl App {
                     }
                 }
             }
-            // a text with errors is someone's work: it is left alone
-            if !is_mouse_held && file.version != styles.own_version && file.errors.is_empty() && file.modified == modified(&file.path) && styles.shown().word == file.word {
+            if let Some(Save { before, mut after, names, refused, .. }) = file.save.take_if(Save::is_done) {
+                if let Some((name, reason)) = refused {
+                    let line = file.text.lines().position(|line| line.trim().strip_prefix("drawing").is_some_and(|rest| rest.trim() == name)).map_or(1, |at| at + 1);
+                    let error = StyleError { line, message: format!("{name}: {reason}") };
+                    self.status = Some((format!("{}: {error}", file.path.display()), true));
+                    // the next save is told from what the window still shows
+                    (file.style, file.errors) = (before, vec![error]);
+                } else if let Some(at) = styles.all().iter().position(|style| style.word == file.word) {
+                    after.rename_icons(&names);
+                    styles.choose(session, live, at);
+                    styles.edit(live, "Open the Text File", |style| *style = style.with_changes(&before, &after));
+                    // otherwise the text gets the new names
+                    if names.is_empty() {
+                        file.version = styles.own_version;
+                    }
+                }
+            }
+            // a text with errors is someone's work: it is left alone; and a drawing that is still on its way would disappear from it
+            if !is_mouse_held && file.save.is_none() && !styles.is_missing_icons() && file.version != styles.own_version && file.errors.is_empty() && file.modified == modified(&file.path) && styles.shown().word == file.word {
                 file.version = styles.own_version;
-                if styles.style().to_string() != file.text && let Err(e) = file.write(styles.style()) {
+                let now = file_of(styles);
+                if now.to_string() != file.text && let Err(e) = file.write(now) {
                     self.status = Some((format!("{}: {e}", file.path.display()), true));
                 }
             }
@@ -430,7 +487,7 @@ impl App {
             self.with_styles(|styles, session, _| {
                 let mut style = styles.style().clone();
                 style.name = name;
-                styles.add(session, style);
+                styles.add(session, style, vec![]);
             });
         }
         if is_made || is_cancelled || x_clicked || ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
@@ -592,11 +649,11 @@ impl App {
 /// Adds the style of a file. Lines that cannot be used are left out, and told.
 fn import(styles: &mut WorldStyles, session: &Session, path: &Path) -> Result<String, String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let (style, errors) = Style::parse(&text);
+    let (StyleFile { style, drawings }, errors) = StyleFile::parse(&text);
     if style.rules().is_empty() {
         return Err(tr!("{path} is not a map style", path = path.display()));
     }
-    styles.add(session, style);
+    styles.add(session, style, drawings);
     match errors.first() {
         None => Ok(tr!("{path} was imported", path = path.display())),
         Some(first) => Err(tr!("{path} was imported without {count} lines that are not understood, the first: {error}", path = path.display(), count = errors.len(), error = first)),
@@ -610,14 +667,14 @@ mod tests {
     #[test]
     fn an_error_in_the_text_file_keeps_the_last_good_style() {
         let directory = tempfile::tempdir().unwrap();
-        let mut file = TextFile { path: directory.path().join("a.style.txt"), word: "a".into(), text: String::new(), modified: None, looked_at: Instant::now(), version: 0, style: Style::default(), errors: vec![] };
-        file.write(&Style::night()).unwrap();
+        let mut file = TextFile { path: directory.path().join("a.style.txt"), word: "a".into(), text: String::new(), modified: None, looked_at: Instant::now(), version: 0, style: Style::default(), errors: vec![], save: None };
+        file.write(StyleFile { style: Style::night(), drawings: vec![] }).unwrap();
         assert!(file.read_again().is_none());
         let mut save = |text: &str| {
             std::fs::write(&file.path, text).unwrap();
             // two saves in the same instant look like one
             file.modified = None;
-            let read = file.read_again().and_then(Result::ok).map(|(_, style)| style.name);
+            let read = file.read_again().and_then(Result::ok).map(|(_, file)| file.style.name);
             (read, file.errors.iter().map(|error| error.line).collect::<Vec<_>>())
         };
         assert_eq!(save("style A\nglow #fff"), (None, vec![2]));

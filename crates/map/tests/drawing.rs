@@ -66,6 +66,20 @@ fn a_road_has_edges_that_open_at_crossings() {
 }
 
 #[test]
+fn an_icon_larger_than_the_picture_is_in_its_middle() {
+    let view = View { width: 20, height: 36, ..VIEW };
+    // near a corner, from one that fits to one that is larger than both sides
+    let point = shape(1, Geometry::Point, &[("a", "b")], &[&[(2, 3)]]);
+    for size in [8, 14, 18, 19, 30, 80] {
+        let style = style(&format!("rule a A\n  for point a=b\n  icon shape/dot, colour #ff0000, size {size}"));
+        let image = draw(&style, view, std::slice::from_ref(&point));
+        let red = |x: u32, y: u32| image.pixel(x, y) == RED;
+        assert!((0..20).any(|x| (0..36).any(|y| red(x, y))), "{size}");
+        assert!(size < 30 || red(10, 18), "{size}");
+    }
+}
+
+#[test]
 fn widths_in_metres_follow_the_ground() {
     // 100 m at 43.6° N are 57.8 px at zoom 16
     let style = style("rule a A\n  for line road=*\n  line #ff0000, width 100m");

@@ -39,6 +39,14 @@ pub trait Change: Send + 'static {
     /// Refused to whoever is not on the computer that has the world.
     const IS_FOR_HOST: bool = false;
 
+    /// What takes time and needs nothing of the world: done once the right was checked, before uploads have to wait. `make` gets what it gives.
+    fn prepare(self, _is_wanted: &(dyn Fn() -> bool + Sync)) -> Result<Self, Refusal>
+    where
+        Self: Sized,
+    {
+        Ok(self)
+    }
+
     /// Only the session calls it, once the right was checked. An error leaves the world as it was.
     fn make(self, edit: &mut Edit, by: &User) -> Result<Self::Done, Refusal>;
 
@@ -342,6 +350,7 @@ impl Host {
         // first without the file: whoever may not would make uploads wait
         self.follow_accounts();
         self.accounts.check(person, Some(C::RIGHT), C::IS_FOR_HOST)?;
+        let change = change.prepare(is_there)?;
         let Some(work) = change.long_work() else { return self.make(person, change, None) };
         let long = Arc::new(LongChange { person: *person, what: work, is_cancelled: AtomicBool::new(false) });
         lock(&self.long_changes).push(long.clone());

@@ -337,7 +337,7 @@ wire!(enum WrongPassword { 0 Wrong, 1 Wait(seconds) });
 
 // ---------------- styles ----------------
 
-wire!(struct Styles { all, served, shown });
+wire!(struct Styles { all, served, shown, icons });
 wire!(struct SharedStyle { word, published, draft, publications, writers });
 
 // ---------------- search, problems, dictionary, properties, saved views ----------------

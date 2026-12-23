@@ -105,6 +105,11 @@ fn says_yes(shape: &Shape, key: &str) -> bool {
 }
 
 impl Painter {
+    /// For another world, which has its own.
+    pub fn use_icons(&mut self, icons: &Icons) {
+        self.icons = icons.clone();
+    }
+
     pub fn new(fonts: &Fonts, icons: &Icons) -> Painter {
         Painter { writer: Writer::new(fonts), icons: icons.clone(), canvas: None }
     }

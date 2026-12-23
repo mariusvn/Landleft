@@ -13,7 +13,7 @@ use crate::tool::Tool;
 use crate::view::{self, MapView, Spot};
 use egui::{Context, Key, PointerButton, Pos2, Rect, Response, Stroke, StrokeKind, Ui};
 use i18n::tr;
-use map::Style;
+use map::{Icons, Style};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use store::{ChangesetFilter, Frame, World};
@@ -117,6 +117,7 @@ pub struct Order {
     pub world: Arc<World>,
     /// As it is published.
     pub style: Arc<Style>,
+    pub icons: Icons,
     pub choices: Choices,
     /// None: the whole world.
     pub area: Option<Frame>,
@@ -327,7 +328,7 @@ impl App {
         let styles = here.tiles.styles();
         let style = here.tiles.style(&styles.get(state.style).or(styles.first())?.0)?;
         let credit = Some(world.content.credit.clone()).filter(|credit| !credit.is_empty());
-        Some(Order { world: here.world.clone(), style, choices: state.choices.clone(), area: area.map(frame_of), credit })
+        Some(Order { world: here.world.clone(), style, icons: here.tiles.icons().clone(), choices: state.choices.clone(), area: area.map(frame_of), credit })
     }
 
     fn export_frame(&mut self, ctx: &Context) {
@@ -560,7 +561,7 @@ pub mod tests {
     }
 
     pub fn order(world: &Arc<World>, choices: Choices) -> Order {
-        Order { world: world.clone(), style: Arc::new(Style::atlas()), choices, area: None, credit: None }
+        Order { world: world.clone(), style: Arc::new(Style::atlas()), icons: Icons::default(), choices, area: None, credit: None }
     }
 
     #[test]

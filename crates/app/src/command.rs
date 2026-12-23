@@ -8,7 +8,7 @@ mod users;
 mod words;
 
 use i18n::tr;
-use map::Style;
+use map::{Icons, Style, StyleFile};
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -193,15 +193,27 @@ pub fn tile_file() -> Option<PathBuf> {
     Some(cache_folder()?.join("tiles.sqlite"))
 }
 
-/// A style of the program, by its name, or one in a file. Lines of the file that cannot be used are shown, and left out.
-fn read_style(file: &str) -> Result<Style, Box<dyn std::error::Error>> {
+/// A style of the program, by its name, or one in a file, with the icons it comes with; None: there is no such option. Lines of the file that
+/// cannot be used are shown, and left out.
+fn read_style(file: Option<&str>) -> Result<(Option<Style>, Icons), Box<dyn std::error::Error>> {
+    let icons = Icons::default();
+    let Some(file) = file else { return Ok((None, icons)) };
     if let Some((_, style)) = map::built_in_styles().into_iter().find(|style| style.0 == file) {
-        return Ok(style);
+        return Ok((Some(style), icons));
     }
     let text = std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;
-    let (style, errors) = Style::parse(&text);
+    let (StyleFile { style, drawings }, errors) = StyleFile::parse(&text);
     errors.iter().for_each(|error| eprintln!("{file}: {error}"));
-    if style.rules().is_empty() { Err(tr!("{path} is not a map style", path = file).into()) } else { Ok(style) }
+    if style.rules().is_empty() {
+        return Err(tr!("{path} is not a map style", path = file).into());
+    }
+    for (name, svg) in &drawings {
+        match map::simplified(svg.as_bytes()) {
+            Ok(svg) => icons.add_own(name, &svg),
+            Err(problem) => eprintln!("{file}: {name}: {problem}"),
+        }
+    }
+    Ok((Some(style), icons))
 }
 
 /// Asked twice to someone who types it; the first line of the standard input otherwise.

@@ -50,8 +50,10 @@ pub fn draw_sample(painter: &mut Painter, style: &Style, rule: &Rule, zoom: u8, 
 /// What a sample was asked for with: all that decides what it looks like, but its key.
 type Look = String;
 
-fn look(style: &Style, rule: &Rule) -> Look {
-    format!("{:?}{:?}{:?}{:?}{:?}{:?}", rule.effects(), rule.any_of, rule.zooms, style.palette, style.fonts, (&style.land, &style.ocean))
+fn look(style: &Style, icons: &Icons, rule: &Rule) -> Look {
+    // one that is on its way draws nothing yet
+    let missing: Vec<&str> = rule.own_icons().filter(|name| !icons.has(name)).collect();
+    format!("{missing:?}{:?}{:?}{:?}{:?}{:?}{:?}", rule.effects(), rule.any_of, rule.zooms, style.palette, style.fonts, (&style.land, &style.ocean))
 }
 
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
@@ -103,7 +105,8 @@ impl Samples {
         }
     }
 
-    fn show(&mut self, ctx: &Context, key: Key, style: &Style, version: u64, rule: &Rule, center: Place) -> Option<TextureId> {
+    #[allow(clippy::too_many_arguments)]
+    fn show(&mut self, ctx: &Context, key: Key, style: &Style, icons: &Icons, version: u64, rule: &Rule, center: Place) -> Option<TextureId> {
         self.shown += 1;
         if self.held.len() > KEPT {
             let oldest = self.shown.saturating_sub(KEPT as u64 / 2);
@@ -114,10 +117,10 @@ impl Samples {
         held.last_shown = self.shown;
         if is_new || held.version != version {
             held.version = version;
-            let look = look(style, rule);
+            let look = look(style, icons, rule);
             if held.look != look {
                 held.look = look;
-                let (sender, _) = self.thread.get_or_insert_with(|| start(ctx.clone()));
+                let (sender, _) = self.thread.get_or_insert_with(|| start(ctx.clone(), icons.clone()));
                 if sender.send(Asked { key: key.clone(), style: style.clone(), rule: rule.clone(), center }).is_ok() {
                     self.waiting += 1;
                 }
@@ -132,11 +135,11 @@ impl Samples {
 }
 
 /// The thread ends with the sender.
-fn start(ctx: Context) -> (Sender<Asked>, Receiver<(Key, Option<Image>)>) {
+fn start(ctx: Context, icons: Icons) -> (Sender<Asked>, Receiver<(Key, Option<Image>)>) {
     let (ask, asked) = channel::<Asked>();
     let (tell, drawn) = channel();
     std::thread::spawn(move || {
-        let mut painter = Painter::new(&Fonts::usual(), &Icons::default());
+        let mut painter = Painter::new(&Fonts::usual(), &icons);
         while let Ok(first) = asked.recv() {
             let mut all: Vec<Asked> = std::iter::once(first).chain(asked.try_iter()).collect();
             while !all.is_empty() {
@@ -165,7 +168,7 @@ impl App {
         // metres are those of this world
         let center = world.content.area.map_or([1 << 31; 2], |[min, max]| [0, 1].map(|axis| ((min[axis] + max[axis]) / 2.0 * u32::MAX as f64) as u32));
         self.tools.samples.receive(ctx);
-        self.tools.samples.show(ctx, key, style, version, rule, center)
+        self.tools.samples.show(ctx, key, style, &world.styles.icons, version, rule, center)
     }
 }
 

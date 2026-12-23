@@ -147,7 +147,7 @@ impl MapPicture {
     /// Makes a PNG file. `progress` goes from 0 to 1; when it returns false, this stops with `Error::Cancelled` and leaves a file that
     /// is not whole.
     pub fn write(&self, path: &Path, cores: usize, progress: &mut dyn FnMut(f32) -> bool) -> Result<()> {
-        let mut painter = Painter::new(&Fonts::usual(), &Icons::default());
+        let mut painter = Painter::new(&Fonts::usual(), &Icons::of(&*self.world.read()?)?);
         let layers = self.lay_out(&mut painter, &mut || progress(0.0))?;
         let [width, height] = self.size;
         let failed = |e: png::EncodingError| match e {
@@ -181,7 +181,7 @@ impl MapPicture {
 
     /// The same, small enough for a box of this size.
     pub fn preview(&self, room: [u32; 2], cores: usize, go_on: &mut dyn FnMut() -> bool) -> Result<Image> {
-        let layers = self.lay_out(&mut Painter::new(&Fonts::usual(), &Icons::default()), go_on)?;
+        let layers = self.lay_out(&mut Painter::new(&Fonts::usual(), &Icons::of(&*self.world.read()?)?), go_on)?;
         let ratio = (room[0] as f64 / self.size[0] as f64).min(room[1] as f64 / self.size[1] as f64).min(1.0);
         let small = Affine::scale(ratio);
         let size = self.size.map(|side| ((side as f64 * ratio).round() as u32).max(1));

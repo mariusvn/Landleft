@@ -3,7 +3,7 @@
 use super::{read_style, tile_file, Command, Outcome, Words};
 use crate::claim;
 use i18n::tr;
-use map::{Fonts, Icons, TileLimits, Tiles};
+use map::{Fonts, TileLimits, Tiles};
 use server::{Certificate, Extras, Limits, Options, Reach, Server};
 use session::{Guests, Host};
 use std::path::PathBuf;
@@ -50,12 +50,12 @@ pub fn parse(mut words: Words) -> Result<Command, String> {
 pub fn run(serve: Serve) -> Outcome {
     let certificate = serve.certificate.as_ref().map(|(chain, key)| Certificate::read(chain, key)).transpose()?;
     let is_secure = certificate.is_some();
-    let style = serve.style.as_deref().map(read_style).transpose()?;
+    let (style, icons) = read_style(serve.style.as_deref())?;
     let _claim = serve.world.exists().then(|| claim::claim(&serve.world)).transpose()?;
     let world = Arc::new(World::open(&serve.world)?);
     let usual = TileLimits::default();
     let limits = TileLimits { file: tile_file(), cores: serve.cores.unwrap_or(usual.cores), memory: serve.tile_memory.map_or(usual.memory, |megabytes| megabytes << 20), ..usual };
-    let tiles = Arc::new(Tiles::with(world.clone(), style, Fonts::usual(), Icons::default(), limits)?);
+    let tiles = Arc::new(Tiles::with(world.clone(), style, Fonts::usual(), icons, limits)?);
     let (settings, open_owners) = {
         let snapshot = world.read()?;
         let owners: Vec<String> = snapshot.users()?.into_iter().filter(server::needs_no_password).map(|user| user.name).collect();

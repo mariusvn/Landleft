@@ -118,7 +118,7 @@ impl OtherMap {
     /// `side`: 0 or 1.
     fn open(side: usize, world: &OpenWorld, engine: Option<Arc<Engine>>, ctx: &Context) -> OtherMap {
         let source = match &world.here {
-            Some(here) => OtherSource::Near(OtherTiles::open(&here.world, engine, ctx)),
+            Some(here) => OtherSource::Near(OtherTiles::open(&here.world, here.tiles.icons(), engine, ctx)),
             // the first one is that of the window
             None => OtherSource::Afar(AfarMap::new(side as u8 + 1, ctx)),
         };
@@ -150,12 +150,12 @@ impl OtherMap {
 }
 
 impl OtherTiles {
-    fn open(world: &Arc<World>, engine: Option<Arc<Engine>>, ctx: &Context) -> OtherTiles {
-        let (world, ctx) = (world.clone(), ctx.clone());
+    fn open(world: &Arc<World>, icons: &Icons, engine: Option<Arc<Engine>>, ctx: &Context) -> OtherTiles {
+        let (world, icons, ctx) = (world.clone(), icons.clone(), ctx.clone());
         // fonts and files are read: not for the window's thread
         let opening = std::thread::spawn(move || {
             let limits = TileLimits { file: if cfg!(test) { None } else { crate::command::tile_file() }, memory: MEMORY, ..Default::default() };
-            let tiles = Tiles::with(world, None, Fonts::usual(), Icons::default(), limits);
+            let tiles = Tiles::with(world, None, Fonts::usual(), icons, limits);
             if let Ok(tiles) = &tiles {
                 tiles.draw_window_with(engine);
                 tiles.on_picture({

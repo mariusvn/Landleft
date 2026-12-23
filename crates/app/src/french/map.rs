@@ -1,5 +1,6 @@
 pub const ENTRIES: &[(&str, &str)] = &[
     // subjects of the style panel
+    ("Choose a rule in the Style panel first, then drop the icon again", "Choisissez d'abord une règle dans le panneau Style, puis déposez de nouveau l'icône"),
     ("Water", "Eau"),
     ("Land", "Terre"),
     ("Buildings", "Bâtiments"),
@@ -36,4 +37,18 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("given twice", "donné deux fois"),
     ("\"{word}\" is not known", "« {word} » est inconnu"),
     ("nothing to draw in this picture", "rien à dessiner dans cette image"),
+    ("this file is too large for an icon: {size} KB at most", "ce fichier est trop gros pour une icône : {size} Ko au plus"),
+    ("this is not an SVG picture, or it is damaged", "ce n'est pas une image SVG, ou elle est abîmée"),
+    ("a part of this picture is far outside of its page: remove it first", "une partie de cette image est très loin de sa page : supprimez-la d'abord"),
+    (
+        "the style sheet of this picture is too complicated: turn it into attributes first",
+        "la feuille de style de cette image est trop compliquée : convertissez-la d'abord en attributs",
+    ),
+    ("this picture is too detailed for an icon: simplify it first", "cette image est trop détaillée pour une icône : simplifiez-la d'abord"),
+    (
+        "this picture draws some of its parts several times (clones, patterns, markers): turn them into paths first",
+        "cette image dessine certaines de ses parties plusieurs fois (clones, motifs, marqueurs) : convertissez-les d'abord en chemins",
+    ),
+    ("a drawing has a name such as {name}", "un dessin a un nom comme {name}"),
+    ("a drawing ends with a line \"{words}\"", "un dessin finit par une ligne « {words} »"),
 ];

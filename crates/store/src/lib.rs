@@ -12,6 +12,7 @@ mod dictionary;
 mod edit;
 mod error;
 mod export;
+mod icon;
 mod import;
 mod lore;
 mod osm_tags;
