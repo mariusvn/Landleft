@@ -374,6 +374,8 @@ impl Desk {
             }
             Say::Change { document, number, change, update, is_apart } => self.change(person, &document, number, change, &update, is_apart),
             Say::Cursor { document, number, spot } => self.move_cursor(person, &document, number, spot),
+            // the host has already heard it
+            Say::CancelWork { .. } => {}
             Say::Hurry => {
                 if self.live.values().any(|document| !document.turns.is_empty()) {
                     self.next_writing = Some(Instant::now());

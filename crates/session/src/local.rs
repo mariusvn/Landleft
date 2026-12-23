@@ -61,14 +61,15 @@ impl<T> Asked<T> {
     }
 }
 
-/// A window of the program that has the world, or a person this program speaks for. Dropped, it gives up what it asked and waits for the
-/// end of it, and of its changes: the file of a world is only closed once nobody reads it.
+/// A window of the program that has the world, or a person this program speaks for. Dropped, it gives up what it asked, and the changes
+/// that take long; it waits for the end of them, and of its other changes, which are made: the file of a world is only closed once nobody
+/// reads it.
 pub struct Local {
     host: Arc<Host>,
     person: Person,
     wake: Arc<dyn Fn() + Send + Sync>,
     questions: Mutex<Vec<JoinHandle<()>>>,
-    /// Nobody waits for the questions any more, whoever still holds an `Asked`.
+    /// Nobody waits for the questions any more, nor for the changes that take long, whoever still holds an `Asked`.
     is_leaving: Arc<AtomicBool>,
     /// It waits for the one before.
     last_change: Mutex<Option<JoinHandle<()>>>,
@@ -109,14 +110,14 @@ impl Local {
 
     /// Never waits. The changes of a window are made one after the other, in the order in which it asked for them.
     pub fn change<C: Change>(&self, change: C) -> Asked<C::Done> {
-        let person = self.person;
+        let (person, is_leaving) = (self.person, self.is_leaving.clone());
         let mut last_change = lock(&self.last_change);
         let before = last_change.take();
         let (thread, asked) = self.start(move |host| {
             if let Some(before) = before {
                 let _ = before.join();
             }
-            host.change(&person, change)
+            host.change(&person, change, &|| !is_leaving.load(Ordering::Relaxed))
         });
         *last_change = Some(thread);
         asked
@@ -164,9 +165,9 @@ impl<T> Asked<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Identity;
+    use crate::{Identity, LongWork};
     use std::time::{Duration, Instant};
-    use store::{Base, NewWorld, World};
+    use store::{Base, Edit, NewUser, NewWorld, Role, User, World};
 
     /// Answered once nobody wants the answer.
     struct Endless;
@@ -185,6 +186,87 @@ mod tests {
             }
             Ok(!is_wanted())
         }
+    }
+
+    /// Writes something, then waits to be stopped.
+    struct EndlessChange(LongWork);
+
+    impl Change for EndlessChange {
+        type Done = ();
+        const RIGHT: Right = Right::Map;
+
+        fn long_work(&self) -> Option<LongWork> {
+            Some(self.0)
+        }
+
+        fn make(self, edit: &mut Edit, by: &User) -> Result<(), Refusal> {
+            edit.open_changeset(by.id, &vec![])?;
+            let since = Instant::now();
+            while since.elapsed() < Duration::from_secs(10) {
+                edit.check_wanted()?;
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_long_change_is_stopped_by_who_may() {
+        let directory = tempfile::tempdir().unwrap();
+        let world = World::create(&directory.path().join("w.landleft"), &NewWorld { name: "w", base: Base::Land, owner: "mvan" }).unwrap();
+        let mut edit = world.write().unwrap();
+        let people = ["alice", "bob"].map(|name| edit.add_user(&NewUser { name, role: Role::Editor, password: None }).unwrap());
+        edit.commit().unwrap();
+        let host = Host::open(Arc::new(world)).unwrap();
+        let here = host.join(Identity::Here, || ());
+        let [alice, bob] = people.map(|user| host.join(Identity::Account(user), || ()));
+        let window = alice.person().window;
+        let start = |what| {
+            drop((here.news(), alice.news()));
+            let asked = alice.change(EndlessChange(what));
+            let is_told = |to: &Local, window| to.news().iter().any(|news| matches!(news, News::Applying(Some(applying)) if applying.window == window));
+            let since = Instant::now();
+            while !is_told(&alice, None) {
+                assert!(since.elapsed() < Duration::from_secs(5), "it never begins");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            // told before her: it joined first
+            assert!(is_told(&here, Some(window)));
+            asked
+        };
+
+        let what = LongWork::Tag;
+        let mut asked = start(what);
+        bob.say(Say::CancelWork { window: Some(window), what });
+        bob.say(Say::CancelWork { window: None, what });
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(asked.finished().is_none(), "it is not theirs");
+        here.say(Say::CancelWork { window: Some(window), what });
+        assert_eq!(asked.wait(), Err(Refusal::Cancelled));
+        // an undo that waits behind the dictionary: stopping it leaves the dictionary alone
+        let mut dictionary = start(LongWork::Dictionary { percent: 0 });
+        let mut undo = alice.change(EndlessChange(LongWork::Undo));
+        alice.say(Say::CancelWork { window: None, what: LongWork::Undo });
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(dictionary.finished().is_none(), "it is something else");
+        alice.say(Say::CancelWork { window: None, what: LongWork::Dictionary { percent: 40 } });
+        assert_eq!(dictionary.wait(), Err(Refusal::Cancelled));
+        let since = Instant::now();
+        let undone = loop {
+            // as the window does: it was not heard before the undo began
+            alice.say(Say::CancelWork { window: None, what: LongWork::Undo });
+            if let Some(undone) = undo.finished() {
+                break undone;
+            }
+            assert!(since.elapsed() < Duration::from_secs(5), "it goes on");
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        assert_eq!(undone, Err(Refusal::Cancelled));
+        // the world closes
+        let asked = start(what);
+        drop(alice);
+        assert_eq!(asked.wait(), Err(Refusal::Cancelled));
+        assert_eq!(host.world.read().unwrap().all_changesets_count().unwrap(), 0);
     }
 
     #[test]

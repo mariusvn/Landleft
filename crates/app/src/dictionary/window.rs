@@ -70,6 +70,7 @@ struct Clicked {
     closes: bool,
     applies: bool,
     discards: bool,
+    cancels: bool,
 }
 
 impl State {
@@ -310,6 +311,8 @@ impl State {
             dialog::error_line(ui, error);
         } else if let Some(applying) = &self.applied_by {
             dialog::hint(ui, self.told(applying));
+        } else if self.told_work().is_some_and(|work| self.is_cancelling(work)) {
+            dialog::hint(ui, tr!("Cancelling…"));
         } else if self.applying.is_running() {
             dialog::hint(ui, tr!("Applying…"));
         } else if self.is_to_apply() {
@@ -325,7 +328,8 @@ impl State {
         }
     }
 
-    fn footer(&self, ui: &mut Ui, address: Option<&str>, refusals: &Refusals) -> Clicked {
+    /// `can_cancel`: what is told on the left can be stopped from this window.
+    fn footer(&self, ui: &mut Ui, address: Option<&str>, refusals: &Refusals, can_cancel: bool) -> Clicked {
         let is_possible = refusals.writing.is_none() && self.is_to_apply() && !self.is_working();
         let reason = || match &refusals.writing {
             Some(refusal) => refusal.clone(),
@@ -341,8 +345,12 @@ impl State {
             .on_hover_text(tr!("Goes back to the applied dictionary, also for what others changed"))
             .on_disabled_hover_text(reason())
             .clicked();
-        ui.with_layout(Layout::left_to_right(Align::Center), |ui| self.news_line(ui, address));
-        Clicked { closes, applies, discards }
+        let news = ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+            let cancels = can_cancel && dialog::button(ui, tr!("Cancel"), ButtonKind::Plain, true).on_hover_text(tr!("Nothing will have changed")).clicked();
+            self.news_line(ui, address);
+            cancels
+        });
+        Clicked { closes, applies, discards, cancels: news.inner }
     }
 }
 
@@ -389,6 +397,7 @@ impl App {
         let key = Some(&DocumentKey::Dictionary);
         let steps = (self.live.undo_steps(key), self.live.redo_steps(key));
         let look = self.look_of_selected(ctx);
+        let work_to_cancel = self.work_to_cancel();
         let state = &mut self.tools.dictionary;
         let has_dialog = state.new_tag.is_some() || state.mistake.is_some();
         let screen = ctx.content_rect().size();
@@ -423,7 +432,7 @@ impl App {
             let mut column = part(ui, "entry", right.with_min_x(right.left() + 1.0), Layout::top_down(Align::Min));
             rule_to_open = state.entry_form(&mut column, look, refusals.writing.as_deref());
 
-            dialog::footer(ui, |ui| state.footer(ui, address.as_deref(), &refusals))
+            dialog::footer(ui, |ui| state.footer(ui, address.as_deref(), &refusals, work_to_cancel.is_some()))
         });
         // while a field is being typed in, it has its own undo
         if !has_dialog && !ctx.egui_wants_keyboard_input() {
@@ -456,6 +465,9 @@ impl App {
         }
         if is_left_to_apply {
             self.status = Some((tr!("The dictionary has changes that are not applied yet: they are kept").into(), false));
+        }
+        if let Some(work) = work_to_cancel.filter(|_| clicked.cancels) {
+            self.cancel_work(work);
         }
         self.say_dictionary();
         if let Some(rule) = rule_to_open {

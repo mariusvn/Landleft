@@ -7,10 +7,10 @@ use crate::right::{may, Refusal};
 use crate::search::Names;
 use crate::windows::Windows;
 use crate::lock;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
-use store::{Base, Edit, Right, Role, User, World};
+use store::{Base, Edit, Right, Role, TaggedObjects, User, World};
 
 /// Asked by a window.
 pub trait Question: Send + 'static {
@@ -42,8 +42,18 @@ pub trait Change: Send + 'static {
     /// Only the session calls it, once the right was checked. An error leaves the world as it was.
     fn make(self, edit: &mut Edit, by: &User) -> Result<Self::Done, Refusal>;
 
-    /// The same, for one that takes long: `host` to say how far it is, see `Host::tell`.
-    fn make_telling(self, _host: &Host, edit: &mut Edit, by: &User) -> Result<Self::Done, Refusal>
+    /// What it is, if it can keep uploads waiting for long: all windows are told, and it can be stopped. `Edit` then fails by itself.
+    fn long_work(&self) -> Option<LongWork> {
+        None
+    }
+
+    /// For one that takes long: the objects to change, found before uploads have to wait.
+    fn find(&self, _world: &World, _is_wanted: &(dyn Fn() -> bool + Sync)) -> Result<Option<TaggedObjects>, Refusal> {
+        Ok(None)
+    }
+
+    /// `make`, for one that takes long: `tell` says how far it is.
+    fn make_telling(self, edit: &mut Edit, by: &User, _tell: &dyn Fn(LongWork)) -> Result<Self::Done, Refusal>
     where
         Self: Sized,
     {
@@ -184,21 +194,19 @@ impl Accounts {
     }
 }
 
-/// Tells all windows of something long, for `Change::make_telling`; then that it is over, whatever happened.
-pub(crate) struct Telling<'h> {
+/// Tells all windows of a change that takes long, then that it is over, whatever happened.
+struct Telling<'h> {
     host: &'h Host,
+    window: u64,
     by: &'h str,
 }
 
-impl<'h> Telling<'h> {
-    pub fn start(host: &'h Host, by: &'h User, what: LongWork) -> Telling<'h> {
-        let telling = Telling { host, by: &by.name };
-        telling.tell(what);
-        telling
-    }
-
-    pub fn tell(&self, what: LongWork) {
-        self.host.tell(News::Applying(Some(Applying { by: self.by.into(), what })));
+impl Telling<'_> {
+    fn tell(&self, what: LongWork) {
+        for person in self.host.windows.people() {
+            let window = (person.window != self.window).then_some(self.window);
+            self.host.windows.tell(person.window, News::Applying(Some(Applying { by: self.by.into(), window, what })));
+        }
     }
 }
 
@@ -206,6 +214,13 @@ impl Drop for Telling<'_> {
     fn drop(&mut self) {
         self.host.tell(News::Applying(None));
     }
+}
+
+/// A change that takes long, from the moment its objects are looked for.
+struct LongChange {
+    person: Person,
+    what: LongWork,
+    is_cancelled: AtomicBool,
 }
 
 /// The session of an open world.
@@ -217,6 +232,7 @@ pub struct Host {
     accounts: Arc<Accounts>,
     windows: Arc<Windows>,
     next_window: AtomicU64,
+    long_changes: Mutex<Vec<Arc<LongChange>>>,
     pub(crate) keeper: Keeper,
     pub(crate) passwords: Passwords,
     /// Of the objects, read at the first search.
@@ -240,6 +256,7 @@ impl Host {
             accounts,
             windows,
             next_window: AtomicU64::new(1),
+            long_changes: Mutex::default(),
             keeper,
             passwords: Passwords::new(),
             names: Mutex::default(),
@@ -271,7 +288,22 @@ impl Host {
     }
 
     pub(crate) fn say(&self, person: &Person, say: Say) {
+        if let Say::CancelWork { window, what } = say
+            && (window.is_none() || person.identity == Identity::Here)
+        {
+            let window = window.unwrap_or(person.window);
+            self.cancel(Some(what), |whose| whose.window == window);
+        }
         self.keeper.say(*person, say);
+    }
+
+    /// Stops the long changes of these people. `what`: None for whatever they are.
+    pub(crate) fn cancel(&self, what: Option<LongWork>, is_theirs: impl Fn(&Person) -> bool) {
+        for long in lock(&self.long_changes).iter() {
+            if is_theirs(&long.person) && what.is_none_or(|what| what.is_same_kind(long.what)) {
+                long.is_cancelled.store(true, Ordering::Relaxed);
+            }
+        }
     }
 
     pub(crate) fn news(&self, person: &Person) -> Vec<News> {
@@ -305,15 +337,47 @@ impl Host {
         question.answer_while(self, is_wanted)
     }
 
-    pub(crate) fn change<C: Change>(&self, person: &Person, change: C) -> Result<C::Done, Refusal> {
+    /// `is_there`: false once the window leaves, which stops what takes long.
+    pub(crate) fn change<C: Change>(&self, person: &Person, change: C, is_there: &(dyn Fn() -> bool + Sync)) -> Result<C::Done, Refusal> {
         // first without the file: whoever may not would make uploads wait
         self.follow_accounts();
         self.accounts.check(person, Some(C::RIGHT), C::IS_FOR_HOST)?;
+        let Some(work) = change.long_work() else { return self.make(person, change, None) };
+        let long = Arc::new(LongChange { person: *person, what: work, is_cancelled: AtomicBool::new(false) });
+        lock(&self.long_changes).push(long.clone());
+        let is_wanted = || is_there() && !long.is_cancelled.load(Ordering::Relaxed);
+        let made = self.make(person, change, Some((work, &is_wanted)));
+        lock(&self.long_changes).retain(|other| !Arc::ptr_eq(other, &long));
+        // whatever failed because of it
+        if made.is_err() && !is_wanted() { Err(Refusal::Cancelled) } else { made }
+    }
+
+    /// `long`: for one that takes long, what it is, and whether it must go on.
+    fn make<C: Change>(&self, person: &Person, change: C, long: Option<(LongWork, &(dyn Fn() -> bool + Sync))>) -> Result<C::Done, Refusal> {
+        let found = match long {
+            Some((_, is_wanted)) => change.find(&self.world, is_wanted)?,
+            None => None,
+        };
         let mut edit = self.world.write()?;
         // as they are now: the wait for the file can be long, and nothing can change them before the end
         let by = person.check(&edit.users()?, Some(C::RIGHT), C::IS_FOR_HOST)?;
-        let done = change.make_telling(self, &mut edit, &by)?;
+        let mut telling = None;
+        if let Some((work, is_wanted)) = long {
+            edit.give_up_unless(is_wanted);
+            let begun = Telling { host: self, window: person.window, by: &by.name };
+            begun.tell(work);
+            telling = Some(begun);
+        }
+        if let Some(found) = found {
+            edit.use_found(found);
+        }
+        let done = match &telling {
+            Some(telling) => change.make_telling(&mut edit, &by, &|work| telling.tell(work))?,
+            None => change.make(&mut edit, &by)?,
+        };
+        edit.check_wanted()?;
         edit.commit()?;
+        drop(telling);
         C::committed(self, &done);
         Ok(done)
     }

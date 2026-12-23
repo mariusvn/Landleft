@@ -9,7 +9,7 @@ use crate::app::App;
 use crate::tool::Tool;
 use egui::Context;
 use i18n::tr;
-use session::{read_tag, tag_text, Applying, Asked, DictionaryReport, DocumentKey, LiveCopy, LongWork, News, ReadDictionary, Shared};
+use session::{read_tag, tag_text, Applying, Asked, DictionaryReport, DocumentKey, LiveCopy, LongWork, News, ReadDictionary, Refusal, Say, Shared};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::{Duration, Instant};
 use store::{DictionaryEntry, Tag, KNOWN_TAGS};
@@ -23,10 +23,11 @@ pub const TOOL: Tool = Tool {
     },
     frame: |app, ctx| {
         app.follow_dictionary();
+        app.follow_cancelling(ctx);
         app.say_long_work(ctx);
         app.dictionary_window(ctx);
     },
-    // a change that has begun ends by itself, and what was typed is in the world
+    // the session gives up a change that has begun, and what was typed is in the world
     on_world: |app, ctx| {
         app.tools.dictionary.applied_by = None;
         app.say_long_work(ctx);
@@ -54,6 +55,9 @@ pub const TOOL: Tool = Tool {
 
 /// What takes less is not told in the status bar: nobody could read it.
 const LONG: Duration = Duration::from_secs(1);
+
+/// Something that takes long: the window of whoever does it, None for this one, and what it is, both as in `Applying`.
+pub type Work = (Option<u64>, LongWork);
 
 #[derive(Default)]
 pub struct State {
@@ -91,6 +95,8 @@ pub struct State {
     applied_since: Option<Instant>,
     /// The sentence of the status bar about it: it goes away once it is no longer true.
     said: Option<String>,
+    /// Asked to stop, but not over yet; and when it was last asked.
+    cancelling: Vec<(Work, Instant)>,
     correcting: Asked<u64>,
     /// What went wrong, until the next change.
     error: Option<String>,
@@ -148,19 +154,37 @@ impl State {
         (self.is_changed, self.error) = (true, None);
     }
 
+    pub fn is_cancelling(&self, (window, what): Work) -> bool {
+        self.cancelling.iter().any(|(work, _)| work.0 == window && work.1.is_same_kind(what))
+    }
+
+    /// What the window and the status bar tell of.
+    fn told_work(&self) -> Option<Work> {
+        let own = self.applying.is_running().then_some((None, LongWork::Dictionary { percent: 0 }));
+        self.applied_by.as_ref().map(|applying| (applying.window, applying.what)).or(own)
+    }
+
+    /// This window is changing something, or waits for its turn to do it.
+    pub fn is_changing(&self) -> bool {
+        self.applying.is_running() || self.correcting.is_running()
+    }
+
     /// What is written is not what the map and the editors follow.
     fn is_to_apply(&self) -> bool {
         self.has_document && self.report.as_ref().is_some_and(|report| report.applied != self.entries)
     }
 
     fn is_working(&self) -> bool {
-        self.applying.is_running() || self.correcting.is_running() || self.applied_by.is_some()
+        self.is_changing() || self.applied_by.is_some()
     }
 
     /// What somebody is doing, for those who wait.
-    fn told(&self, Applying { by, what }: &Applying) -> String {
+    fn told(&self, Applying { by, window, what }: &Applying) -> String {
+        if self.is_cancelling((*window, *what)) {
+            return tr!("Cancelling…").into();
+        }
         match *what {
-            LongWork::Dictionary { percent } if self.applying.is_running() => tr!("Preparing the map again: {percent} %. Uploads wait until it is done.", percent = percent),
+            LongWork::Dictionary { percent } if window.is_none() => tr!("Preparing the map again: {percent} %. Uploads wait until it is done.", percent = percent),
             LongWork::Dictionary { percent } => tr!("{name} is applying the dictionary: {percent} %. Uploads wait until it is done.", name = by, percent = percent),
             LongWork::Tag => tr!("{name} is correcting a tag everywhere. Uploads wait until it is done.", name = by),
             LongWork::Undo => tr!("{name} is undoing changes. Uploads wait until it is done.", name = by),
@@ -205,11 +229,14 @@ impl App {
                 }
                 self.status = Some((tr!("The dictionary is applied: the map and the editors follow it").into(), false));
             }
+            // what is written is still to be applied
+            Some(Err(e @ Refusal::Cancelled)) => self.status = Some((e.to_string(), false)),
             Some(Err(e)) => state.error = Some(e.to_string()),
             None => {}
         }
         match state.correcting.finished() {
             Some(Ok(count)) => self.status = Some((tr!("{count} objects changed", count = i18n::group_digits(count as i64)), false)),
+            Some(Err(e @ Refusal::Cancelled)) => self.status = Some((e.to_string(), false)),
             Some(Err(e)) => state.error = Some(e.to_string()),
             None => {}
         }
@@ -253,6 +280,55 @@ impl App {
             let tags: Vec<Tag> = state.entries.iter().map(|entry| entry.tag.clone()).collect();
             (state.is_old, state.asked_tags) = (false, tags.clone());
             state.reading = world.session.ask(ReadDictionary { tags });
+        }
+    }
+
+    /// What the window and the status bar tell of, if it can be stopped from here and is not being yet: only the computer that has the
+    /// world stops what another window does.
+    fn work_to_cancel(&self) -> Option<Work> {
+        let state = &self.tools.dictionary;
+        let work = state.told_work()?;
+        let may_cancel = work.0.is_none() || self.world.as_ref()?.session.here().is_some();
+        (may_cancel && !state.is_cancelling(work)).then_some(work)
+    }
+
+    /// None when the status bar says something else.
+    pub fn work_to_cancel_in_status(&self) -> Option<Work> {
+        let state = &self.tools.dictionary;
+        let is_told = state.said.is_some() && self.status.as_ref().map(|status| &status.0) == state.said.as_ref();
+        self.work_to_cancel().filter(|_| is_told)
+    }
+
+    /// This work, and nothing else.
+    pub fn cancel_work(&mut self, work: Work) {
+        if let Some(world) = &self.world {
+            world.session.say(Say::CancelWork { window: work.0, what: work.1 });
+            self.tools.dictionary.cancelling.push((work, Instant::now()));
+        }
+    }
+
+    fn is_going_on(&self, (window, what): Work) -> bool {
+        let state = &self.tools.dictionary;
+        match (window, what) {
+            (Some(_), _) => state.applied_by.as_ref().is_some_and(|applying| applying.window == window && applying.what.is_same_kind(what)),
+            (None, LongWork::Dictionary { .. }) => state.applying.is_running(),
+            (None, LongWork::Tag) => state.correcting.is_running(),
+            (None, LongWork::Undo) => self.tools.restore.is_undoing(),
+        }
+    }
+
+    fn follow_cancelling(&mut self, ctx: &Context) {
+        for (work, asked_at) in std::mem::take(&mut self.tools.dictionary.cancelling) {
+            if !self.is_going_on(work) {
+                continue;
+            }
+            // the host may not have begun it when it was asked; that of another window has, since it is told
+            if work.0.is_none() && asked_at.elapsed() >= LONG {
+                self.cancel_work(work);
+            } else {
+                self.tools.dictionary.cancelling.push((work, asked_at));
+            }
+            ctx.request_repaint_after(LONG);
         }
     }
 

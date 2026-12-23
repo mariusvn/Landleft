@@ -121,14 +121,15 @@ struct Goal {
 impl Db {
     /// How to undo a changeset. An object edited since keeps what the later uploads made of it: only what this changeset
     /// changed and nobody touched again is put back, or nothing at all. `overwrite`: it goes back too, later edits included.
-    /// Empty for an import: it made the world.
-    pub fn undo_of(&self, changeset: i64, overwrite: bool) -> Result<Undo> {
+    /// Empty for an import: it made the world. `go_on`: called for each object, fails when nobody wants this any more.
+    pub fn undo_of(&self, changeset: i64, overwrite: bool, go_on: &dyn Fn() -> Result<()>) -> Result<Undo> {
         let mut made: BTreeMap<Key, Vec<u32>> = BTreeMap::new();
         for (kind, id, version) in self.changes_of(changeset)? {
             made.entry((kind, id)).or_default().push(version);
         }
         let (mut goals, mut left) = (BTreeMap::new(), Vec::new());
         for ((kind, id), versions) in made {
+            go_on()?;
             let (first, last) = (versions[0], versions[versions.len() - 1]);
             let now = self.existing(kind, id)?;
             let (version, is_visible) = (now.version, now.visible);
@@ -153,15 +154,16 @@ impl Db {
                 None => left.push(((kind, id), LeftBecause::EditedSince)),
             }
         }
-        self.settled(goals, left)
+        self.settled(goals, left, go_on)
     }
 
-    /// How to make the world what it was once this upload was in; the first one at the earliest.
-    pub fn way_back_to(&self, revision: Revision) -> Result<Undo> {
+    /// How to make the world what it was once this upload was in; the first one at the earliest. `go_on`: see `undo_of`.
+    pub fn way_back_to(&self, revision: Revision, go_on: &dyn Fn() -> Result<()>) -> Result<Undo> {
         let revision = revision.max(1);
         let touched = self.rows("SELECT DISTINCT kind, id FROM change WHERE revision>?", [revision], |row| Ok((Kind::from_code(row.get(0)?), row.get::<_, i64>(1)?)))?;
         let mut goals = BTreeMap::new();
         for (kind, id) in touched {
+            go_on()?;
             let now = self.existing(kind, id)?;
             let (version, is_visible) = (now.version, now.visible);
             let then = content(self.object_at(kind, id, revision)?);
@@ -169,7 +171,7 @@ impl Db {
                 goals.insert((kind, id), Goal { version, is_visible, content: then });
             }
         }
-        self.settled(goals, Vec::new())
+        self.settled(goals, Vec::new(), go_on)
     }
 
     fn existing(&self, kind: Kind, id: i64) -> Result<Object> {
@@ -177,10 +179,11 @@ impl Db {
     }
 
     /// Takes out of the goals those that would break a reference, then those that this one breaks, until none does.
-    fn settled(&self, mut goals: BTreeMap<Key, Goal>, mut left: Vec<(Key, LeftBecause)>) -> Result<Undo> {
+    fn settled(&self, mut goals: BTreeMap<Key, Goal>, mut left: Vec<(Key, LeftBecause)>, go_on: &dyn Fn() -> Result<()>) -> Result<Undo> {
         loop {
             let mut broken = Vec::new();
             for (&(kind, id), goal) in &goals {
+                go_on()?;
                 match &goal.content {
                     Some((_, data)) => {
                         for part in parts(data) {
@@ -237,6 +240,7 @@ impl Db {
         // the relations first, the nodes last
         undo.changes.extend(deletions.into_iter().rev());
         for ((kind, id), because) in left {
+            go_on()?;
             let now = self.existing(kind, id)?;
             let info = self.revision_info(now.revision)?;
             let tags = if now.visible { now.tags } else { self.version(kind, id, now.version - 1)?.map(|before| before.tags).unwrap_or_default() };

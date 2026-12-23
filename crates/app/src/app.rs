@@ -539,6 +539,11 @@ impl App {
         if self.status_has_undo() && cells.cell(ui, 60.0, None, tr!("Undo"), theme::LINK, Some(tr!("Takes it back"))).clicked() {
             self.undo_lore(ui.ctx(), Action::Undo);
         }
+        if let Some(work) = self.work_to_cancel_in_status()
+            && cells.cell(ui, 70.0, None, tr!("Cancel"), theme::LINK, Some(tr!("Nothing will have changed"))).clicked()
+        {
+            self.cancel_work(work);
+        }
         let (message, is_error) = self.status.clone().unwrap_or_default();
         cells.rest(ui, &message, if is_error { theme::ERROR } else { theme::MENU_TEXT });
     }

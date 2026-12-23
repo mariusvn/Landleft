@@ -90,10 +90,12 @@ const RELATION_TAGS: [&str; 8] = [
     "type=multipolygon building=yes",
 ];
 
+const DICTIONARY_TAGS: [&str; 6] = ["airship_line=yes", "dragon=red", "landuse=forest", "natural=coastline", "highway=motorway", "boundary=magic"];
+
 /// Some of the tags above, invented or not, with any meaning.
 fn random_dictionary(random: &mut Random) -> Vec<DictionaryEntry> {
     let mut entries = Vec::new();
-    for own in ["airship_line=yes", "dragon=red", "landuse=forest", "natural=coastline", "highway=motorway", "boundary=magic"] {
+    for own in DICTIONARY_TAGS {
         if random.below(2) == 0 {
             let [own, model] = [own, random.pick(&["railway=rail", "landuse=farmland", "dragon=red", "airship_line=yes"])].map(|tag| random.tags(&[tag]).remove(0));
             entries.push(DictionaryEntry {
@@ -270,7 +272,12 @@ fn random_uploads_equal_a_rebuild() {
         let mut coasts = Coasts::default();
         const ZOOMS: [u8; 7] = [2, 5, 6, 10, 13, 14, 20];
         let mut past: Vec<Vec<Vec<Shape>>> = vec![ZOOMS.map(|_| Vec::new()).into()];
+        let mut found = None;
         for upload in 0..180 {
+            // before the uploads that come until the dictionary changes
+            if upload % 7 == 4 {
+                found = Some(world.find_tagged(DICTIONARY_TAGS.map(|tag| Random(0).tags(&[tag]).remove(0)).into(), &|| true).unwrap());
+            }
             let mut edit = world.write().unwrap();
             let changeset = edit.open_changeset(1, &vec![]).unwrap();
             let changes: Vec<Change> = (0..1 + random.below(3)).flat_map(|i| random_changes(&edit, &mut random, -1 - 100 * i as i64)).collect();
@@ -278,6 +285,7 @@ fn random_uploads_equal_a_rebuild() {
                 drop(edit);
                 edit = world.write().unwrap();
                 let before = edit.current_revision().unwrap();
+                edit.use_found(found.take().unwrap());
                 edit.set_dictionary(1, &random_dictionary(&mut random), &mut |_| true).unwrap();
                 if edit.current_revision().unwrap() == before {
                     edit.commit().unwrap();

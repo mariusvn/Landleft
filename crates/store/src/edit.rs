@@ -1,4 +1,5 @@
 use crate::query::{counted_value, data_to_blob, Db};
+use crate::search::TaggedObjects;
 use crate::types::*;
 use crate::world::{Base, Settings};
 use crate::{blob, square, Error, Result};
@@ -9,6 +10,8 @@ use std::sync::MutexGuard;
 /// totals and tag counts, which are written at the end.
 pub struct Edit<'w> {
     db: MutexGuard<'w, Db>,
+    is_wanted: &'w (dyn Fn() -> bool + Sync),
+    pub(crate) found: Option<TaggedObjects>,
     upload: Option<Upload>,
     /// To add to `tag_use` at the end: an upload often repeats the same few tags.
     pub(crate) tag_uses: HashMap<(String, String), i64>,
@@ -46,7 +49,21 @@ impl Drop for Edit<'_> {
 impl<'w> Edit<'w> {
     pub(crate) fn begin(db: MutexGuard<'w, Db>) -> Result<Edit<'w>> {
         db.0.execute_batch("BEGIN IMMEDIATE")?;
-        Ok(Edit { db, upload: None, tag_uses: HashMap::new(), totals: [0; 3] })
+        Ok(Edit { db, is_wanted: &|| true, found: None, upload: None, tag_uses: HashMap::new(), totals: [0; 3] })
+    }
+
+    /// Whatever takes long fails with `Error::Cancelled` once this answers false, `commit` included: drop the edit then.
+    pub fn give_up_unless(&mut self, is_wanted: &'w (dyn Fn() -> bool + Sync)) {
+        self.is_wanted = is_wanted;
+    }
+
+    pub fn check_wanted(&self) -> Result<()> {
+        if (self.is_wanted)() { Ok(()) } else { Err(Error::Cancelled) }
+    }
+
+    /// Saves `set_dictionary` or `replace_tag` from looking for them again.
+    pub fn use_found(&mut self, found: TaggedObjects) {
+        self.found = Some(found);
     }
 
     pub fn commit(mut self) -> Result<()> {
@@ -129,7 +146,7 @@ impl<'w> Edit<'w> {
                 (area.min_lat, area.min_lon, area.max_lat, area.max_lon, upload.changeset),
             )?;
         }
-        let redrawn = self.update_shapes(upload.revision, upload.touched)?;
+        let redrawn = self.update_shapes(upload.revision, upload.touched, &|| self.check_wanted())?;
         self.save_redrawn(upload.revision, redrawn)
     }
 
@@ -143,6 +160,7 @@ impl<'w> Edit<'w> {
     /// it: the version it replaces goes to history, reverse lookups, totals, tag counts, what the changeset touched.
     /// Checks nothing: that the version is the next one, that members exist, is for the caller.
     pub fn save(&mut self, object: &Object) -> Result<()> {
+        self.check_wanted()?;
         let revision = self.upload.as_ref().ok_or_else(|| Error::Damaged("saved outside an upload".into()))?.revision;
         let kind = object.kind();
         let before = self.object(kind, object.id)?;

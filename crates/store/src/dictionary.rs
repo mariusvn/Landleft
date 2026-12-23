@@ -3,6 +3,7 @@
 use crate::edit::Edit;
 use crate::osm_tags::{is_known, known_fields, names_things};
 use crate::query::{counted_value, Db};
+use crate::search::{TaggedObjects, MOST_TAGS};
 use crate::shape::meaning::Meanings;
 use crate::shape::Geometry;
 use crate::types::*;
@@ -114,8 +115,6 @@ pub fn all_fields(entry: &DictionaryEntry, entries: &[DictionaryEntry]) -> Vec<F
 
 /// Objects whose shapes are prepared, or that are uploaded, at once.
 const BATCH: usize = 10_000;
-/// Conditions of one query: SQLite nests them.
-const MOST_TAGS: usize = 500;
 
 impl Db {
     /// By tag.
@@ -146,6 +145,11 @@ impl Db {
                 is_hidden: row.get(9)?,
             })
         })
+    }
+
+    /// The tags that would not mean the same for the map with this dictionary, for `World::find_tagged`.
+    pub fn tags_changed_by(&self, entries: &[DictionaryEntry]) -> Result<Vec<Tag>> {
+        Ok(self.meanings()?.differences(&Meanings::of(entries)))
     }
 
     pub(crate) fn meanings(&self) -> Result<Meanings> {
@@ -197,8 +201,13 @@ impl Edit<'_> {
     }
 
     /// Visible objects that have one of these tags. Reads all the objects at worst, and nothing when `tag_use` tells that there
-    /// are none.
-    fn tagged(&self, tags: &[Tag], progress: &mut dyn FnMut() -> Result<()>) -> Result<Vec<(Kind, i64)>> {
+    /// are none, or when `use_found` gave them.
+    fn tagged(&mut self, tags: &[Tag], progress: &mut dyn FnMut() -> Result<()>) -> Result<Vec<(Kind, i64)>> {
+        if let Some(found) = self.found.take()
+            && let Some(objects) = self.still_tagged(found, tags)?
+        {
+            return Ok(objects);
+        }
         let mut found = HashSet::new();
         for tags in tags.chunks(MOST_TAGS) {
             // those of this very edit are not counted yet
@@ -218,6 +227,7 @@ impl Edit<'_> {
                     found.insert((kind, row.get(0)?));
                     count += 1;
                     if count % BATCH == 0 {
+                        self.check_wanted()?;
                         progress()?;
                     }
                     if is_counted && count == expected {
@@ -229,6 +239,31 @@ impl Edit<'_> {
         let mut found: Vec<(Kind, i64)> = found.into_iter().collect();
         found.sort_unstable();
         Ok(found)
+    }
+
+    /// Those that were found, but for what uploads changed since. None: they must be looked for again.
+    fn still_tagged(&self, found: TaggedObjects, tags: &[Tag]) -> Result<Option<Vec<(Kind, i64)>>> {
+        if !tags.iter().all(|tag| found.tags.contains(tag)) {
+            return Ok(None);
+        }
+        let mut objects = found.objects;
+        for revision in found.revision + 1..=self.current_revision()? {
+            let changes = self.changes_in(revision)?;
+            // an import does not say what it brought
+            if changes.is_empty() {
+                return Ok(None);
+            }
+            for (kind, id, _) in changes {
+                if self.object(kind, id)?.is_some_and(|object| object.visible && object.tags.iter().any(|tag| tags.contains(tag))) {
+                    objects.insert((kind, id));
+                } else {
+                    objects.remove(&(kind, id));
+                }
+            }
+        }
+        let mut objects: Vec<(Kind, i64)> = objects.into_iter().collect();
+        objects.sort_unstable();
+        Ok(Some(objects))
     }
 
     /// Replaces the whole dictionary. The objects that now show from another zoom, as another tag or as an area are prepared
@@ -252,7 +287,7 @@ impl Edit<'_> {
         for (done, batch) in objects.chunks(BATCH).enumerate() {
             go_on((done * BATCH) as f32 / objects.len() as f32)?;
             let touched = batch.iter().map(|&(kind, id)| Ok(((kind, id), self.object(kind, id)?))).collect::<Result<_>>()?;
-            redrawn.extend(self.update_shapes(revision, touched)?);
+            redrawn.extend(self.update_shapes(revision, touched, &|| self.check_wanted())?);
             redrawn = crate::shape::merge(redrawn);
         }
         self.save_redrawn(revision, redrawn)?;
@@ -268,7 +303,7 @@ impl Edit<'_> {
             let mut changes = Vec::new();
             for &(kind, id) in batch {
                 let Some(Object { version, mut tags, data, .. }) = self.object(kind, id)? else { continue };
-                if from.0 != to.0 && tags.iter().any(|tag| tag.0 == to.0) {
+                if !tags.contains(from) || from.0 != to.0 && tags.iter().any(|tag| tag.0 == to.0) {
                     continue;
                 }
                 tags.iter_mut().filter(|tag| *tag == from).for_each(|tag| *tag = to.clone());

@@ -45,7 +45,7 @@ pub use osm_tags::{is_known, known_fields, known_tag, names_things, KnownTag, KN
 pub use people::{NewUser, Right, Rights, Role, Token, User};
 pub use restore::{Left, LeftBecause, RestorePoint, Undo};
 pub use saved_view::{SavedView, Sights};
-pub use search::fold;
+pub use search::{fold, TaggedObjects};
 pub use query::{counted_value, Changeset, ChangesetFilter, Counts, Db, MapData, RevisionInfo};
 pub use styles::{Published, StoredStyle};
 pub use shape::rules::{first_zoom, is_area};

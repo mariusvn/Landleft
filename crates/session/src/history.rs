@@ -1,7 +1,7 @@
 //! What happened to a world: its uploads and changesets, undoing them, its restore points; and how windows learn that it changed.
 
 use crate::geometry::{corners, from_place, MapSpot};
-use crate::host::{Change, Host, Question, Telling};
+use crate::host::{Change, Host, Question};
 use crate::live::{LongWork, News, Shared};
 use crate::outline::{lighten, Outline};
 use crate::right::Refusal;
@@ -296,10 +296,10 @@ pub enum UndoTarget {
 }
 
 impl UndoTarget {
-    fn undo(self, db: &Db, overwrite: bool) -> store::Result<Undo> {
+    fn undo(self, db: &Db, overwrite: bool, go_on: &dyn Fn() -> store::Result<()>) -> store::Result<Undo> {
         match self {
-            UndoTarget::Changeset(changeset) => db.undo_of(changeset, overwrite),
-            UndoTarget::Since(revision) => db.way_back_to(revision),
+            UndoTarget::Changeset(changeset) => db.undo_of(changeset, overwrite, go_on),
+            UndoTarget::Since(revision) => db.way_back_to(revision, go_on),
         }
     }
 }
@@ -353,7 +353,7 @@ impl Question for PlanUndo {
     type Answer = UndoPlan;
 
     fn answer(self, host: &Host) -> Result<UndoPlan, Refusal> {
-        let undo = self.target.undo(&*host.world.read()?, self.overwrite)?;
+        let undo = self.target.undo(&*host.world.read()?, self.overwrite, &|| Ok(()))?;
         let signature = signature(&undo);
         let (edited_since, stuck): (Vec<Left>, Vec<Left>) = undo.left.into_iter().partition(|left| left.because == LeftBecause::EditedSince);
         let told = |mut left: Vec<Left>| {
@@ -381,19 +381,18 @@ impl Change for ApplyUndo {
     type Done = bool;
     const RIGHT: Right = Right::History;
 
+    fn long_work(&self) -> Option<LongWork> {
+        Some(LongWork::Undo)
+    }
+
     fn make(self, edit: &mut Edit, by: &User) -> Result<bool, Refusal> {
-        let undo = self.target.undo(edit, self.overwrite)?;
+        let undo = self.target.undo(&*edit, self.overwrite, &|| edit.check_wanted())?;
         if signature(&undo) != self.signature {
             return Ok(false);
         }
         let comment: String = self.comment.chars().take(store::MAX_TEXT).collect();
         edit.apply_undo(by.id, &undo, &comment)?;
         Ok(true)
-    }
-
-    fn make_telling(self, host: &Host, edit: &mut Edit, by: &User) -> Result<bool, Refusal> {
-        let _telling = Telling::start(host, by, LongWork::Undo);
-        self.make(edit, by)
     }
 
     fn committed(host: &Host, is_done: &bool) {

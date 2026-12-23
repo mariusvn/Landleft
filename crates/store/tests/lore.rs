@@ -229,7 +229,7 @@ fn going_back_leaves_the_lore() {
     let lore = || test.read(|db| Ok((db.lore_notes()?, db.lore_note(town)?, db.lore_document(document)?, db.lore_versions(document)?)));
     let before = lore();
     test.edit(|edit| {
-        let undo = edit.way_back_to(1)?;
+        let undo = edit.way_back_to(1, &|| Ok(()))?;
         assert_eq!(undo.deleted, 1);
         edit.apply_undo(1, &undo, "back")
     });

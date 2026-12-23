@@ -1,5 +1,6 @@
 //! Undoing changesets and going back to restore points.
 
+use std::cell::Cell;
 use std::time::{Duration, Instant};
 use store::*;
 
@@ -66,7 +67,7 @@ impl Test {
     }
 
     fn undo(&self, changeset: i64, overwrite: bool) -> Undo {
-        self.apply(|db| db.undo_of(changeset, overwrite).unwrap())
+        self.apply(|db| db.undo_of(changeset, overwrite, &|| Ok(())).unwrap())
     }
 
     /// Applies it, and checks that nothing refers to what is not there.
@@ -133,7 +134,7 @@ fn an_undone_changeset_leaves_the_world_as_before() {
     assert_eq!(test.objects(), changed);
     // already undone: nothing left to do
     test.undo(changeset, false);
-    assert_eq!(test.world.read().unwrap().undo_of(changeset, false).unwrap(), Undo::default());
+    assert_eq!(test.world.read().unwrap().undo_of(changeset, false, &|| Ok(())).unwrap(), Undo::default());
 }
 
 #[test]
@@ -166,7 +167,7 @@ fn references_are_never_broken() {
     let gone = test.send(&[delete(1, 1, Data::Relation(vec![])), delete(1, 1, Data::Way(vec![]))]);
     test.send(&[delete(3, 1, node(0))]);
     for overwrite in [false, true] {
-        let undo = test.world.read().unwrap().undo_of(gone, overwrite).unwrap();
+        let undo = test.world.read().unwrap().undo_of(gone, overwrite, &|| Ok(())).unwrap();
         assert_eq!((left(&undo), undo.changes.len()), (vec![(Kind::Way, 1, LeftBecause::PartsMissing), (Kind::Relation, 1, LeftBecause::PartsMissing)], 0));
     }
     // two relations that hold each other leave together
@@ -211,9 +212,32 @@ fn any_moment_comes_back() {
     // backwards, forwards, anywhere
     for _ in 0..40 {
         let (revision, objects) = &moments[random(moments.len())];
-        let undo = test.apply(|db| db.way_back_to(*revision).unwrap());
+        let undo = test.apply(|db| db.way_back_to(*revision, &|| Ok(())).unwrap());
         assert!(undo.left.is_empty());
         assert_eq!(&test.objects(), objects);
+    }
+}
+
+#[test]
+fn a_plan_is_given_up_at_any_moment() {
+    let test = town();
+    let changeset = test.send(&[create(-1, "", node(5)), create(-2, "", node(6)), create(-1, "", Data::Way(vec![-1, -2]))]);
+    // one of them stays
+    test.send(&[create(-1, "building=yes", Data::Way(vec![1, 5]))]);
+    let db = test.world.read().unwrap();
+    let plans: [&dyn Fn(&dyn Fn() -> Result<()>) -> Result<Undo>; 2] = [&|go_on| db.undo_of(changeset, false, go_on), &|go_on| db.way_back_to(1, go_on)];
+    for plan in plans {
+        let calls = Cell::new(0);
+        let count = || {
+            calls.set(calls.get() + 1);
+            Ok(())
+        };
+        assert!(plan(&count).unwrap().deleted > 0);
+        for last in 0..calls.get() {
+            let left = Cell::new(last);
+            let go_on = || if left.replace(left.get() - 1) == 0 { Err(Error::Cancelled) } else { Ok(()) };
+            assert!(matches!(plan(&go_on), Err(Error::Cancelled)), "after {last}");
+        }
     }
 }
 
@@ -239,7 +263,7 @@ fn a_large_changeset_is_undone_quickly() {
     changes.extend((0..300).map(|way| create(-1 - way, "highway=path", Data::Way((1..=30).map(|i| -(way * 30 + i)).collect()))));
     let changeset = test.send(&changes);
     let start = Instant::now();
-    let undo = test.world.read().unwrap().undo_of(changeset, false).unwrap();
+    let undo = test.world.read().unwrap().undo_of(changeset, false, &|| Ok(())).unwrap();
     let mut edit = test.world.write().unwrap();
     edit.apply_undo(1, &undo, "undo").unwrap();
     edit.commit().unwrap();

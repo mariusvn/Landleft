@@ -209,7 +209,8 @@ follows each save. An error keeps the last good style and gives the line in Prob
 - **What is typed is kept at once, but nothing follows it** until **Apply**: the map, the editors and Problems still have the dictionary
   that was applied last. The window says in amber that something is left to apply, also after the world was closed and opened again.
 - **Apply** makes it the world's in one change. In a large world the map may be prepared again for half a minute, during which uploads wait:
-  the window goes on working and says how far it is. **Discard Changes** goes back to what is applied; `Ctrl+Z` takes it back.
+  the window goes on working and says how far it is. **Cancel**, beside it, leaves the map, the history and the editors as they were, and what
+  is typed is still to be applied; so does closing the world. **Discard Changes** goes back to what is applied; `Ctrl+Z` takes it back.
 - *It is a mistake for…* does not wait for Apply: it is a changeset like any other, and needs the right Map.
 - A line recalls that editors see the changes when they reload the presets, with the address to copy.
 
@@ -489,7 +490,8 @@ letter, for it covers the line above, and comes back under the pointer.
   applies what the window shows, whoever typed it; the others see who applies and how far it is. Two people who write in two places of the
   same entry both keep what they wrote.
 - **What makes uploads wait** for more than a second (applying the dictionary, correcting a tag everywhere, undoing) is told in everybody's
-  status bar, with the name of whoever does it.
+  status bar, with the name of whoever does it. They can cancel it there, and so can the host's window; a guest cannot cancel what somebody
+  else does. A line that is cut cancels nothing; closing the world or the window does.
 - **World Properties** only writes what was changed in the dialog.
 - **Saved views**: each one added, renamed or removed is a change of its own. Two people who add one at the same moment both find it.
 - **Undo** takes back one's own changes, never those of somebody else.

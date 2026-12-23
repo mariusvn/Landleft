@@ -302,6 +302,7 @@ wire!(enum Say {
     2 Change { document, number, change, update, is_apart },
     3 Cursor { document, number, spot },
     4 Hurry,
+    5 CancelWork { window, what },
 });
 wire!(struct Again { number, author });
 wire!(struct Opened { number, author, changes, state });
@@ -322,7 +323,7 @@ wire!(enum News {
     11 WorldChanged(change),
     12 Applying(applying),
 });
-wire!(struct Applying { by, what });
+wire!(struct Applying { by, window, what });
 wire!(enum LongWork { 0 Dictionary { percent }, 1 Tag, 2 Undo });
 wire!(enum Shared { 0 LoreNotes, 1 LoreNote(note), 2 LoreDocuments(note), 3 SavedViews, 4 Accounts, 5 RestorePoints, 6 Styles, 7 Dictionary, 8 Properties });
 wire!(struct Myself { name, role, rights, is_disabled, owner });
@@ -381,7 +382,7 @@ impl Wire for Rights {
     }
 }
 wire!(enum Right { 0 Map, 1 Lore, 2 Styles, 3 History, 4 Ownership });
-wire!(enum Refusal { 0 NotAllowed { right, owner }, 1 NotFromAfar, 2 NoAccount, 3 WrongPassword(why), 4 Expired, 5 Failed(what), 6 Gone });
+wire!(enum Refusal { 0 NotAllowed { right, owner }, 1 NotFromAfar, 2 NoAccount, 3 WrongPassword(why), 4 Expired, 5 Failed(what), 6 Gone, 7 Cancelled });
 wire!(enum Kind { 0 Node, 1 Way, 2 Relation });
 wire!(enum Geometry { 0 Point, 1 Line, 2 Area });
 wire!(struct Shape { kind, id, geometry, tags, models, parts });
@@ -494,7 +495,7 @@ mod tests {
             News::Account(Myself { name: "Zoé".into(), role: Role::Editor, rights: Rights::NEW, is_disabled: false, owner: "mvan".into() }),
         ]);
         check(vec![Say::Close { document: DocumentKey::Dictionary }]);
-        check(vec![News::Applying(Some(Applying { by: "Zoé".into(), what: LongWork::Dictionary { percent: 40 } })), News::Applying(Some(Applying { by: String::new(), what: LongWork::Undo })), News::Applying(None), News::ReadAgain(Shared::Dictionary), News::ReadAgain(Shared::Properties)]);
+        check(vec![News::Applying(Some(Applying { by: "Zoé".into(), window: Some(3), what: LongWork::Dictionary { percent: 40 } })), News::Applying(Some(Applying { by: String::new(), window: None, what: LongWork::Undo })), News::Applying(None), News::ReadAgain(Shared::Dictionary), News::ReadAgain(Shared::Properties)]);
         check(vec![Wanted::Object(Kind::Way, -3), Wanted::Tag { key: "highway".into(), value: None }, Wanted::Name("sete".into())]);
         check(FoundObject { kind: Kind::Relation, id: 7, name: None, what: "place=town".into(), metres: Some(12.5), is_deleted: false });
         let tag: store::Tag = ("highway".into(), "canal_street".into());

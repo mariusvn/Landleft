@@ -3,12 +3,12 @@
 
 use crate::content::Entries;
 use crate::copy::LiveCopy;
-use crate::host::{Change, Host, Question, Telling};
+use crate::host::{Change, Host, Question};
 use crate::live::{LongWork, News, Shared};
 use crate::right::Refusal;
 use i18n::tr;
 use std::collections::{BTreeMap, BTreeSet};
-use store::{Db, DictionaryEntry, Edit, Field, Geometry, Right, Tag, User, KNOWN_TAGS, LAST_ZOOM};
+use store::{Db, DictionaryEntry, Edit, Field, Geometry, Right, Tag, TaggedObjects, User, World, KNOWN_TAGS, LAST_ZOOM};
 
 /// Tags that nobody knows, given at most.
 const MOST_UNKNOWN: usize = 500;
@@ -199,17 +199,25 @@ impl Change for ApplyDictionary {
     type Done = ();
     const RIGHT: Right = Right::Styles;
 
+    fn long_work(&self) -> Option<LongWork> {
+        Some(LongWork::Dictionary { percent: 0 })
+    }
+
+    fn find(&self, world: &World, is_wanted: &(dyn Fn() -> bool + Sync)) -> Result<Option<TaggedObjects>, Refusal> {
+        let tags = world.read()?.tags_changed_by(&dictionary_of(&entries_of(&self.entries)))?;
+        Ok(Some(world.find_tagged(tags, is_wanted)?))
+    }
+
     fn make(self, edit: &mut Edit, by: &User) -> Result<(), Refusal> {
         self.apply(edit, by, &mut |_| ())
     }
 
-    fn make_telling(self, host: &Host, edit: &mut Edit, by: &User) -> Result<(), Refusal> {
+    fn make_telling(self, edit: &mut Edit, by: &User, tell: &dyn Fn(LongWork)) -> Result<(), Refusal> {
         let mut told = 0;
-        let telling = Telling::start(host, by, LongWork::Dictionary { percent: told });
         self.apply(edit, by, &mut |done| {
             let percent = (done * 100.0) as u8;
             if std::mem::replace(&mut told, percent) != percent {
-                telling.tell(LongWork::Dictionary { percent });
+                tell(LongWork::Dictionary { percent });
             }
         })
     }
@@ -232,6 +240,14 @@ impl Change for CorrectTag {
     type Done = u64;
     const RIGHT: Right = Right::Map;
 
+    fn long_work(&self) -> Option<LongWork> {
+        Some(LongWork::Tag)
+    }
+
+    fn find(&self, world: &World, is_wanted: &(dyn Fn() -> bool + Sync)) -> Result<Option<TaggedObjects>, Refusal> {
+        Ok(Some(world.find_tagged(vec![self.from.clone()], is_wanted)?))
+    }
+
     fn make(self, edit: &mut Edit, by: &User) -> Result<u64, Refusal> {
         let count = edit.replace_tag(by.id, &self.from, &self.to).map_err(|refusal| match refusal {
             store::Refusal::Store(e) => Refusal::from(e),
@@ -239,11 +255,6 @@ impl Change for CorrectTag {
             other => Refusal::Failed(format!("{other:?}")),
         })?;
         Ok(count as u64)
-    }
-
-    fn make_telling(self, host: &Host, edit: &mut Edit, by: &User) -> Result<u64, Refusal> {
-        let _telling = Telling::start(host, by, LongWork::Tag);
-        self.make(edit, by)
     }
 
     fn committed(host: &Host, _: &u64) {
@@ -259,7 +270,7 @@ mod tests {
     use std::path::Path;
     use std::sync::Arc;
     use std::time::{Duration, Instant};
-    use store::{Action, Base, Data, NewUser, NewWorld, Rights, Role, World};
+    use store::{Action, Base, Data, NewUser, NewWorld, Rights, Role};
 
     fn tag(text: &str) -> Tag {
         read_tag(text).unwrap()

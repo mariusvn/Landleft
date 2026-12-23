@@ -57,6 +57,9 @@ pub enum Say {
     Change { document: DocumentKey, number: u64, change: u64, update: Arc<[u8]>, is_apart: bool },
     /// This window is about to leave: what is not in the world file yet is written at once, also after a failure.
     Hurry,
+    /// To stop this change and no other, both as in `Applying`, whatever the percentage. That of another window: only from the computer
+    /// that has the world. Not heard if it has not begun yet, or is over.
+    CancelWork { window: Option<u64>, what: LongWork },
     /// Where one is writing. None: one stopped.
     Cursor { document: DocumentKey, number: u64, spot: Option<Spot> },
 }
@@ -131,6 +134,8 @@ pub enum News {
 pub struct Applying {
     /// Their name.
     pub by: String,
+    /// Theirs, see `Person::window`. None: the one that is told.
+    pub window: Option<u64>,
     pub what: LongWork,
 }
 
@@ -143,6 +148,13 @@ pub enum LongWork {
     Tag,
     /// Undoing a changeset, or bringing the world back to a restore point.
     Undo,
+}
+
+impl LongWork {
+    /// Whatever the percentage.
+    pub fn is_same_kind(self, other: LongWork) -> bool {
+        std::mem::discriminant(&self) == std::mem::discriminant(&other)
+    }
 }
 
 /// What windows read with a question, and keep.

@@ -421,7 +421,7 @@ impl Guest {
                     live.say_latest(Latest::Cursor(document.clone()), packet);
                 }
             }
-            Say::Hurry => {
+            Say::Hurry | Say::CancelWork { .. } => {
                 if let Some(packet) = Packet::new(Kind::Say, &say) {
                     live.say(packet, None);
                 }

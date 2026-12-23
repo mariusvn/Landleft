@@ -1,5 +1,6 @@
 //! The world's own tags.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use store::*;
 
 fn tag(text: &str) -> Tag {
@@ -72,6 +73,87 @@ fn entries_are_kept_and_change_the_drawing() {
     let snapshot = world.read().unwrap();
     assert_eq!((snapshot.tag_uses("airfield", "yes").unwrap(), snapshot.object(Kind::Way, 2).unwrap().unwrap().version), (2, 2));
     assert_eq!(shape_of(&snapshot, 2).1.len(), 1);
+}
+
+/// A world with as many wells, and what a reader sees of it.
+fn world_of_wells(path: &std::path::Path, count: i64) -> World {
+    let world = World::create(path, &NewWorld { name: "w", base: Base::Land, owner: "o" }).unwrap();
+    let mut edit = world.write().unwrap();
+    let changeset = edit.open_changeset(1, &vec![]).unwrap();
+    let changes: Vec<Change> = (1..=count).map(|i| create(-i, &["magic=well"], Data::Node { lat: 0, lon: i as i32 * 1000 })).collect();
+    edit.upload(changeset, &changes).unwrap();
+    edit.commit().unwrap();
+    world
+}
+
+fn shapes_at(db: &Db, zoom: u8) -> Vec<Shape> {
+    let mut found = Vec::new();
+    db.shapes(Frame { min: [0; 2], max: [u32::MAX; 2] }, zoom, None, &mut |shape| {
+        found.push(shape);
+        Ok(())
+    })
+    .unwrap();
+    found.sort_by_key(|shape| (shape.kind, shape.id));
+    found
+}
+
+#[test]
+fn given_up_in_the_middle_nothing_has_changed() {
+    let directory = tempfile::tempdir().unwrap();
+    let world = world_of_wells(&directory.path().join("w.landleft"), 60);
+    let seen = || {
+        let db = world.read().unwrap();
+        let objects: Vec<_> = (1..=60).map(|id| db.object(Kind::Node, id).unwrap()).collect();
+        (db.revision, db.all_changesets_count().unwrap(), db.dictionary().unwrap(), objects, [5, 14, 20].map(|zoom| shapes_at(&db, zoom)), ["well", "wells"].map(|value| db.tag_uses("magic", value).unwrap()))
+    };
+    let before = seen();
+    let entries = [DictionaryEntry { first_zoom: Some(5), ..DictionaryEntry::new(tag("magic=well"), Geometry::Point) }];
+    // among the shapes, among the objects, and at the end, among the shapes of an upload
+    let calls = AtomicUsize::new(0);
+    let is_wanted = || calls.fetch_add(1, Ordering::Relaxed) < 30;
+    let mut edit = world.write().unwrap();
+    edit.give_up_unless(&is_wanted);
+    assert!(matches!(edit.set_dictionary(1, &entries, &mut |_| true), Err(Error::Cancelled)));
+    drop(edit);
+    assert_eq!(seen(), before);
+    calls.store(0, Ordering::Relaxed);
+    let mut edit = world.write().unwrap();
+    edit.give_up_unless(&is_wanted);
+    assert!(matches!(edit.replace_tag(1, &tag("magic=well"), &tag("magic=wells")), Err(Refusal::Store(Error::Cancelled))));
+    drop(edit);
+    assert_eq!(seen(), before);
+    let mut edit = world.write().unwrap();
+    assert_eq!(edit.replace_tag(1, &tag("magic=well"), &tag("magic=wells")).unwrap(), 60);
+    calls.store(0, Ordering::Relaxed);
+    edit.give_up_unless(&is_wanted);
+    assert!(matches!(edit.commit(), Err(Error::Cancelled)));
+    assert_eq!(seen(), before);
+    // while they are looked for
+    assert!(matches!(world.find_tagged(vec![tag("magic=well")], &|| false), Err(Error::Cancelled)));
+}
+
+#[test]
+fn uploads_go_on_while_objects_are_looked_for() {
+    let directory = tempfile::tempdir().unwrap();
+    let world = world_of_wells(&directory.path().join("w.landleft"), 20);
+    let entries = [DictionaryEntry { first_zoom: Some(5), ..DictionaryEntry::new(tag("magic=well"), Geometry::Point) }];
+    let tags = world.read().unwrap().tags_changed_by(&entries).unwrap();
+    assert_eq!(tags, [tag("magic=well")]);
+    let found = world.find_tagged(tags, &|| true).unwrap();
+    // one is dug, one dries up, one moves
+    let mut edit = world.write().unwrap();
+    let changeset = edit.open_changeset(1, &vec![]).unwrap();
+    let modify = |id: i64, tags: &[&str], lon| Change { action: Action::Modify, version: 1, ..create(id, tags, Data::Node { lat: 0, lon }) };
+    edit.upload(changeset, &[create(-1, &["magic=well"], Data::Node { lat: 0, lon: 0 }), modify(1, &["natural=tree"], 1000), modify(2, &["magic=well"], 900_000)]).unwrap();
+    edit.commit().unwrap();
+    let mut edit = world.write().unwrap();
+    edit.use_found(found);
+    edit.set_dictionary(1, &entries, &mut |_| true).unwrap();
+    edit.commit().unwrap();
+    let db = world.read().unwrap();
+    let shown = shapes_at(&db, 5);
+    assert_eq!(shown.iter().map(|shape| shape.id).collect::<Vec<_>>(), (2..=21).collect::<Vec<_>>());
+    assert_eq!(shown[0].parts, [[project(0, 900_000)]]);
 }
 
 #[test]

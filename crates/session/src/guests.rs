@@ -166,6 +166,8 @@ impl Guests {
 
     /// Says why to everybody. Not from async code: it may wait.
     pub fn close(&self, reason: Reason) {
+        // also that of somebody who has already left
+        self.host.cancel(None, |person| person.identity != Identity::Here);
         if reason == Reason::Stopping {
             // what they typed last is written, and they are told before the goodbye: they would believe it lost, and write it again
             let sittings = lock(&self.sittings).clone();
@@ -361,9 +363,12 @@ impl Sitting {
         }
     }
 
-    /// The guest has left: what they asked for before is made all the same. It waits.
+    /// The guest has left: what they asked for before is made all the same, but for what takes long, as in `Local`. It waits.
     fn finish_changes(&self) {
+        let window = self.asker.local.person().window;
         loop {
+            // each time: another one may have begun
+            self.host.cancel(None, |person| person.window == window);
             {
                 let mut asked = lock(&self.asked);
                 asked.changes.advance(&self.asker, &mut Vec::new());

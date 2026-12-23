@@ -32,7 +32,8 @@ impl Db {
     }
 
     /// `touched`: the objects an upload wrote, as they were before it. Returns where the drawing changed, for `save_redrawn`.
-    pub(crate) fn update_shapes(&self, revision: Revision, touched: HashMap<(Kind, i64), Option<Object>>) -> Result<Vec<Redrawn>> {
+    /// `go_on`: called for each object, fails when nobody wants this any more.
+    pub(crate) fn update_shapes(&self, revision: Revision, touched: HashMap<(Kind, i64), Option<Object>>, go_on: &dyn Fn() -> Result<()>) -> Result<Vec<Redrawn>> {
         let meanings = self.meanings()?;
         let mut redrawn = Vec::new();
         // nodes that were somewhere and are now elsewhere
@@ -43,6 +44,7 @@ impl Db {
         let mut areas: BTreeMap<i64, Option<BTreeSet<i64>>> = BTreeMap::new();
 
         for ((kind, id), before) in touched {
+            go_on()?;
             let before = before.filter(|object| object.visible);
             let now = self.object(kind, id)?.filter(|object| object.visible);
             let has_same_data = before.as_ref().map(|object| &object.data) == now.as_ref().map(|object| &object.data);
@@ -84,6 +86,7 @@ impl Db {
         // for each relation that holds a way: None if it is not an area, else its level
         let mut levels: HashMap<i64, Option<Option<u8>>> = HashMap::new();
         for (id, has_other_nodes) in ways {
+            go_on()?;
             let (tags, nodes) = match self.object(Kind::Way, id)? {
                 Some(Object { visible: true, tags, data: Data::Way(nodes), .. }) => (tags, nodes),
                 _ => Default::default(),
@@ -125,6 +128,7 @@ impl Db {
         self.update_coasts(revision, coasts, &mut redrawn)?;
 
         for (id, its_moved) in areas {
+            go_on()?;
             let shapes = match self.object(Kind::Relation, id)? {
                 Some(Object { visible: true, tags, data: Data::Relation(members), .. }) if rules::is_assembled(&tags) => {
                     let known = match its_moved {
@@ -184,13 +188,21 @@ impl Db {
                 continue;
             }
             let data = next.as_ref().and_then(|next| blob::splice(&old.data, &next.data)).unwrap_or(old.data);
-            redraw(self.archive_shape(revision, kind as i64, object, old.id, old.revision, old.zoom, &data)?, old.zoom);
+            let old_frame = self.archive_shape(revision, kind as i64, object, old.id, old.revision, old.zoom, &data)?;
             match next {
+                Some(next) if next.frame == old_frame => {
+                    redraw(old_frame, old.zoom.min(next.zoom));
+                    self.put_shape(revision, old.id, &next)?;
+                }
                 Some(next) => {
+                    redraw(old_frame, old.zoom);
                     redraw(next.frame, next.zoom);
                     self.put_shape(revision, old.id, &next)?;
                 }
-                None => self.remove_shape(old.id)?,
+                None => {
+                    redraw(old_frame, old.zoom);
+                    self.remove_shape(old.id)?;
+                }
             }
         }
         for new in new {
@@ -214,7 +226,9 @@ impl Db {
     pub(super) fn put_shape(&self, revision: Revision, id: i64, next: &Prepared) -> Result<()> {
         self.0.prepare_cached("UPDATE shape SET revision=?, zoom=?, data=? WHERE id=?")?.execute((revision, next.zoom, &next.data, id))?;
         let [min_x, max_x, min_y, max_y] = next.frame.to_tree();
-        self.0.prepare_cached("UPDATE shape_box SET min_x=?, max_x=?, min_y=?, max_y=?, min_zoom=? WHERE id=?")?.execute((min_x, max_x, min_y, max_y, next.zoom, id))?;
+        // a row that is written goes out of the tree and in again, even when nothing in it is new
+        let sql = "UPDATE shape_box SET min_x=?1, max_x=?2, min_y=?3, max_y=?4, min_zoom=?5 WHERE id=?6 AND NOT (min_x=?1 AND max_x=?2 AND min_y=?3 AND max_y=?4 AND min_zoom=?5)";
+        self.0.prepare_cached(sql)?.execute((min_x, max_x, min_y, max_y, next.zoom, id))?;
         Ok(())
     }
 

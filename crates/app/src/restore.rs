@@ -2,6 +2,7 @@
 
 use crate::action::Action;
 use crate::app::App;
+use crate::dictionary::Work;
 use crate::lore::lasting;
 use crate::object::title;
 use crate::outline::Outline;
@@ -11,7 +12,7 @@ use crate::world_panels::{comment, count_text};
 use egui::{Color32, Context, Key, Rect, Stroke, Ui};
 use i18n::tr;
 use session::{
-    ApplyUndo, Asked, ChangeRestorePoints, Deed, LeftObjects, News, PlanUndo, ReadChangesetObjects, ReadRestorePoints, Refusal, Shared, UndoPlan, UndoTarget,
+    ApplyUndo, Asked, ChangeRestorePoints, Deed, LeftObjects, LongWork, News, PlanUndo, ReadChangesetObjects, ReadRestorePoints, Refusal, Shared, UndoPlan, UndoTarget,
 };
 use store::{Changeset, LeftBecause, Millis, RestorePoint, Revision, Right};
 use ui::dialog::{self, ButtonKind, DialogHeader};
@@ -80,6 +81,9 @@ impl Target {
     }
 }
 
+/// The undo of this window.
+const OWN_UNDO: Work = (None, LongWork::Undo);
+
 struct UndoDialog {
     target: Target,
     /// What was edited since goes back too.
@@ -107,6 +111,10 @@ pub struct State {
 }
 
 impl State {
+    pub fn is_undoing(&self) -> bool {
+        self.undoing.is_running()
+    }
+
     fn is_saving(&self) -> bool {
         self.saving_points.is_running() || self.undoing.is_running()
     }
@@ -171,6 +179,10 @@ impl App {
                 return;
             }
             Ok(false) => tr!("The world has just changed. Look again at what will be undone.").into(),
+            Err(e @ Refusal::Cancelled) => {
+                self.status = Some((e.to_string(), false));
+                return;
+            }
             Err(e) => e.to_string(),
         });
         self.plan_undo(&mut dialog);
@@ -223,6 +235,9 @@ impl App {
             None => {}
         }
         let is_saving = self.tools.restore.undoing.is_running();
+        let is_cancelling = self.tools.dictionary.is_cancelling(OWN_UNDO);
+        // it would only wait behind
+        let is_other_change = self.tools.dictionary.is_changing();
         let was_overwrite = dialog.overwrite;
         let is_undo = matches!(dialog.target, Target::Undo(_));
         let header = DialogHeader::new(if is_undo { tr!("Undo This Changeset") } else { tr!("Bring the World Back") }).icon(icon!("undo"), dialog::ICON_BLUE);
@@ -230,14 +245,21 @@ impl App {
             dialog::body(ui, |ui| dialog.body(ui));
             dialog::footer(ui, |ui| {
                 // in French, "Cancel" and "Undo" are one word
-                let cancelled = dialog::button(ui, tr!("Change Nothing"), ButtonKind::Plain, !is_saving).clicked().then_some(false);
-                let can_apply = !is_saving && dialog.plan.as_ref().is_some_and(|plan| !plan.is_nothing());
+                let cancelled = dialog::button(ui, if is_cancelling { tr!("Cancelling…") } else { tr!("Change Nothing") }, ButtonKind::Plain, !is_cancelling).clicked().then_some(false);
+                let can_apply = !is_saving && !is_other_change && dialog.plan.as_ref().is_some_and(|plan| !plan.is_nothing());
                 let label = if is_undo { tr!("Undo Changeset") } else { tr!("Bring It Back") };
-                cancelled.or(dialog::button(ui, label, ButtonKind::Primary, can_apply).clicked().then_some(true))
+                let mut applies = dialog::button(ui, label, ButtonKind::Primary, can_apply);
+                if is_other_change {
+                    applies = applies.on_disabled_hover_text(tr!("Another change is being made"));
+                }
+                cancelled.or(applies.clicked().then_some(true))
             })
         });
         if !is_saving && (answer == Some(false) || x_clicked || ctx.input(|input| input.key_pressed(Key::Escape))) {
             return;
+        }
+        if is_saving && answer == Some(false) {
+            self.cancel_work(OWN_UNDO);
         }
         if dialog.overwrite != was_overwrite {
             self.plan_undo(&mut dialog);
