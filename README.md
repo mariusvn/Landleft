@@ -1,7 +1,7 @@
 # <img src="assets/landleft-128.png" alt="" width="40" align="top"> landleft
 
-**Invent a world, and give it a real map.** landleft is your own private OpenStreetMap, made for imaginary places. You draw in an
-editor, the map redraws itself, and nothing you ever drew is lost.
+**Invent a world, and give it a real map.** landleft is your own private OpenStreetMap, made for imaginary places. You draw it
+with [rosm](https://github.com/mariusvn/ROSM), its sister editor, the map redraws itself, and nothing you ever drew is lost.
 
 It is one program. You launch it, and you have the server, the map, the styles and the history. No Docker, no database to set up.
 
@@ -37,7 +37,7 @@ water. landleft also publishes your tags as presets, with their fields, in the f
 The tags nobody has described are listed too, which is how you find the spelling mistakes.
 
 ## Draw, and watch it appear
-You draw in [rosm](https://github.com/mariusvn/ROSM), connected with one button, or in JOSM. What you upload shows on the map a moment
+rosm connects with one button; JOSM gets an address to paste. What you upload shows on the map a moment
 later, without a button to press. See something wrong on the map? Click it, press `E`, and it opens in the
 editor, already selected.
 
@@ -92,14 +92,6 @@ landleft export town.landleft town.pmtiles --zoom 0-14
 `landleft help` lists the other commands. `serve` only answers this computer unless `--network` is given; set a password first with
 `landleft password`.
 
-## Documents
-| File | Holds |
-|---|---|
-| [PLAN.md](PLAN.md) | why it is built this way, and the measurements behind each choice |
-| [UI.md](UI.md) | what every tool of the window does |
-| [ROADMAP.md](ROADMAP.md) | the order of work and the critical path |
-| [docs/mockups](docs/mockups) | the drawings the window was made from |
-
 ## Building
 It needs a recent stable Rust toolchain (edition 2024) and a C compiler.
 
@@ -120,7 +112,7 @@ The look, the dialogs, the translations and the reading of OSM files come from [
 rosm. `trials/` holds the experiments quoted in PLAN.md; it is not part of the program.
 
 ## How it is made
-landleft is a personal project. I design it, decide what goes in and test it, with the help of AI tools for the code.
+landleft is a personal project. AI was used to help me make it.
 
 ## Contributing
 Bug reports, suggestions and pull requests are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md) and the

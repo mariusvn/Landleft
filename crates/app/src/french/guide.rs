@@ -10,7 +10,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("In the Style layout, take the style picker and click anything on the map: the rule that draws it opens, and the map follows each change.", "Dans la disposition Style, prenez la pipette de style et cliquez n'importe quoi sur la carte : la règle qui le dessine s'ouvre, et la carte suit chaque changement."),
     ("Your changes are a draft that only this window shows. Publish them to give them to browsers, editors and exports.", "Vos changements sont un brouillon que seule cette fenêtre montre. Publiez-les pour les donner aux navigateurs, aux éditeurs et aux exports."),
     ("Your own tags", "Vos propres tags"),
-    ("Invent a tag, give it a name and say what it is similar to: the map draws it the same way, and editors offer it among their presets.", "Inventez un tag, donnez-lui un nom et dites à quoi il ressemble : la carte le dessine de la même façon, et les éditeurs le proposent parmi leurs préréglages."),
+    ("Invent a tag, give it a name and say what it is similar to: the map draws it the same way, and JOSM can load it as a preset.", "Inventez un tag, donnez-lui un nom et dites à quoi il ressemble : la carte le dessine de la même façon, et JOSM peut le charger comme préréglage."),
     ("The Problems panel lists the tags nobody has described: often a spelling mistake.", "Le panneau Problèmes liste les tags que personne n'a décrits : souvent une faute de frappe."),
     ("Going back in time", "Revenir en arrière"),
     ("Nothing is ever lost. In the History layout, drag the cursor of the Timeline to see the map as it was.", "Rien n'est jamais perdu. Dans la disposition Historique, faites glisser le curseur de la Frise pour voir la carte telle qu'elle était."),

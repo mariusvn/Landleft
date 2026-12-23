@@ -52,7 +52,7 @@ fn pages() -> [Page; 7] {
         Page {
             title: tr!("Your own tags"),
             paragraphs: vec![
-                tr!("Invent a tag, give it a name and say what it is similar to: the map draws it the same way, and editors offer it among their presets."),
+                tr!("Invent a tag, give it a name and say what it is similar to: the map draws it the same way, and JOSM can load it as a preset."),
                 tr!("The Problems panel lists the tags nobody has described: often a spelling mistake."),
             ],
             actions: &[Action::TagDictionary],
