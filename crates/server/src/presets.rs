@@ -57,6 +57,10 @@ fn document(world: &str, entries: &[DictionaryEntry], language: &str) -> String 
         }
         text.push_str("</item>\n");
     }
+    if entries.iter().all(|entry| entry.is_hidden) {
+        // JOSM refuses an empty group, and an empty file
+        text.push_str("<separator/>\n");
+    }
     text.push_str("</group>\n</presets>\n");
     text
 }

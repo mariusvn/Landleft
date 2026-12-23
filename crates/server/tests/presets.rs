@@ -25,6 +25,7 @@ fn elements(text: &str) -> Vec<(String, Vec<(String, String)>)> {
 #[test]
 fn editors_learn_the_tags() {
     let test = start();
+    assert!(test.send("GET", "/presets.xml", &[], "").text().contains("<separator/>"), "JOSM refuses an empty group");
     let canal = DictionaryEntry {
         names: vec![("en".into(), "Canal \"street\"".into()), ("fr".into(), "Rue-canal".into())],
         fields: vec![Field { key: "boats".into(), kind: "yes/no".into() }, Field { key: "width".into(), kind: "metres".into() }, Field { key: "quay".into(), kind: "left;right".into() }],
