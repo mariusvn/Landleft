@@ -74,9 +74,6 @@ website, an import tool, a tile renderer, a web server, and the scripts between 
 *Map data in the pictures © OpenStreetMap contributors.*
 
 ## Installing it
-> [!NOTE]
-> landleft is young: keep a copy of your data elsewhere, as the format of the worlds may still change.
-
 Take it from the [latest release](https://github.com/mariusvn/Landleft/releases/latest), or [build it](#building):
 - **Windows**: the `.msi`.
 - **macOS (Apple Silicon)**: the `.dmg`. It is not notarised: the first time, open it from System Settings → Privacy & Security →
