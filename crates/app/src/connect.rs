@@ -5,6 +5,7 @@ use crate::app::App;
 use crate::reading::Reading;
 use egui::{Context, Key, RichText, Ui};
 use i18n::tr;
+use server::Reach;
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::time::Duration;
@@ -314,16 +315,22 @@ fn personal_address(app: &mut App, ui: &mut Ui, connecting: &mut ConnectDialog, 
 }
 
 fn josm_page(app: &mut App, ui: &mut Ui, connecting: &mut ConnectDialog, address: &str) {
-    let personal = personal_address(app, ui, connecting, address);
     step(ui, 1, tr!("In JOSM, open Preferences and tick Expert Mode, bottom left."));
-    step(ui, 2, tr!("Under OSM Server, untick the default address and paste the one below."));
-    if let Some(personal) = &personal {
-        values(ui, "josm_address", &[(tr!("Address"), format!("{personal}/api"))]);
-    }
-    step(ui, 3, tr!("Just below, choose Basic Authentication and type any name and password: JOSM wants some to upload, but the address is enough for landleft."));
+    step(ui, 2, tr!("Under OSM Server, untick the default address and paste this one."));
+    values(ui, "josm_address", &[(tr!("Address"), format!("{address}/api"))]);
+    step(ui, 3, tr!("Just below, choose OAuth 2.0 and authorize JOSM: a page opens in your browser, where you say who you are. Or choose Basic Authentication, with your landleft name and password."));
+    ui.indent("josm_port", |ui| dialog::hint(ui, tr!("OAuth needs rosm closed: both listen at the same port.")));
     step(ui, 4, tr!("Add the world's own tags under Tagging Presets, and its map under Imagery, as a TMS source."));
-    if let Some(personal) = &personal {
-        values(ui, "josm_tiles", &[(tr!("Presets"), format!("{personal}/presets.xml")), (tr!("Tiles"), format!("{personal}/{{zoom}}/{{x}}/{{y}}.png"))]);
+    // JOSM never logs in for these
+    let readable = match app.chosen_reach() {
+        (Reach::Network, false) => {
+            ui.indent("josm_key", |ui| dialog::hint(ui, tr!("JOSM does not log in for these two: they need a personal address.")));
+            personal_address(app, ui, connecting, address)
+        }
+        _ => Some(address.to_string()),
+    };
+    if let Some(readable) = readable {
+        values(ui, "josm_tiles", &[(tr!("Presets"), format!("{readable}/presets.xml")), (tr!("Tiles"), format!("{readable}/{{zoom}}/{{x}}/{{y}}.png"))]);
     }
     step(ui, 5, tr!("Click Test here, then download an area of this world in JOSM."));
 }

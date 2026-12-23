@@ -235,6 +235,12 @@ fn older_editors_find_the_login_too() {
     let query = form_urlencoded::Serializer::new(String::new()).extend_pairs(trade(&code, &[])).finish();
     assert_eq!(test.send("POST", &format!("/api/token?{query}"), &[], "").status, 200);
     assert_eq!(test.send("GET", &format!("/oauth2/token?{query}"), &[], "").status, 405);
+    // what JOSM really sends to a server it does not know: no client id, neither time
+    let page = page_of(&test.send("GET", &josm_address(&[("client_id", "")]).replace("/oauth2/", "/api/"), &[], ""));
+    let code = sent_back(&test.post("/api/authorize", &[], &[("page", &page), ("owner", "1")]), JOSM_REDIRECT, "code").unwrap();
+    let token = test.post("/api/token", &[], &trade(&code, &[("client_id", "")])).json()["access_token"].as_str().unwrap().to_string();
+    assert_eq!(test.whoami("/api/0.6", &[("Authorization", &format!("Bearer {token}"))]), Ok("Zoé <z>".into()));
+    assert_eq!(test.send("GET", &josm_address(&[("client_id", ""), ("redirect_uri", "http://127.0.0.1:8113/oauth/callback")]), &[], "").status, 400, "only to JOSM's own address");
 }
 
 #[test]

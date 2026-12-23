@@ -22,11 +22,19 @@ struct Client {
     redirect: &'static str,
 }
 
+impl Client {
+    /// JOSM only knows an id for the servers written in its source; it gives an empty one to all others.
+    fn is_called(&self, id: Option<&str>) -> bool {
+        id == Some(self.id) || self.id == JOSM && id.is_none_or(str::is_empty)
+    }
+}
+
+const JOSM: &str = "josm";
+
 static CLIENTS: [Client; 2] = [
     // `api::Server::local` in Casing
     Client { id: "local", name: "rosm", redirect: "http://127.0.0.1:8113/oauth/callback" },
-    // JOSM's own redirect; the user types the id in its preferences
-    Client { id: "josm", name: "JOSM", redirect: "http://127.0.0.1:8111/oauth_authorization" },
+    Client { id: JOSM, name: "JOSM", redirect: "http://127.0.0.1:8111/oauth_authorization" },
 ];
 
 /// Accepted and given back, because programs ask for them. What a program may do only depends on its user's role.
@@ -130,10 +138,10 @@ fn redirect(client: &Client, state: Option<&str>, name: &str, value: &str) -> An
 }
 
 fn open_page(shared: &Shared, call: &Call) -> Result<Answer, Refusal> {
-    let client = CLIENTS.iter().find(|client| Some(client.id) == call.parameter("client_id"));
+    let client = CLIENTS.iter().find(|client| client.is_called(call.parameter("client_id")));
     let Some(client) = client.filter(|client| Some(client.redirect) == call.parameter("redirect_uri")) else {
         // never sent back: the address may be anyone's
-        let text = tr!("This program is not known here. In JOSM, the client id is “{id}”.", id = CLIENTS[1].id);
+        let text = tr!("This program is not known here. In JOSM, the client id is “{id}”.", id = JOSM);
         return Ok(message_page(StatusCode::BAD_REQUEST, &text));
     };
     let state = call.parameter("state");
@@ -279,7 +287,7 @@ pub fn token(shared: &Shared, call: &Call) -> Result<Answer, Refusal> {
     // whatever is wrong below, the code is spent
     let granted = value(&form, "code").and_then(|code| shared.logins.codes.take(code)).filter(|granted| {
         let verifier = value(&form, "code_verifier").unwrap_or_default();
-        value(&form, "client_id") == Some(granted.client.id)
+        granted.client.is_called(value(&form, "client_id"))
             && value(&form, "redirect_uri") == Some(granted.client.redirect)
             && BASE64_URL_SAFE_NO_PAD.encode(Sha256::digest(verifier)) == granted.challenge
     });
