@@ -29,7 +29,7 @@ pub use activity::{Deed, Logged, Visitor, MOST_REQUESTS};
 pub use changesets::{closed_at, MAX_CHANGES};
 pub use secure::Certificate;
 pub use upload::Uploaded;
-pub use login::{add_user, create_key, disconnect, needs_no_password, set_password, take_back_key, PasswordError, MIN_PASSWORD};
+pub use login::{add_user, create_key, disconnect, is_key_of, needs_no_password, set_password, take_back_key, PasswordError, MIN_PASSWORD};
 
 use axum::body::{to_bytes, Body};
 use axum::extract::{ConnectInfo, Request, State};

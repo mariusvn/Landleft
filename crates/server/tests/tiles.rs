@@ -73,6 +73,12 @@ fn who_may_look() {
         assert_eq!(status(&format!("/k/{key}{path}"), &[]), 200, "{path}");
         assert_eq!(status(&format!("/k/x{path}"), &[]), 403, "{path}");
     }
+    // JOSM only uploads with a name and a password: with a personal address, any will do
+    let details = test.send("GET", &format!("/k/{key}/api/0.6/user/details"), &[("Authorization", &basic("any", "thing"))], "");
+    assert!(details.status == 200 && details.text().contains("vera"));
+    let db = test.world.read().unwrap();
+    assert!(server::is_key_of(&db, &key, viewer).unwrap() && !server::is_key_of(&db, &key, 1).unwrap() && !server::is_key_of(&db, "x", viewer).unwrap());
+    drop(db);
     // the browser then asks for a name
     assert!(test.send("GET", "/", &[], "").header("www-authenticate").is_some());
     let place = test.send("GET", &format!("/k/{key}"), &[], "");

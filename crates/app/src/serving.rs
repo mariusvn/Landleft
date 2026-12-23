@@ -1,6 +1,7 @@
 //! The server of the open world: starting and stopping it, its dialog, who is connected.
 
 use crate::action::Action;
+use crate::addresses::Keys;
 use crate::app::App;
 use crate::closing::{self, WhenClosed};
 use crate::connect::{self, ConnectDialog};
@@ -58,12 +59,14 @@ pub const TOOL: Tool = Tool {
         app.tools.serving.port = storage.get_string("server_port").and_then(|port| port.parse().ok()).unwrap_or(USUAL_PORT);
         app.tools.serving.starts_with_world = storage.get_string("server_at_start").as_deref() == Some("on");
         app.tools.serving.network = Network::from_setting(&storage.get_string("server_network").unwrap_or_default());
+        app.tools.serving.personal_keys = Keys::from_setting(&storage.get_string("server_addresses").unwrap_or_default());
         app.tools.serving.closing.when_closed = WhenClosed::from_setting(&storage.get_string("server_when_closed").unwrap_or_default());
     },
     save: |app, storage| {
         storage.set_string("server_port", app.tools.serving.port.to_string());
         storage.set_string("server_at_start", if app.tools.serving.starts_with_world { "on" } else { "off" }.into());
         storage.set_string("server_network", app.tools.serving.network.to_setting());
+        storage.set_string("server_addresses", app.tools.serving.personal_keys.to_setting());
         storage.set_string("server_when_closed", app.tools.serving.closing.when_closed.to_setting());
     },
     ..Tool::NONE
@@ -98,6 +101,7 @@ pub struct State {
     port_used: Option<(u16, Option<u16>)>,
     pub leaving: Option<Leaving>,
     pub network: Network,
+    pub personal_keys: Keys,
     pub closing: closing::State,
     pub connect: Option<ConnectDialog>,
 }
@@ -115,6 +119,7 @@ impl Default for State {
             port_used: None,
             leaving: None,
             network: Network::default(),
+            personal_keys: Keys::default(),
             closing: closing::State::default(),
             connect: None,
         }

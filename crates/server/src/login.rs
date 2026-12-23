@@ -113,6 +113,11 @@ pub fn create_key(world: &World, user: i64) -> store::Result<String> {
     Ok(key)
 }
 
+/// Whether a key still opens the world, as this user.
+pub fn is_key_of(db: &store::Db, key: &str, user: i64) -> store::Result<bool> {
+    Ok(db.token(&hash_secret(key))?.is_some_and(|token| token.user.id == user && token.purpose == ADDRESS_PURPOSE))
+}
+
 pub fn take_back_key(world: &World, key: &str) -> store::Result<()> {
     let mut edit = world.write()?;
     edit.remove_token(&hash_secret(key))?;

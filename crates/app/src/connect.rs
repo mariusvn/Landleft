@@ -1,5 +1,6 @@
 //! Connect an Editor: one page per program, and a test that waits for its first request.
 
+use crate::action::Action;
 use crate::app::App;
 use crate::reading::Reading;
 use egui::{Context, Key, RichText, Ui};
@@ -34,12 +35,11 @@ enum RosmAnswer {
 pub struct ConnectDialog {
     /// rosm, JOSM, others.
     page: usize,
-    /// Those who may upload: a personal address speaks for one of them.
+    /// A personal address speaks for one of them.
     users: Vec<(i64, String)>,
     chosen_user: usize,
-    making_key: Reading<Result<String, String>>,
-    /// Can never be shown again: the world only keeps its hash.
-    key: Option<String>,
+    /// For this user.
+    making_key: Reading<Result<(i64, String), String>>,
     contact: Reading<Result<RosmAnswer, String>>,
     rosm_answer: Option<RosmAnswer>,
     waiting_since: Option<Millis>,
@@ -124,14 +124,26 @@ impl ConnectDialog {
 impl App {
     pub fn open_connect_dialog(&mut self) {
         let Some(world) = &self.world else { return };
-        let users = world.world.read().and_then(|snapshot| snapshot.users());
-        let (users, error) = users.map_or_else(|e| (vec![], Some(e.to_string())), |users| (users, None));
+        let keys = &mut self.tools.serving.personal_keys;
+        let mut read = || -> store::Result<Vec<store::User>> {
+            let snapshot = world.world.read()?;
+            let users = snapshot.users()?;
+            for user in &users {
+                // taken back since, with the password or by another landleft
+                if let Some(key) = keys.of(world.world.id(), user.id)
+                    && !server::is_key_of(&snapshot, key, user.id)?
+                {
+                    keys.forget(world.world.id(), user.id);
+                }
+            }
+            Ok(users)
+        };
+        let (users, error) = read().map_or_else(|e| (vec![], Some(e.to_string())), |users| (users, None));
         self.tools.serving.connect = Some(ConnectDialog {
             page: 0,
-            users: users.into_iter().filter(|user| !user.disabled && user.role.may_upload()).map(|user| (user.id, user.name)).collect(),
+            users: users.into_iter().filter(|user| !user.disabled).map(|user| (user.id, user.name)).collect(),
             chosen_user: 0,
             making_key: Reading::default(),
-            key: None,
             contact: Reading::default(),
             rosm_answer: None,
             waiting_since: None,
@@ -173,12 +185,13 @@ pub fn show(app: &mut App, ctx: &Context) {
         });
         dialog::footer(ui, |ui| footer(ui, &mut connecting, app.tools.serving.server.is_some()))
     });
-    if !(closes || x_clicked || ctx.input(|input| input.key_pressed(Key::Escape))) {
+    let is_left = app.pending.contains(&Action::Users);
+    if !(closes || x_clicked || is_left || ctx.input(|input| input.key_pressed(Key::Escape))) {
         app.tools.serving.connect = Some(connecting);
     }
 }
 
-fn follow(app: &App, ctx: &Context, connecting: &mut ConnectDialog) {
+fn follow(app: &mut App, ctx: &Context, connecting: &mut ConnectDialog) {
     match connecting.contact.finished() {
         Some(Ok(answer)) => {
             if answer == RosmAnswer::Asked {
@@ -190,7 +203,11 @@ fn follow(app: &App, ctx: &Context, connecting: &mut ConnectDialog) {
         None => {}
     }
     match connecting.making_key.finished() {
-        Some(Ok(key)) => connecting.key = Some(key),
+        Some(Ok((user, key))) => {
+            if let Some(world) = &app.world {
+                app.tools.serving.personal_keys.keep(world.world.id(), user, key);
+            }
+        }
         Some(Err(e)) => connecting.error = Some(e),
         None => {}
     }
@@ -262,45 +279,56 @@ fn rosm_page(app: &App, ui: &mut Ui, connecting: &mut ConnectDialog, address: &s
     dialog::alert(ui, false, &title, |ui| ui.add(egui::Label::new(advice).wrap()));
 }
 
-/// The address with the key once there is one, else what makes it.
-fn personal_address(app: &App, ui: &mut Ui, connecting: &mut ConnectDialog, address: &str) -> Option<String> {
-    if let Some(key) = &connecting.key {
-        return Some(format!("{address}/k/{key}"));
-    }
+/// Whose address it is, and the address once it is made.
+fn personal_address(app: &mut App, ui: &mut Ui, connecting: &mut ConnectDialog, address: &str) -> Option<String> {
+    let world = app.world.as_ref()?.world.clone();
+    let (user, name) = connecting.users.get(connecting.chosen_user)?.clone();
+    let key = app.tools.serving.personal_keys.of(world.id(), user).map(str::to_string);
     ui.indent("personal", |ui| {
         ui.horizontal(|ui| {
-            if connecting.users.len() > 1 {
-                let name = |index: usize| connecting.users[index].1.as_str();
-                let mut chosen = connecting.chosen_user;
-                egui::ComboBox::from_id_salt("user").selected_text(name(chosen)).show_index(ui, &mut chosen, connecting.users.len(), name);
-                connecting.chosen_user = chosen;
+            dialog::label(ui, tr!("For"));
+            let name_of = |index: usize| connecting.users[index].1.as_str();
+            let mut chosen = connecting.chosen_user;
+            egui::ComboBox::from_id_salt("user").selected_text(name.as_str()).show_index(ui, &mut chosen, connecting.users.len(), name_of);
+            connecting.chosen_user = chosen;
+            let is_ready = !connecting.making_key.is_running();
+            let button = match &key {
+                None => dialog::button(ui, tr!("Make a Personal Address"), ButtonKind::Primary, is_ready),
+                Some(_) => dialog::button(ui, tr!("Make a New One"), ButtonKind::Plain, is_ready).on_hover_text(tr!("The present address stops working")),
+            };
+            if button.clicked() {
+                let old = key.clone();
+                connecting.making_key = Reading::start(ui.ctx(), move || {
+                    let new = server::create_key(&world, user).map_err(|e| e.to_string())?;
+                    if let Some(old) = old {
+                        server::take_back_key(&world, &old).map_err(|e| e.to_string())?;
+                    }
+                    Ok((user, new))
+                });
             }
-            let user = connecting.users.get(connecting.chosen_user).map(|user| user.0);
-            let is_ready = user.is_some() && !connecting.making_key.is_running();
-            if dialog::button(ui, tr!("Make a Personal Address"), ButtonKind::Primary, is_ready).clicked()
-                && let (Some(user), Some(world)) = (user, &app.world)
-            {
-                let world = world.world.clone();
-                connecting.making_key = Reading::start(ui.ctx(), move || server::create_key(&world, user).map_err(|e| e.to_string()));
-            }
+            app.footer_button(ui, Action::Users);
         });
-        dialog::hint(ui, tr!("Whoever has it can change the world in your name: keep it to yourself."));
+        dialog::hint(ui, tr!("Whoever has this address acts in the name of {name}: only give it to them.", name = name));
     });
-    None
+    key.map(|key| format!("{address}/k/{key}"))
 }
 
-fn josm_page(app: &App, ui: &mut Ui, connecting: &mut ConnectDialog, address: &str) {
+fn josm_page(app: &mut App, ui: &mut Ui, connecting: &mut ConnectDialog, address: &str) {
+    let personal = personal_address(app, ui, connecting, address);
     step(ui, 1, tr!("In JOSM, open Preferences and tick Expert Mode, bottom left."));
-    step(ui, 2, tr!("Under OSM Server, untick the default address and paste this one. It needs no name or password."));
-    let Some(personal) = personal_address(app, ui, connecting, address) else { return };
-    values(ui, "josm_address", &[(tr!("Address"), format!("{personal}/api"))]);
-    dialog::hint(ui, tr!("This address is only shown now: a new one can be made at any time."));
-    step(ui, 3, tr!("Add the world's own tags under Tagging Presets, and its map under Imagery, as a TMS source."));
-    values(ui, "josm_tiles", &[(tr!("Presets"), format!("{personal}/presets.xml")), (tr!("Tiles"), format!("{personal}/{{zoom}}/{{x}}/{{y}}.png"))]);
-    step(ui, 4, tr!("Click Test here, then download an area of this world in JOSM."));
+    step(ui, 2, tr!("Under OSM Server, untick the default address and paste the one below."));
+    if let Some(personal) = &personal {
+        values(ui, "josm_address", &[(tr!("Address"), format!("{personal}/api"))]);
+    }
+    step(ui, 3, tr!("Just below, choose Basic Authentication and type any name and password: JOSM wants some to upload, but the address is enough for landleft."));
+    step(ui, 4, tr!("Add the world's own tags under Tagging Presets, and its map under Imagery, as a TMS source."));
+    if let Some(personal) = &personal {
+        values(ui, "josm_tiles", &[(tr!("Presets"), format!("{personal}/presets.xml")), (tr!("Tiles"), format!("{personal}/{{zoom}}/{{x}}/{{y}}.png"))]);
+    }
+    step(ui, 5, tr!("Click Test here, then download an area of this world in JOSM."));
 }
 
-fn other_page(app: &App, ui: &mut Ui, connecting: &mut ConnectDialog, address: &str) {
+fn other_page(app: &mut App, ui: &mut Ui, connecting: &mut ConnectDialog, address: &str) {
     ui.label(tr!("Editors log in with a landleft name and password:"));
     values(ui, "other_address", &[(tr!("Editors"), format!("{address}/api")), (tr!("Tiles"), format!("{address}/{{z}}/{{x}}/{{y}}.png")), (tr!("Presets"), format!("{address}/presets.xml")), (tr!("Browser"), format!("{address}/"))]);
     ui.label(tr!("For programs that cannot log in, a personal address:"));

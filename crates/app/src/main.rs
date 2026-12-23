@@ -3,6 +3,7 @@
 
 mod action;
 mod activity_log;
+mod addresses;
 mod app;
 mod card;
 mod claim;

@@ -187,20 +187,8 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("It may be too old to know landleft. Its answer: {answer}", "Il est peut-être trop ancien pour connaître landleft. Sa réponse : {answer}"),
     ("Make a Personal Address", "Créer une adresse personnelle"),
     (
-        "Whoever has it can change the world in your name: keep it to yourself.",
-        "Quiconque l'a peut modifier le monde en votre nom : gardez-la pour vous.",
-    ),
-    (
         "In JOSM, open Preferences and tick Expert Mode, bottom left.",
         "Dans JOSM, ouvrez les Préférences et cochez Mode expert, en bas à gauche.",
-    ),
-    (
-        "Under OSM Server, untick the default address and paste this one. It needs no name or password.",
-        "Sous Serveur OSM, décochez l'adresse par défaut et collez celle-ci. Elle ne demande ni nom ni mot de passe.",
-    ),
-    (
-        "This address is only shown now: a new one can be made at any time.",
-        "Cette adresse n'est affichée que maintenant : on peut en créer une nouvelle à tout moment.",
     ),
     (
         "Add the world's own tags under Tagging Presets, and its map under Imagery, as a TMS source.",
@@ -208,6 +196,12 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ),
     ("Presets", "Attributs prédéfinis"),
     ("Tiles", "Tuiles"),
+    ("Under OSM Server, untick the default address and paste the one below.", "Dans Serveur OSM, décochez l'adresse par défaut et collez celle ci-dessous."),
+    ("Just below, choose Basic Authentication and type any name and password: JOSM wants some to upload, but the address is enough for landleft.", "Juste en dessous, choisissez l'authentification basique et tapez n'importe quel nom et mot de passe : JOSM en veut pour envoyer, mais l'adresse suffit à landleft."),
+    ("For", "Pour"),
+    ("Make a New One", "En créer une nouvelle"),
+    ("The present address stops working", "L'adresse actuelle ne marchera plus"),
+    ("Whoever has this address acts in the name of {name}: only give it to them.", "Qui a cette adresse agit au nom de {name} : ne la donnez qu'à cette personne."),
     ("Click Test here, then download an area of this world in JOSM.", "Cliquez ici sur Tester, puis téléchargez une zone de ce monde dans JOSM."),
     ("Editors log in with a landleft name and password:", "Les éditeurs se connectent avec un nom et un mot de passe landleft :"),
     ("Editors", "Éditeurs"),
