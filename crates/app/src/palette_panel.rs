@@ -25,7 +25,8 @@ pub const TOOL: Tool = Tool {
     },
     footers: &[Panel::Palette],
     footer: |app, ui, _| {
-        if icons::button(ui, 24.0, icon!("add"), tr!("New colour"), true, false).clicked() {
+        let refusal = app.style_refusal();
+        if icons::button(ui, 24.0, icon!("add"), refusal.unwrap_or(tr!("New colour")), refusal.is_none(), false).clicked() {
             app.edit_style("Palette", |style| {
                 let name = free_name(style, "colour");
                 style.palette.push(Swatch { name, rgb: [0x80; 3], comments: vec![] });
@@ -42,6 +43,8 @@ pub struct State {
     uses: Option<(u64, HashMap<Paint, usize>)>,
     /// Being typed for a colour of the rules.
     new_name: String,
+    /// The colour that is open, if it was renamed there: its name now, and the one it was opened with.
+    renamed: Option<(String, String)>,
 }
 
 enum Change {
@@ -90,6 +93,7 @@ fn read_name(style: &Style, name: &str) -> Result<String, String> {
 }
 
 fn panel(app: &mut App, ui: &mut Ui) {
+    let refusal = app.style_refusal();
     let Some(world) = &app.world else { return };
     let (style, version) = (world.styles.style(), world.styles.version);
     let state = &mut app.tools.palette_panel;
@@ -101,10 +105,13 @@ fn panel(app: &mut App, ui: &mut Ui) {
     for (at, swatch) in style.palette.iter().enumerate() {
         let used = uses.get(&Paint::Named(swatch.name.clone())).copied().unwrap_or(0);
         let is_edited = world.styles.shown().published.as_ref().is_some_and(|published| !published.palette.iter().any(|old| (&old.name, old.rgb) == (&swatch.name, swatch.rgb)));
-        let row = colour_row(ui, swatch.rgb, &swatch.name, is_edited, used);
-        Popup::from_toggle_button_response(&row).id(Id::new(("palette", at))).close_behavior(PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+        let row = colour_row(ui, swatch.rgb, &swatch.name, is_edited, used, refusal, None);
+        // by its name: somebody else can take away or add those before it
+        let opened_as = state.renamed.as_ref().filter(|renamed| renamed.0 == swatch.name).map_or(&swatch.name, |renamed| &renamed.1);
+        let popup = Id::new(("palette", opened_as));
+        Popup::from_toggle_button_response(&row).id(popup).close_behavior(PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
             ui.set_width(224.0);
-            let id = Id::new(("palette_field", at));
+            let id = popup.with("field");
             ui.horizontal(|ui| {
                 if let Some(name) = typed(ui, id.with("name"), &swatch.name, 124.0, |name| read_name(style, name.trim())) {
                     change = Some(Change::Name(at, name));
@@ -133,7 +140,7 @@ fn panel(app: &mut App, ui: &mut Ui) {
         let new_name = &mut state.new_name;
         section(ui, tr!("Typed in rules"), &exact.len().to_string(), |ui| {
             for (rgb, used) in exact {
-                let row = colour_row(ui, rgb, "", false, used).on_hover_text(tr!("Give it a name"));
+                let row = colour_row(ui, rgb, "", false, used, refusal, Some(tr!("Give it a name")));
                 Popup::from_toggle_button_response(&row).id(Id::new(("typed_colour", rgb))).close_behavior(PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
                     ui.horizontal(|ui| {
                         ui.add(egui::TextEdit::singleline(new_name).hint_text(tr!("Name")).desired_width(120.0));
@@ -149,6 +156,14 @@ fn panel(app: &mut App, ui: &mut Ui) {
             }
         });
     }
+    if state.renamed.as_ref().is_some_and(|renamed| !Popup::is_id_open(ui.ctx(), Id::new(("palette", &renamed.1)))) {
+        state.renamed = None;
+    }
+    if let Some(Change::Name(at, name)) = &change {
+        let before = &style.palette[*at].name;
+        let opened_as = state.renamed.take().filter(|renamed| renamed.0 == *before).map_or_else(|| before.clone(), |renamed| renamed.1);
+        state.renamed = Some((name.clone(), opened_as));
+    }
     if let Some(change) = change {
         app.edit_style("Palette", |style| change.apply(style));
     }
@@ -158,10 +173,10 @@ fn to_screen([r, g, b]: [u8; 3]) -> Color32 {
     Color32::from_rgb(r, g, b)
 }
 
-/// The colour, its name, its value and the rules that use it.
-fn colour_row(ui: &mut Ui, rgb: [u8; 3], name: &str, is_edited: bool, used: usize) -> Response {
-    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::click());
-    if response.hovered() {
+/// The colour, its name, its value and the rules that use it. `refusal`: why it cannot be changed; the colour itself stays as it is.
+fn colour_row(ui: &mut Ui, rgb: [u8; 3], name: &str, is_edited: bool, used: usize, refusal: Option<&str>, tooltip: Option<&str>) -> Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), if refusal.is_none() { Sense::click() } else { Sense::hover() });
+    if response.hovered() && refusal.is_none() {
         ui.painter().rect_filled(rect, 0.0, theme::HOVER);
     }
     let sample = Rect::from_min_size(rect.min + vec2(8.0, 5.0), vec2(28.0, 14.0));
@@ -171,12 +186,15 @@ fn colour_row(ui: &mut Ui, rgb: [u8; 3], name: &str, is_edited: bool, used: usiz
     ui.painter().text(pos2(rect.right() - 8.0, y), egui::Align2::RIGHT_CENTER, &rules, body_font(), theme::WEAK);
     ui.painter().text(pos2(rect.right() - 66.0, y), egui::Align2::RIGHT_CENTER, write_rgb(rgb), FontId::monospace(11.0), theme::WEAK);
     let width = rect.width() - 170.0;
-    let shown = fit_text(ui, pos2(rect.left() + 44.0, y), name, body_font(), theme::TEXT, width);
+    let shown = fit_text(ui, pos2(rect.left() + 44.0, y), name, body_font(), if refusal.is_none() { theme::TEXT } else { theme::DISABLED }, width);
     if is_edited {
         fit_text(ui, pos2(shown.right() + 7.0, y), tr!("edited"), body_font(), theme::WARN, rect.right() - 122.0 - shown.right());
     }
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("{name} {} {rules}", write_rgb(rgb))));
-    response
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, refusal.is_none(), format!("{name} {} {rules}", write_rgb(rgb))));
+    match refusal.or(tooltip) {
+        Some(tooltip) => response.on_hover_text(tooltip),
+        None => response,
+    }
 }
 
 #[cfg(test)]

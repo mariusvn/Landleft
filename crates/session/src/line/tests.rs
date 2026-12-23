@@ -198,6 +198,42 @@ fn pictures_do_not_hold_up_letters() {
 }
 
 #[test]
+fn the_pictures_of_five_guests_do_not_hold_up_letters() {
+    run(async {
+        let bad = Arc::new(BadLine::new(milliseconds(50), SLOW));
+        let (start, crowd) = (Instant::now(), Crowd::default());
+        let end = |line: Line<u32>| Arc::new(End { start, line, heard: Mutex::default() });
+        let guests: Vec<_> = (0..5).map(|_| (End::two(Line::live), [end(Line::bulk_among(&crowd)), end(Line::bulk())])).collect();
+        for (live, bulk) in &guests {
+            connect(&bad, live);
+            connect(&bad, bulk);
+            for picture in 0..100 {
+                bulk[0].line.say_latest(picture, bulk[0].packet(Kind::Picture, picture, 100_000));
+            }
+        }
+        for letter in 0..300 {
+            for (live, _) in &guests {
+                live[0].line.say(live[0].packet(Kind::News, letter, 20), None);
+            }
+            sleep(milliseconds(100)).await;
+        }
+        let letters = guests.iter().flat_map(|(live, _)| live[1].heard(Kind::News));
+        let mut late: Vec<Duration> = letters.filter(|letter| letter.at > seconds(8)).map(|letter| letter.late).collect();
+        late.sort();
+        let (median, worst) = (late[late.len() / 2], late[late.len() - 1]);
+        assert!(median < milliseconds(450), "{median:?}, at worst {worst:?}");
+        // and the line is still used
+        let pictures: Vec<usize> = guests.iter().map(|(_, bulk)| bulk[1].numbers(Kind::Picture).len()).collect();
+        assert!(pictures.iter().sum::<usize>() > 15 && pictures.iter().all(|&count| count > 0), "{pictures:?}");
+        for (_, bulk) in &guests {
+            bulk[0].line.retain_latest(|_| false);
+        }
+        sleep(seconds(10)).await;
+        assert_eq!(crowd.load(Ordering::Relaxed), 0);
+    });
+}
+
+#[test]
 fn a_fast_line_is_used() {
     run(async {
         let bad = Arc::new(BadLine::new(milliseconds(10), 10_000_000.0));

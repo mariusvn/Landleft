@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::mem::ManuallyDrop;
 use yrs::updates::decoder::Decode;
+use yrs::updates::encoder::Encode;
 use yrs::{Any, ClientID, Doc, GetString, Map, MapRef, OffsetKind, Options, Out, ReadTxn, StateVector, Text, TextRef, Transact, Update};
 
 pub(crate) const TEXT: &str = "text";
@@ -81,6 +82,16 @@ impl Shape {
     pub fn state(&self) -> Vec<u8> {
         self.doc.transact().encode_state_as_update_v1(&StateVector::default())
     }
+}
+
+/// What a state holds beyond what is `known`, as an update. `known`: see `encoded`. None: it cannot be read.
+pub(crate) fn missing(state: &[u8], known: &[u8]) -> Option<Vec<u8>> {
+    yrs::diff_updates_v1(state, known).ok()
+}
+
+/// `Shape::known`, for another thread.
+pub(crate) fn encoded(known: &StateVector) -> Vec<u8> {
+    known.encode_v1()
 }
 
 /// None: our copies make no such value.

@@ -313,9 +313,13 @@ fn read_selector(text: &str) -> Result<(Geometry, Vec<Vec<Condition>>), String> 
     Ok((geometry, split(conditions, '|').into_iter().map(read_conditions).collect::<Result<_, String>>()?))
 }
 
-fn write_selector(rule: &Rule) -> String {
+pub(crate) fn write_selector(rule: &Rule) -> String {
     let geometry = GEOMETRIES.iter().find(|known| known.1 == rule.geometry).map_or("", |known| known.0);
     format!("{geometry} {}", rule.any_of.iter().map(|conditions| write_conditions(conditions)).collect::<Vec<_>>().join(" | "))
+}
+
+pub(crate) fn one_line(text: &str) -> String {
+    text.replace(['\n', '\r'], " ").trim().to_string()
 }
 
 /// A name the text can hold as one word.
@@ -445,9 +449,6 @@ impl std::fmt::Display for Style {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         fn write_comments(f: &mut std::fmt::Formatter<'_>, comments: &[String]) -> std::fmt::Result {
             comments.iter().try_for_each(|comment| writeln!(f, "{}", format!("// {}", one_line(comment)).trim_end()))
-        }
-        fn one_line(text: &str) -> String {
-            text.replace(['\n', '\r'], " ").trim().to_string()
         }
         write_comments(f, &self.comments)?;
         writeln!(f, "style {}", one_line(&self.name))?;

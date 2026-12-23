@@ -1,12 +1,12 @@
 //! The window of the dictionary: its table on the left, one entry on the right, and the tags to sort out.
 
 use super::entry::{Look, LOOK_SIZE};
-use super::{read_tag, tag_text, NewTag, Order, State};
+use super::{read_tag, tag_text, NewTag, State};
 use crate::app::App;
 use egui::{pos2, vec2, Align, Context, FontId, Key, Layout, Rect, RichText, Sense, Stroke, TextEdit, Ui, UiBuilder};
 use i18n::{group_digits, tr, translate};
-use std::sync::atomic::Ordering;
-use store::{is_area, is_known, known_tag, models, DictionaryEntry, Geometry, Kind, Shape, Tag, KNOWN_TAGS};
+use session::{ApplyDictionary, CorrectTag, DocumentKey};
+use store::{is_area, is_known, known_tag, models, DictionaryEntry, Geometry, Kind, Right, Shape, Tag, KNOWN_TAGS};
 use ui::dialog::{self, ButtonKind, DialogHeader};
 use ui::icons::{self, icon};
 use ui::panels::fit_text;
@@ -17,9 +17,8 @@ const SIZE: [f32; 2] = [1180.0, 728.0];
 const ENTRY_WIDTH: f32 = 420.0;
 const TOP_HEIGHT: f32 = 41.0;
 const ROW: f32 = 24.0;
-/// Of the unknown tags: height at most, and how many are listed.
+/// Of the unknown tags, at most.
 const UNKNOWN_HEIGHT: f32 = 150.0;
-const MOST_UNKNOWN: usize = 500;
 /// Where the columns start, as a part of the table.
 const COLUMNS: [f32; 5] = [0.0, 0.281, 0.482, 0.616, 0.885];
 
@@ -58,6 +57,21 @@ pub fn usual_entry(tag: &Tag) -> DictionaryEntry {
     DictionaryEntry::new(tag.clone(), geometry)
 }
 
+/// Why whoever is in front of this window may not do something; None: they may.
+struct Refusals {
+    /// Writing in the dictionary and applying it.
+    writing: Option<String>,
+    /// Correcting a tag, which changes the map.
+    correcting: Option<String>,
+}
+
+/// Clicked in the footer.
+struct Clicked {
+    closes: bool,
+    applies: bool,
+    discards: bool,
+}
+
 impl State {
     fn uses_of(&self, tag: &Tag) -> u64 {
         self.uses.get(tag).copied().unwrap_or(0)
@@ -94,17 +108,19 @@ impl State {
         groups
     }
 
-    fn top(&mut self, ui: &mut Ui) {
+    /// `steps`: how many can be undone, and redone.
+    fn top(&mut self, ui: &mut Ui, steps: (usize, usize), refusals: &Refusals) {
         ui.add(TextEdit::singleline(&mut self.filter).hint_text(tr!("Filter by tag or name")).desired_width(212.0));
         dialog::segmented(ui, &mut self.shown, &filters());
         ui.add_space(4.0);
-        for (icon, tooltip, is_redo, is_possible) in [(icon!("undo"), tr!("Undo"), false, !self.undo.is_empty()), (icon!("redo"), tr!("Redo"), true, !self.redo.is_empty())] {
+        for (icon, tooltip, is_redo, is_possible) in [(icon!("undo"), tr!("Undo"), false, steps.0 > 0), (icon!("redo"), tr!("Redo"), true, steps.1 > 0)] {
             if icons::button(ui, 24.0, icon, tooltip, is_possible, false).clicked() {
-                self.step_back(is_redo);
+                self.step = Some(is_redo);
             }
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if dialog::button(ui, tr!("New Tag…"), ButtonKind::Primary, true).clicked() {
+            let new = dialog::button(ui, tr!("New Tag…"), ButtonKind::Primary, refusals.writing.is_none());
+            if new.on_disabled_hover_text(refusals.writing.as_deref().unwrap_or_default()).clicked() {
                 self.new_tag = Some(NewTag::default());
             }
         });
@@ -174,11 +190,11 @@ impl State {
     }
 
     /// The tags nobody knows, each to add or to correct.
-    fn unknown_list(&mut self, ui: &mut Ui) {
+    fn unknown_list(&mut self, ui: &mut Ui, refusals: &Refusals) {
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
-        section_title(ui, rect, tr!("Not in the dictionary"), &group_digits(self.unknown.len() as i64), true);
+        section_title(ui, rect, tr!("Not in the dictionary"), &group_digits(self.unknown_count as i64), true);
         let (mut added, mut mistaken) = (None, None);
-        egui::ScrollArea::vertical().id_salt("unknown").auto_shrink([false, true]).show_rows(ui, 30.0, self.unknown.len().min(MOST_UNKNOWN), |ui, range| {
+        egui::ScrollArea::vertical().id_salt("unknown").auto_shrink([false, true]).show_rows(ui, 30.0, self.unknown.len(), |ui, range| {
             for (tag, uses) in &self.unknown[range] {
                 let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
                 ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0_f32, theme::BORDER));
@@ -186,10 +202,12 @@ impl State {
                 row.spacing_mut().item_spacing.x = 5.0;
                 let meant = self.meant(tag);
                 let label = meant.as_ref().map_or_else(|| tr!("It is a mistake for…").to_string(), |meant| tr!("It is a mistake for {tag}", tag = tag_text(meant)));
-                if dialog::button(&mut row, &label, ButtonKind::Plain, self.work.is_none()).clicked() {
+                let correct = dialog::button(&mut row, &label, ButtonKind::Plain, refusals.correcting.is_none() && !self.is_working());
+                if correct.on_disabled_hover_text(refusals.correcting.as_deref().unwrap_or(tr!("Another change is being made"))).clicked() {
                     mistaken = Some((tag.clone(), meant.as_ref().map(tag_text).unwrap_or_default()));
                 }
-                if dialog::button(&mut row, tr!("Add"), ButtonKind::Plain, true).clicked() {
+                let add = dialog::button(&mut row, tr!("Add"), ButtonKind::Plain, refusals.writing.is_none());
+                if add.on_disabled_hover_text(refusals.writing.as_deref().unwrap_or_default()).clicked() {
                     added = Some(NewTag { tag: tag_text(tag), ..Default::default() });
                 }
                 let count = if i18n::is_plural(*uses as usize) { tr!("{count} uses", count = group_digits(*uses as i64)) } else { tr!("{count} use", count = uses) };
@@ -242,14 +260,8 @@ impl State {
                 similar_to,
                 ..usual_entry(&tag)
             };
-            self.change(None, |entries| entries.push(entry));
-            self.unknown.retain(|unknown| {
-                let is_it = unknown.0 == tag;
-                if is_it {
-                    self.uses.insert(tag.clone(), unknown.1);
-                }
-                !is_it
-            });
+            self.change(|entries| entries.push(entry));
+            self.is_apart = true;
             (self.selected, self.shown) = (Some(tag), 0);
             self.filter.clear();
         } else if !(cancel || x_clicked || ctx.input(|input| input.key_pressed(Key::Escape))) {
@@ -257,8 +269,8 @@ impl State {
         }
     }
 
-    /// Says how many objects a correction changes, and what to change them to. Gives the order once confirmed.
-    fn mistake_dialog(&mut self, ctx: &Context) -> Option<Order> {
+    /// Says how many objects a correction changes, and what to change them to. Gives the change once confirmed.
+    fn mistake_dialog(&mut self, ctx: &Context) -> Option<CorrectTag> {
         let (wrong, mut text) = self.mistake.take()?;
         let uses = self.unknown.iter().find(|unknown| unknown.0 == wrong).map_or(0, |unknown| unknown.1);
         let right = read_tag(&text).filter(|right| *right != wrong);
@@ -278,16 +290,59 @@ impl State {
             });
             dialog::footer(ui, |ui| {
                 let cancel = dialog::button(ui, tr!("Cancel"), ButtonKind::Plain, true).clicked();
-                (dialog::button(ui, tr!("Correct"), ButtonKind::Primary, right.is_some() && self.work.is_none()).clicked(), cancel)
+                (dialog::button(ui, tr!("Correct"), ButtonKind::Primary, right.is_some() && !self.is_working()).clicked(), cancel)
             })
         });
         if let Some(right) = right.filter(|_| replace) {
-            return Some(Order::Replace(wrong, right));
+            return Some(CorrectTag { from: wrong, to: right });
         }
         if !(cancel || x_clicked || ctx.input(|input| input.key_pressed(Key::Escape))) {
             self.mistake = Some((wrong, text));
         }
         None
+    }
+}
+
+impl State {
+    /// On the left of the footer: what goes wrong, else what is going on, else where editors find the tags.
+    fn news_line(&self, ui: &mut Ui, address: Option<&str>) {
+        if let Some(error) = &self.error {
+            dialog::error_line(ui, error);
+        } else if let Some(applying) = &self.applied_by {
+            dialog::hint(ui, self.told(applying));
+        } else if self.applying.is_running() {
+            dialog::hint(ui, tr!("Applying…"));
+        } else if self.is_to_apply() {
+            ui.label(RichText::new(tr!("Not applied yet: the map and the editors do not follow these changes.")).color(theme::WARN));
+        } else if let Some(address) = address {
+            dialog::hint(ui, tr!("Editors see these changes once they reload their presets:"));
+            ui.label(RichText::new(address).font(FontId::monospace(11.5)).color(theme::MENU_TEXT));
+            if icons::button(ui, 24.0, icon!("copy"), tr!("Copy"), true, false).clicked() {
+                ui.ctx().copy_text(address.into());
+            }
+        } else {
+            dialog::hint(ui, tr!("Editors learn these tags at /presets.xml, once the server is started."));
+        }
+    }
+
+    fn footer(&self, ui: &mut Ui, address: Option<&str>, refusals: &Refusals) -> Clicked {
+        let is_possible = refusals.writing.is_none() && self.is_to_apply() && !self.is_working();
+        let reason = || match &refusals.writing {
+            Some(refusal) => refusal.clone(),
+            None if self.is_working() => tr!("Another change is being made").into(),
+            None => tr!("Everything is applied").into(),
+        };
+        let closes = dialog::button(ui, tr!("Close"), ButtonKind::Plain, true).clicked();
+        let applies = dialog::button(ui, tr!("Apply"), ButtonKind::Primary, is_possible)
+            .on_hover_text(tr!("Makes it the dictionary that the map and the editors follow. In a large world, the map may be prepared again for half a minute; uploads wait meanwhile."))
+            .on_disabled_hover_text(reason())
+            .clicked();
+        let discards = dialog::button(ui, tr!("Discard Changes"), ButtonKind::Plain, is_possible)
+            .on_hover_text(tr!("Goes back to the applied dictionary, also for what others changed"))
+            .on_disabled_hover_text(reason())
+            .clicked();
+        ui.with_layout(Layout::left_to_right(Align::Center), |ui| self.news_line(ui, address));
+        Clicked { closes, applies, discards }
     }
 }
 
@@ -327,13 +382,19 @@ impl App {
         let address = self.presets_address();
         let Some(world) = &self.world else { return };
         let title = tr!("Tag Dictionary — {world}", world = world.name);
+        let refusal = |right| world.session.check(right).err().map(|refusal| refusal.to_string());
+        // what would be typed in a document that cannot be opened is lost
+        let is_closed = || self.live.failure(&DocumentKey::Dictionary).map(|refusal| refusal.to_string());
+        let refusals = Refusals { writing: refusal(Right::Styles).or_else(is_closed), correcting: refusal(Right::Map) };
+        let key = Some(&DocumentKey::Dictionary);
+        let steps = (self.live.undo_steps(key), self.live.redo_steps(key));
         let look = self.look_of_selected(ctx);
         let state = &mut self.tools.dictionary;
         let has_dialog = state.new_tag.is_some() || state.mistake.is_some();
         let screen = ctx.content_rect().size();
         let (width, height) = (SIZE[0].min(screen.x - 24.0), SIZE[1].min(screen.y - 32.0 - 24.0) - 40.0);
         let mut rule_to_open = None;
-        let (close, x_clicked) = dialog::modal(ctx, "tag_dictionary", width, DialogHeader::new(&title).icon(icon!("tag-table"), dialog::ICON_BLUE), |ui| {
+        let (clicked, x_clicked) = dialog::modal(ctx, "tag_dictionary", width, DialogHeader::new(&title).icon(icon!("tag-table"), dialog::ICON_BLUE), |ui| {
             let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
             let line = Stroke::new(1.0_f32, theme::BORDER);
             let part = |ui: &mut Ui, name: &str, rect: Rect, layout: Layout| {
@@ -345,7 +406,7 @@ impl App {
             ui.painter().hline(rect.x_range(), top.bottom() - 0.5, line);
             let mut bar = part(ui, "top", top.shrink2(vec2(10.0, 0.0)), Layout::left_to_right(Align::Center));
             bar.spacing_mut().item_spacing.x = 8.0;
-            state.top(&mut bar);
+            state.top(&mut bar, steps, &refusals);
 
             let (left, right) = rest.split_left_right_at_x(rest.right() - ENTRY_WIDTH);
             let unknown_height = if state.unknown.is_empty() { 0.0 } else { (ROW + 30.0 * state.unknown.len() as f32).min(UNKNOWN_HEIGHT) };
@@ -356,32 +417,13 @@ impl App {
             if unknown_height > 0.0 {
                 let mut column = part(ui, "unknown", unknown, Layout::top_down(Align::Min));
                 column.spacing_mut().item_spacing.y = 0.0;
-                state.unknown_list(&mut column);
+                state.unknown_list(&mut column, &refusals);
             }
             ui.painter().vline(right.left(), right.y_range(), line);
             let mut column = part(ui, "entry", right.with_min_x(right.left() + 1.0), Layout::top_down(Align::Min));
-            rule_to_open = state.entry_form(&mut column, look);
+            rule_to_open = state.entry_form(&mut column, look, refusals.writing.as_deref());
 
-            dialog::footer(ui, |ui| {
-                let close = dialog::button(ui, tr!("Close"), ButtonKind::Plain, true).clicked();
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    let percent = state.work.as_ref().map_or(0, |work| work.progress.load(Ordering::Relaxed));
-                    if let Some(error) = &state.error {
-                        dialog::error_line(ui, error);
-                    } else if percent > 0 {
-                        dialog::hint(ui, tr!("Preparing the map again: {percent} %", percent = percent));
-                    } else if let Some(address) = &address {
-                        dialog::hint(ui, tr!("Editors see these changes once they reload their presets:"));
-                        ui.label(RichText::new(address).font(FontId::monospace(11.5)).color(theme::MENU_TEXT));
-                        if icons::button(ui, 24.0, icon!("copy"), tr!("Copy"), true, false).clicked() {
-                            ctx.copy_text(address.clone());
-                        }
-                    } else {
-                        dialog::hint(ui, tr!("Editors learn these tags at /presets.xml, once the server is started."));
-                    }
-                });
-                close
-            })
+            dialog::footer(ui, |ui| state.footer(ui, address.as_deref(), &refusals))
         });
         // while a field is being typed in, it has its own undo
         if !has_dialog && !ctx.egui_wants_keyboard_input() {
@@ -390,16 +432,32 @@ impl App {
                 (is_command && !input.modifiers.shift, is_command && input.modifiers.shift || input.modifiers.command && input.key_pressed(Key::Y))
             });
             if undo || redo {
-                state.step_back(redo);
+                state.step = Some(redo);
             }
         }
         let is_typing = ctx.egui_wants_keyboard_input();
         state.new_tag_dialog(ctx);
-        let order = state.mistake_dialog(ctx);
-        state.is_open = !(close || x_clicked || !has_dialog && !is_typing && ctx.input(|input| input.key_pressed(Key::Escape))) && rule_to_open.is_none();
-        if let Some(order) = order {
-            self.start_dictionary_work(ctx, order);
+        let correction = state.mistake_dialog(ctx);
+        state.is_open = !(clicked.closes || x_clicked || !has_dialog && !is_typing && ctx.input(|input| input.key_pressed(Key::Escape))) && rule_to_open.is_none();
+        let is_left_to_apply = !state.is_open && refusals.writing.is_none() && !clicked.applies && !state.is_working() && state.is_to_apply();
+        if let Some(world) = &self.world {
+            if let Some(correction) = correction {
+                state.correcting = world.session.change(correction);
+            }
+            if clicked.applies {
+                (state.sent, state.reading, state.error) = (state.entries.clone(), Default::default(), None);
+                state.applying = world.session.change(ApplyDictionary { entries: state.entries.clone() });
+            }
         }
+        if clicked.discards {
+            let applied = state.report.as_ref().map(|report| report.applied.clone()).unwrap_or_default();
+            state.change(|entries| *entries = applied);
+            state.is_apart = true;
+        }
+        if is_left_to_apply {
+            self.status = Some((tr!("The dictionary has changes that are not applied yet: they are kept").into(), false));
+        }
+        self.say_dictionary();
         if let Some(rule) = rule_to_open {
             self.select_rule(&rule);
         }

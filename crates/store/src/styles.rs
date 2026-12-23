@@ -10,12 +10,14 @@ use crate::Result;
 /// Made when the world is opened, also in those that were there before: each with `IF NOT EXISTS`.
 ///
 /// `word`: the identity of a style, also its word in the addresses of tiles. `draft` is NULL when it is the last publication.
-/// Numbers of publications are never given twice: the last one tells whether something was published.
+/// Numbers of publications are never given twice: the last one tells whether something was published. `style_writer`: who changed
+/// a draft since its last publication.
 pub(crate) const TABLES: &str = "
 CREATE TABLE IF NOT EXISTS style(word TEXT PRIMARY KEY, draft TEXT);
 CREATE TABLE IF NOT EXISTS style_publication(
     number INTEGER PRIMARY KEY AUTOINCREMENT, style TEXT NOT NULL, at INTEGER NOT NULL, is_direct INTEGER NOT NULL, text TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS style_publication_style ON style_publication(style);
+CREATE TABLE IF NOT EXISTS style_writer(style TEXT NOT NULL, user INTEGER NOT NULL, PRIMARY KEY(style, user)) WITHOUT ROWID;
 ";
 
 /// Changes published one after the other, without being asked, within this time are one publication.
@@ -27,6 +29,8 @@ pub struct StoredStyle {
     pub draft: Option<String>,
     /// Their numbers and dates, the oldest first.
     pub publications: Vec<(i64, Millis)>,
+    /// Who changed the draft, by their `User::id`.
+    pub writers: Vec<i64>,
 }
 
 /// Another one each time what is served changes.
@@ -39,12 +43,13 @@ pub struct Published {
 
 impl Db {
     pub fn styles(&self) -> Result<Vec<StoredStyle>> {
-        let styles = self.rows("SELECT word, draft FROM style ORDER BY rowid", [], |row| Ok(StoredStyle { word: row.get(0)?, draft: row.get(1)?, publications: vec![] }))?;
-        let publications = |style: StoredStyle| {
+        let styles = self.rows("SELECT word, draft FROM style ORDER BY rowid", [], |row| Ok(StoredStyle { word: row.get(0)?, draft: row.get(1)?, publications: vec![], writers: vec![] }))?;
+        let with_lists = |style: StoredStyle| {
             let publications = self.rows("SELECT number, at FROM style_publication WHERE style=? ORDER BY number", [&style.word], |row| Ok((row.get(0)?, row.get(1)?)))?;
-            Ok(StoredStyle { publications, ..style })
+            let writers = self.rows("SELECT user FROM style_writer WHERE style=? ORDER BY user", [&style.word], |row| Ok(row.get(0)?))?;
+            Ok(StoredStyle { publications, writers, ..style })
         };
-        styles.into_iter().map(publications).collect()
+        styles.into_iter().map(with_lists).collect()
     }
 
     /// The word and the text of the last publication of each style that has one.
@@ -78,6 +83,26 @@ impl Edit<'_> {
     /// None: there is nothing to publish any more.
     pub fn set_style_draft(&mut self, word: &str, draft: Option<&str>) -> Result<()> {
         self.0.execute("INSERT INTO style VALUES(?, ?) ON CONFLICT(word) DO UPDATE SET draft=excluded.draft", (word, draft))?;
+        if draft.is_none() {
+            self.forget_style_writers(word)?;
+        }
+        Ok(())
+    }
+
+    /// The same, by `user`. True: whether there is a draft, or who changed it, is not what it was.
+    pub fn write_style_draft(&mut self, user: i64, word: &str, draft: Option<&str>) -> Result<bool> {
+        let had_draft = self.first("SELECT draft NOT NULL FROM style WHERE word=?", [word], |row| Ok(row.get(0)?))?.unwrap_or(false);
+        if !had_draft {
+            // of an older draft, published by a program that does not know of them
+            self.forget_style_writers(word)?;
+        }
+        self.set_style_draft(word, draft)?;
+        let is_new_writer = draft.is_some() && self.0.execute("INSERT OR IGNORE INTO style_writer VALUES(?, ?)", (word, user))? > 0;
+        Ok(is_new_writer || had_draft != draft.is_some())
+    }
+
+    fn forget_style_writers(&mut self, word: &str) -> Result<()> {
+        self.0.execute("DELETE FROM style_writer WHERE style=?", [word])?;
         Ok(())
     }
 
@@ -102,7 +127,9 @@ impl Edit<'_> {
 
     /// One that was never published.
     pub fn remove_style(&mut self, word: &str) -> Result<()> {
-        self.0.execute("DELETE FROM style WHERE word=?1 AND NOT EXISTS(SELECT 1 FROM style_publication WHERE style=?1)", [word])?;
+        if self.0.execute("DELETE FROM style WHERE word=?1 AND NOT EXISTS(SELECT 1 FROM style_publication WHERE style=?1)", [word])? > 0 {
+            self.forget_style_writers(word)?;
+        }
         Ok(())
     }
 
@@ -142,6 +169,12 @@ mod tests {
         let stored = world.read().unwrap().styles().unwrap().swap_remove(0);
         assert_eq!((texts(), stored.draft, stored.publications.len()), (vec!["four".to_string()], None, 2));
         assert_eq!(world.read().unwrap().publication(stored.publications[0].0).unwrap().as_deref(), Some("one"));
+        // who worked on a draft is known until it is published
+        edit(&|edit| assert!(edit.write_style_draft(1, "mine", Some("five")).unwrap() && edit.write_style_draft(7, "mine", Some("six")).unwrap()));
+        edit(&|edit| assert!(!edit.write_style_draft(1, "mine", Some("seven")).unwrap()));
+        assert_eq!(world.read().unwrap().styles().unwrap()[0].writers, [1, 7]);
+        edit(&|edit| edit.publish_style("mine", Some("seven"), false).unwrap());
+        assert!(world.read().unwrap().styles().unwrap()[0].writers.is_empty());
         // only what nobody ever got can go
         edit(&|edit| edit.set_style_draft("other", Some("x")).unwrap());
         edit(&|edit| ["mine", "other"].iter().for_each(|word| edit.remove_style(word).unwrap()));

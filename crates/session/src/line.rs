@@ -16,6 +16,7 @@ use std::collections::VecDeque;
 use std::convert::Infallible;
 use std::future::Future;
 use std::io;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
@@ -32,12 +33,14 @@ const PARTING: Duration = Duration::from_secs(1);
 const TELL_AFTER: Duration = Duration::from_millis(20);
 const TELL_EACH: u64 = 8 * 1024;
 /// What waits for the other side to have it. Beyond, it starts again from the present.
-const MOST_KEPT: usize = 32 << 20;
+pub(crate) const MOST_KEPT: usize = 32 << 20;
 /// Small packets sent together.
 const TOGETHER: usize = 16 * 1024;
-/// Bytes sent at once: 65 ms on a line of 1 Mbit/s.
-const PIECE: usize = 8 * 1024;
+/// Bytes sent at once: 33 ms on a line of 1 Mbit/s.
+const PIECE: usize = 4 * 1024;
 const READ_AT_ONCE: usize = 64 * 1024;
+/// Pictures that wait on Bulk: enough for the line never to be idle, few enough to be those that show.
+const AHEAD: usize = 4;
 
 /// Length of the content, then kind.
 const HEAD: usize = 5;
@@ -195,9 +198,13 @@ pub struct Health {
     pub waiting_for: Duration,
 }
 
+/// How many Bulk lines have something on its way now. Those of a host go through the same router: they share what may wait there.
+pub type Crowd = Arc<AtomicUsize>;
+
 /// `K` tells apart what is latest only: one place for each.
 pub struct Line<K> {
     is_bulk: bool,
+    crowd: Crowd,
     /// When both are needed, `hearing` is locked first.
     hearing: Mutex<Hearing>,
     speaking: Mutex<Speaking<K>>,
@@ -246,14 +253,14 @@ struct Present<K> {
 }
 
 impl<K> Present<K> {
-    fn new(connection: u64, heard_kept: u64) -> Present<K> {
+    fn new(connection: u64, heard_kept: u64, crowd: &Crowd) -> Present<K> {
         let now = Instant::now();
         Present {
             connection,
             started: now,
             taken: 0,
             replaceable: VecDeque::new(),
-            way: Way::new(now),
+            way: Way::new(now, crowd.clone()),
             is_turn_of_replaceable: false,
             alive_at: now,
             last_heard: now,
@@ -281,16 +288,22 @@ enum Next {
 
 impl<K: PartialEq + Send> Line<K> {
     pub fn live() -> Line<K> {
-        Line::new(false)
+        Line::new(false, Crowd::default())
     }
 
     pub fn bulk() -> Line<K> {
-        Line::new(true)
+        Line::new(true, Crowd::default())
     }
 
-    fn new(is_bulk: bool) -> Line<K> {
-        let speaking = Speaking { closing: None, kept: VecDeque::new(), kept_bytes: 0, acknowledged: 0, replaceable: VecDeque::new(), present: Present::new(0, 0) };
-        Line { is_bulk, hearing: Mutex::new(Hearing { connection: 0, kept: 0 }), speaking: Mutex::new(speaking), changed: watch::Sender::new(()) }
+    /// `crowd`: that of all the Bulk lines of a host.
+    pub fn bulk_among(crowd: &Crowd) -> Line<K> {
+        Line::new(true, crowd.clone())
+    }
+
+    fn new(is_bulk: bool, crowd: Crowd) -> Line<K> {
+        let present = Present::new(0, 0, &crowd);
+        let speaking = Speaking { closing: None, kept: VecDeque::new(), kept_bytes: 0, acknowledged: 0, replaceable: VecDeque::new(), present };
+        Line { is_bulk, crowd, hearing: Mutex::new(Hearing { connection: 0, kept: 0 }), speaking: Mutex::new(speaking), changed: watch::Sender::new(()) }
     }
 
     // ---------------- for whoever has something to say; none of it waits ----------------
@@ -335,6 +348,25 @@ impl<K: PartialEq + Send> Line<K> {
         lock(&self.speaking).replaceable.retain(|(key, _)| is_wanted(key));
     }
 
+    /// Whether one more packet that is latest only would leave soon.
+    pub fn has_place(&self) -> bool {
+        let speaking = lock(&self.speaking);
+        speaking.closing.is_none() && speaking.replaceable.len() < AHEAD
+    }
+
+    /// Waits until then.
+    pub async fn place(&self) {
+        let mut changed = self.changed.subscribe();
+        loop {
+            // before looking: what changes from here on is not missed
+            changed.mark_unchanged();
+            if self.has_place() {
+                return;
+            }
+            let _ = changed.changed().await;
+        }
+    }
+
     /// For good. Without a connection, the next one will not be let in.
     pub fn close(&self, reason: Reason) {
         let mut speaking = lock(&self.speaking);
@@ -373,7 +405,7 @@ impl<K: PartialEq + Send> Line<K> {
         }
         speaking.acknowledge(received).ok()?;
         hearing.connection += 1;
-        let before = std::mem::replace(&mut speaking.present, Present::new(hearing.connection, hearing.kept));
+        let before = std::mem::replace(&mut speaking.present, Present::new(hearing.connection, hearing.kept, &self.crowd));
         // the last ones first: under each key, only the latest is said again
         for (_, key, packet) in before.replaceable.into_iter().rev() {
             if speaking.replaceable.iter().all(|(waiting, _)| *waiting != key) {
@@ -402,6 +434,13 @@ impl<K: PartialEq + Send> Line<K> {
             ended = listening => ended,
             ended = self.stop_waiting_to_close() => ended,
         };
+        {
+            let mut speaking = lock(&self.speaking);
+            if speaking.present.connection == connection {
+                // what was on its way no longer is
+                speaking.present.way.leave_crowd();
+            }
+        }
         if matches!(ended, Ended::Told(_) | Ended::Closed(_)) {
             // closing on top of what was not read resets the connection, and the other side may lose the reason
             let _ = timeout(PARTING, async {
@@ -435,6 +474,10 @@ impl<K: PartialEq + Send> Line<K> {
             changed.mark_unchanged();
             match self.next(connection) {
                 Next::Say { of_line, traffic } => {
+                    if self.is_bulk && !traffic.is_empty() {
+                        // it left a place, see `place`
+                        self.changed.send_replace(());
+                    }
                     if let Err(ended) = self.send(writing, connection, &of_line, &traffic, &mut changed).await {
                         return ended;
                     }
@@ -698,10 +741,12 @@ impl<K> Speaking<K> {
 
 // ---------------- what is on its way ----------------
 
-/// What Bulk may have on its way at the start, at least and at most.
+/// What Bulk may have on its way at the start, at least and at most. The first two are for all the lines of a `Crowd` together.
 const FIRST_BUDGET: u64 = 32 << 10;
 const SMALLEST_BUDGET: u64 = 16 << 10;
 const LARGEST_BUDGET: u64 = 4 << 20;
+/// What a budget gains with each trip, once it no longer grows fast.
+const BUDGET_STEP: u64 = 8 << 10;
 /// How long bytes wait for each other in the routers: what a letter then waits too. Beyond the first, Bulk no longer grows fast;
 /// beyond the second, it sends less.
 const SHORT_QUEUE: Duration = Duration::from_millis(30);
@@ -711,6 +756,8 @@ const STUCK: Duration = Duration::from_millis(200);
 const FIRST_TRIP: Duration = Duration::from_millis(500);
 
 struct Way {
+    crowd: Crowd,
+    is_in_crowd: bool,
     sent: u64,
     received: u64,
     /// Where each piece ends, and when it left.
@@ -724,8 +771,15 @@ struct Way {
 }
 
 impl Way {
-    fn new(now: Instant) -> Way {
-        Way { sent: 0, received: 0, pieces: VecDeque::new(), shortest_trip: None, budget: FIRST_BUDGET, is_growing_fast: true, steady_from: now }
+    fn new(now: Instant, crowd: Crowd) -> Way {
+        let budget = FIRST_BUDGET / (crowd.load(Ordering::Relaxed) as u64 + 1);
+        Way { crowd, is_in_crowd: false, sent: 0, received: 0, pieces: VecDeque::new(), shortest_trip: None, budget, is_growing_fast: true, steady_from: now }
+    }
+
+    fn leave_crowd(&mut self) {
+        if std::mem::take(&mut self.is_in_crowd) {
+            self.crowd.fetch_sub(1, Ordering::Relaxed);
+        }
     }
 
     fn has_room(&self) -> bool {
@@ -737,6 +791,9 @@ impl Way {
     }
 
     fn send(&mut self, bytes: usize, now: Instant) {
+        if !std::mem::replace(&mut self.is_in_crowd, true) {
+            self.crowd.fetch_add(1, Ordering::Relaxed);
+        }
         self.sent += bytes as u64;
         self.pieces.push_back((self.sent, now));
     }
@@ -747,7 +804,11 @@ impl Way {
             return Err(Rubbish);
         }
         let (was_full, new) = (!self.has_room(), received - self.received);
+        let crowd = self.crowd.load(Ordering::Relaxed).max(1) as u64;
         self.received = received;
+        if received == self.sent {
+            self.leave_crowd();
+        }
         let mut trip = None;
         while let Some((_, left)) = self.pieces.pop_front_if(|(end, _)| *end <= received) {
             trip = Some(now - left);
@@ -759,15 +820,21 @@ impl Way {
         self.is_growing_fast &= waited <= SHORT_QUEUE;
         if waited > LONG_QUEUE {
             if now >= self.steady_from {
-                self.budget = (self.budget * 3 / 4).max(SMALLEST_BUDGET);
+                self.budget = (self.budget * 3 / 4).max(SMALLEST_BUDGET / crowd).max(1);
                 self.steady_from = now + trip;
             }
         } else if was_full {
-            // twice as much after each trip, then a piece more
-            let more = if self.is_growing_fast { new } else { (PIECE as u64 * new / self.budget).max(1) };
+            // twice as much after each trip, then a step more
+            let more = if self.is_growing_fast { new } else { (BUDGET_STEP * new / self.budget / crowd).max(1) };
             self.budget = (self.budget + more).min(LARGEST_BUDGET);
         }
         Ok(())
+    }
+}
+
+impl Drop for Way {
+    fn drop(&mut self) {
+        self.leave_crowd();
     }
 }
 

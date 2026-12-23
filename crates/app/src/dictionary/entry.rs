@@ -2,9 +2,10 @@
 
 use super::window::{section_title, usual_entry};
 use super::{read_tag, tag_text, State};
+use crate::styling::allowed;
 use egui::{vec2, FontId, Response, Sense, TextEdit, Ui};
 use i18n::{tr, translate, Language};
-use store::{all_fields, is_known, known_tag, DictionaryEntry, Field, FieldKind, Geometry, LAST_ZOOM};
+use store::{all_fields, is_known, known_tag, DictionaryEntry, Field, FieldKind, Geometry, Tag, LAST_ZOOM};
 use ui::dialog::{self, ButtonKind};
 use ui::icons::{self, icon};
 use ui::theme;
@@ -48,8 +49,8 @@ pub struct Look {
 }
 
 impl State {
-    /// Returns the rule to open in the Rule panel, if that was asked.
-    pub(super) fn entry_form(&mut self, ui: &mut Ui, look: Option<Look>) -> Option<String> {
+    /// Returns the rule to open in the Rule panel, if that was asked. `refusal`: why nothing can be changed.
+    pub(super) fn entry_form(&mut self, ui: &mut Ui, look: Option<Look>, refusal: Option<&str>) -> Option<String> {
         let Some(tag) = self.selected.clone() else {
             ui::panels::message(ui, tr!("Choose a tag to see its entry"));
             return None;
@@ -57,81 +58,16 @@ impl State {
         let own = self.entry(&tag).cloned();
         let before = own.clone().unwrap_or_else(|| usual_entry(&tag));
         let mut entry = before.clone();
-        // what is changed, for undo
-        let mut step = "";
         let mut rule_to_open = None;
         let mut is_removed = false;
         egui::ScrollArea::vertical().id_salt(&tag).auto_shrink(false).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            dialog::body(ui, |ui| {
-                egui::Grid::new(("entry", &tag)).num_columns(2).spacing([24.0, 8.0]).min_col_width(76.0).show(ui, |ui| {
-                    dialog::label(ui, tr!("Tag"));
-                    let is_taken = |text: &str| read_tag(text).is_none_or(|new| new != tag && self.entry(&new).is_some());
-                    let (field, text) = line_edit(ui, "tag", &tag_text(&tag), |edit| mono(edit).interactive(!is_known(&tag.0, &tag.1)));
-                    if field.has_focus() && is_taken(&text) {
-                        dialog::mark_invalid(ui, &field);
-                    } else if field.lost_focus() && !is_taken(&text) && let Some(new) = read_tag(&text) {
-                        (entry.tag, step) = (new, "tag");
-                    }
-                    ui.end_row();
-                    for language in Language::ALL {
-                        dialog::label(ui, language.native_name());
-                        let code = language.code();
-                        let written = before.names.iter().find(|name| name.0 == code).map_or("", |name| name.1.as_str());
-                        let hint = known_tag(&tag.0, &tag.1).map_or("", |known| if language == i18n::language() { translate(known.name) } else if language == Language::English { known.name } else { "" });
-                        let (field, text) = line_edit(ui, code, written, |edit| edit.hint_text(hint).char_limit(store::MAX_TEXT).desired_width(f32::INFINITY));
-                        if field.changed() {
-                            entry.names.retain(|name| name.0 != code);
-                            entry.names.push((code.into(), text));
-                            entry.names.retain(|name| !name.1.trim().is_empty());
-                            entry.names.sort();
-                            step = code;
-                        }
-                        ui.end_row();
-                    }
-                    dialog::label(ui, tr!("Drawn on"));
-                    let mut chosen = entry.geometry as usize;
-                    if dialog::segmented(ui, &mut chosen, &[tr!("Point"), tr!("Line"), tr!("Area")]) {
-                        (entry.geometry, step) = ([Geometry::Point, Geometry::Line, Geometry::Area][chosen], "geometry");
-                    }
-                    ui.end_row();
-                    dialog::label(ui, tr!("Similar to"));
-                    let (field, text) = line_edit(ui, "similar", &before.similar_to.as_ref().map(tag_text).unwrap_or_default(), |edit| mono(edit).hint_text("highway=residential"));
-                    let similar_to = read_tag(&text).filter(|similar| *similar != tag);
-                    if similar_to.is_none() && !text.trim().is_empty() {
-                        dialog::mark_invalid(ui, &field);
-                    } else if field.lost_focus() && similar_to != before.similar_to {
-                        if let Some(like) = &similar_to {
-                            entry.geometry = self.entry(like).map_or_else(|| usual_entry(like).geometry, |like| like.geometry);
-                        }
-                        (entry.similar_to, step) = (similar_to, "similar");
-                    }
-                    ui.end_row();
-                    dialog::label(ui, tr!("First zoom"));
-                    let usual = store::first_zoom(std::slice::from_ref(before.similar_to.as_ref().unwrap_or(&tag)), entry.geometry).map(|zoom| zoom.to_string()).unwrap_or_default();
-                    let (field, text) = line_edit(ui, "zoom", &before.first_zoom.map(|zoom| zoom.to_string()).unwrap_or_default(), |edit| edit.desired_width(40.0).hint_text(usual).horizontal_align(egui::Align::Max));
-                    let first_zoom: Option<u8> = text.trim().parse().ok().filter(|zoom| *zoom <= LAST_ZOOM);
-                    if first_zoom.is_none() && !text.trim().is_empty() {
-                        dialog::mark_invalid(ui, &field);
-                    } else if field.lost_focus() && first_zoom != before.first_zoom {
-                        (entry.first_zoom, step) = (first_zoom, "zoom");
-                    }
-                    ui.end_row();
-                    dialog::label(ui, tr!("Description"));
-                    if ui.add(TextEdit::multiline(&mut entry.description).desired_rows(2).desired_width(f32::INFINITY)).changed() {
-                        step = "description";
-                    }
-                    ui.end_row();
-                    ui.label("");
-                    if ui.checkbox(&mut entry.is_hidden, tr!("Hide it from editors")).changed() {
-                        step = "hidden";
-                    }
-                    ui.end_row();
+            allowed(ui, refusal, |ui| {
+                dialog::body(ui, |ui| {
+                    egui::Grid::new(("entry", &tag)).num_columns(2).spacing([24.0, 8.0]).min_col_width(76.0).show(ui, |ui| self.properties(ui, &tag, &before, &mut entry));
                 });
+                self.fields(ui, &mut entry);
             });
-            if self.fields(ui, &mut entry) {
-                step = "fields";
-            }
             let (title, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
             section_title(ui, title, tr!("Look"), "", true);
             dialog::body(ui, |ui| {
@@ -147,17 +83,17 @@ impl State {
                     }
                     if own.is_some() {
                         let label = if is_known(&tag.0, &tag.1) { tr!("Back to OpenStreetMap's") } else { tr!("Remove from the Dictionary") };
-                        is_removed = dialog::button(ui, label, ButtonKind::Danger, true).clicked();
+                        is_removed = dialog::button(ui, label, ButtonKind::Danger, refusal.is_none()).on_disabled_hover_text(refusal.unwrap_or_default()).clicked();
                     }
                 });
             });
         });
         if is_removed {
-            self.change(None, |entries| entries.retain(|entry| entry.tag != tag));
+            self.change(|entries| entries.retain(|entry| entry.tag != tag));
             self.selected = Some(tag).filter(|tag| known_tag(&tag.0, &tag.1).is_some());
         } else if entry != before {
             self.selected = Some(entry.tag.clone());
-            self.change(Some((tag.clone(), step)).filter(|_| step != "tag"), |entries| {
+            self.change(|entries| {
                 entries.retain(|entry| entry.tag != tag);
                 entries.push(entry);
             });
@@ -165,9 +101,69 @@ impl State {
         rule_to_open
     }
 
-    /// What editors ask for: its own fields, then those of the similar tags. Says whether they changed.
-    fn fields(&self, ui: &mut Ui, entry: &mut DictionaryEntry) -> bool {
-        let before = entry.fields.clone();
+    /// The lines of the grid. `before`: the entry as it is, and `entry` with what is typed in them.
+    fn properties(&self, ui: &mut Ui, tag: &Tag, before: &DictionaryEntry, entry: &mut DictionaryEntry) {
+        dialog::label(ui, tr!("Tag"));
+        let is_taken = |text: &str| read_tag(text).is_none_or(|new| new != *tag && self.entry(&new).is_some());
+        let (field, text) = line_edit(ui, "tag", &tag_text(tag), |edit| mono(edit).interactive(!is_known(&tag.0, &tag.1)));
+        if field.has_focus() && is_taken(&text) {
+            dialog::mark_invalid(ui, &field);
+        } else if field.lost_focus() && !is_taken(&text) && let Some(new) = read_tag(&text) {
+            entry.tag = new;
+        }
+        ui.end_row();
+        for language in Language::ALL {
+            dialog::label(ui, language.native_name());
+            let code = language.code();
+            let written = before.names.iter().find(|name| name.0 == code).map_or("", |name| name.1.as_str());
+            let hint = known_tag(&tag.0, &tag.1).map_or("", |known| if language == i18n::language() { translate(known.name) } else if language == Language::English { known.name } else { "" });
+            let (field, text) = line_edit(ui, code, written, |edit| edit.hint_text(hint).char_limit(store::MAX_TEXT).desired_width(f32::INFINITY));
+            if field.changed() {
+                entry.names.retain(|name| name.0 != code);
+                entry.names.push((code.into(), text));
+                entry.names.retain(|name| !name.1.trim().is_empty());
+                entry.names.sort();
+            }
+            ui.end_row();
+        }
+        dialog::label(ui, tr!("Drawn on"));
+        let mut chosen = entry.geometry as usize;
+        if dialog::segmented(ui, &mut chosen, &[tr!("Point"), tr!("Line"), tr!("Area")]) {
+            entry.geometry = [Geometry::Point, Geometry::Line, Geometry::Area][chosen];
+        }
+        ui.end_row();
+        dialog::label(ui, tr!("Similar to"));
+        let (field, text) = line_edit(ui, "similar", &before.similar_to.as_ref().map(tag_text).unwrap_or_default(), |edit| mono(edit).hint_text("highway=residential"));
+        let similar_to = read_tag(&text).filter(|similar| similar != tag);
+        if similar_to.is_none() && !text.trim().is_empty() {
+            dialog::mark_invalid(ui, &field);
+        } else if field.lost_focus() && similar_to != before.similar_to {
+            if let Some(like) = &similar_to {
+                entry.geometry = self.entry(like).map_or_else(|| usual_entry(like).geometry, |like| like.geometry);
+            }
+            entry.similar_to = similar_to;
+        }
+        ui.end_row();
+        dialog::label(ui, tr!("First zoom"));
+        let usual = store::first_zoom(std::slice::from_ref(before.similar_to.as_ref().unwrap_or(tag)), entry.geometry).map(|zoom| zoom.to_string()).unwrap_or_default();
+        let (field, text) = line_edit(ui, "zoom", &before.first_zoom.map(|zoom| zoom.to_string()).unwrap_or_default(), |edit| edit.desired_width(40.0).hint_text(usual).horizontal_align(egui::Align::Max));
+        let first_zoom: Option<u8> = text.trim().parse().ok().filter(|zoom| *zoom <= LAST_ZOOM);
+        if first_zoom.is_none() && !text.trim().is_empty() {
+            dialog::mark_invalid(ui, &field);
+        } else if field.lost_focus() && first_zoom != before.first_zoom {
+            entry.first_zoom = first_zoom;
+        }
+        ui.end_row();
+        dialog::label(ui, tr!("Description"));
+        ui.add(TextEdit::multiline(&mut entry.description).desired_rows(2).desired_width(f32::INFINITY));
+        ui.end_row();
+        ui.label("");
+        ui.checkbox(&mut entry.is_hidden, tr!("Hide it from editors"));
+        ui.end_row();
+    }
+
+    /// What editors ask for: its own fields, then those of the similar tags.
+    fn fields(&self, ui: &mut Ui, entry: &mut DictionaryEntry) {
         let (title, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
         section_title(ui, title, tr!("Fields to fill in"), "", true);
         let button = egui::Rect::from_center_size(title.right_center() - vec2(14.0, 0.0), vec2(20.0, 20.0));
@@ -213,6 +209,5 @@ impl State {
                 }
             });
         });
-        entry.fields != before
     }
 }

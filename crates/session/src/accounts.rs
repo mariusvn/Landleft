@@ -64,7 +64,7 @@ fn set_rights(edit: &mut Edit, user: i64, rights: Option<Rights>) -> store::Resu
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Identity, KeepSavedViews, Local, ReadSavedViews};
+    use crate::{ChangeSavedViews, Identity, Local, ReadSavedViews, SavedViewChange};
     use std::sync::Arc;
     use store::{Base, NewWorld, SavedView, World};
 
@@ -80,6 +80,10 @@ mod tests {
         SavedView { name: name.into(), zoom: 12.5, lat: 43.4, lon: -3.7 }
     }
 
+    fn keep(name: &str) -> ChangeSavedViews {
+        ChangeSavedViews { suggested: vec![], change: SavedViewChange::Add(view(name)) }
+    }
+
     #[test]
     fn a_right_is_checked_each_time() {
         let (_directory, host, owner) = new_session();
@@ -87,7 +91,6 @@ mod tests {
         let alice = users[1].id;
         let guest = host.join(Identity::Account(alice), || ());
         assert_ne!(guest.person().window, owner.person().window);
-        let keep = |name: &str| KeepSavedViews { views: vec![view(name)] };
         let set = |rights| owner.change(ChangeAccount::SetRights { user: alice, rights }).wait().unwrap();
 
         // a new member: Map and Lore
@@ -134,12 +137,12 @@ mod tests {
         let (directory, host, owner) = new_session();
         for i in 0..30 {
             // nobody looks at the answers
-            drop(owner.change(KeepSavedViews { views: vec![view(&i.to_string())] }));
+            drop(owner.change(keep(&i.to_string())));
             drop(owner.ask(ReadSavedViews));
         }
         drop((owner, host));
         assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1, "the file is closed");
         let world = World::open(&directory.path().join("w.landleft")).unwrap();
-        assert_eq!(world.read().unwrap().saved_views().unwrap(), Some(vec![view("29")]));
+        assert_eq!(world.read().unwrap().saved_views().unwrap(), Some((0..30).map(|i| view(&i.to_string())).collect()));
     }
 }

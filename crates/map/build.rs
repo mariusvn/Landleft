@@ -24,9 +24,9 @@ fn main() {
 /// Tiles kept on the disk by another version of this code, or of the libraries it draws with, must not be shown.
 fn number_the_drawing(here: &Path) {
     let mut files = vec![here.join("../../Cargo.lock")];
-    for folder in ["src", "assets/fonts"] {
+    for folder in ["src", "src/tiles", "assets/fonts"] {
         println!("cargo::rerun-if-changed={}", here.join(folder).display());
-        files.extend(std::fs::read_dir(here.join(folder)).unwrap().map(|entry| entry.unwrap().path()));
+        files.extend(std::fs::read_dir(here.join(folder)).unwrap().map(|entry| entry.unwrap().path()).filter(|path| path.is_file()));
     }
     files.sort();
     let mut hasher = DefaultHasher::new();

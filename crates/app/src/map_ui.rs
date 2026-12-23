@@ -2,9 +2,9 @@
 
 use crate::action::Action;
 use crate::open_world::OpenWorld;
-use crate::textures::{visible_blocks, wanted_blocks, Textures, SENT_PER_FRAME};
+use crate::textures::{visible_blocks, wanted_blocks, Part, Textures, SENT_PER_FRAME};
 use crate::view::{MapView, Spot, LAST_ZOOM};
-use egui::{pos2, vec2, Color32, Event, FontId, MouseWheelUnit, Painter, PointerButton, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, Ui};
+use egui::{pos2, vec2, Color32, ColorImage, Context, Event, FontId, MouseWheelUnit, Painter, PointerButton, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, Ui};
 use i18n::tr;
 use map::{Block, Picture, Tiles};
 use std::collections::HashMap;
@@ -27,9 +27,8 @@ pub fn show(world: &mut OpenWorld, ui: &mut Ui, mode: Action, zoom_box: &mut Opt
     view.rect = rect;
     move_with_mouse(view, ui, &response, mode, zoom_box);
     let view = *view;
-    let background = world.background();
     let painter = ui.painter_at(rect);
-    world.pictures.draw(&world.tiles, &painter, &view, background);
+    world.draw(&painter, &view);
     if let (Some(start), Some(end)) = (*zoom_box, response.interact_pointer_pos()) {
         painter.rect(Rect::from_two_pos(start, end), 0.0, theme::ACCENT.gamma_multiply(0.15), Stroke::new(1.0_f32, theme::ACCENT), StrokeKind::Middle);
     }
@@ -105,13 +104,67 @@ pub fn corners(painter: &Painter, world: &OpenWorld, view: &MapView) {
     }
 }
 
-/// The pictures of a map in the window, on their way from `Tiles` to the graphics card.
+/// Who gives the pictures of a map, for one frame.
+pub trait Source {
+    /// Called first: what shows, and from there what comes next.
+    fn want(&mut self, ctx: &Context, view: &MapView, scale: u32);
+    /// How many of its pictures show, and are missing or old.
+    fn missing(&mut self, view: &MapView) -> usize;
+    /// Another one each time the picture changes. None: there is none yet.
+    fn number(&mut self, part: Part) -> Option<u64>;
+    /// What `number` is about. None: it is on its way, and the window is woken up once it is there.
+    fn pixels(&mut self, part: Part) -> Option<ColorImage>;
+}
+
+/// The last blocks asked of a `Tiles`, and their scale.
+pub type Wanted = (Vec<Block>, u32);
+
+/// The pictures drawn on this computer.
+pub struct Near<'a> {
+    tiles: &'a Tiles,
+    wanted: &'a mut Wanted,
+    /// Each block is asked about once per frame.
+    known: HashMap<Block, Option<Picture>>,
+}
+
+impl<'a> Near<'a> {
+    pub fn new(tiles: &'a Tiles, wanted: &'a mut Wanted) -> Near<'a> {
+        Near { tiles, wanted, known: HashMap::new() }
+    }
+
+    fn picture(&mut self, block: Block) -> Option<&Picture> {
+        let (tiles, scale) = (self.tiles, self.wanted.1);
+        self.known.entry(block).or_insert_with(|| tiles.picture(block, scale)).as_ref()
+    }
+}
+
+impl Source for Near<'_> {
+    fn want(&mut self, _: &Context, view: &MapView, scale: u32) {
+        let wanted = (wanted_blocks(view), scale);
+        if wanted != *self.wanted {
+            self.tiles.want(&wanted.0, scale);
+            *self.wanted = wanted;
+        }
+    }
+
+    fn missing(&mut self, view: &MapView) -> usize {
+        visible_blocks(view).into_iter().filter(|&block| !self.picture(block).is_some_and(|picture| picture.is_current)).count()
+    }
+
+    fn number(&mut self, part: Part) -> Option<u64> {
+        self.picture(part.block()).map(|picture| picture.number)
+    }
+
+    fn pixels(&mut self, part: Part) -> Option<ColorImage> {
+        self.picture(part.block()).map(|picture| part.cut_from(&picture.image))
+    }
+}
+
+/// The pictures of a map in the window, on their way from their `Source` to the graphics card.
 #[derive(Default)]
 pub struct Pictures {
     textures: Textures,
-    /// The last blocks asked for, and their scale.
-    wanted: (Vec<Block>, u32),
-    /// Blocks that show and whose picture is missing or old.
+    /// Those that show and are missing or old.
     pub drawing: usize,
     /// Pictures are ready that the card does not have.
     is_sending: bool,
@@ -125,28 +178,27 @@ impl Pictures {
     }
 
     /// Asks for what the view lacks, and draws what is there within the clip of the painter.
-    pub fn draw(&mut self, tiles: &Tiles, painter: &Painter, view: &MapView, background: Color32) {
+    pub fn draw(&mut self, source: &mut impl Source, painter: &Painter, view: &MapView, background: Color32) {
         let ctx = painter.ctx();
         let pixels_per_point = ctx.pixels_per_point();
         let scale = picture_scale(ctx);
-        let wanted = (wanted_blocks(view), scale);
-        if wanted != self.wanted {
-            tiles.want(&wanted.0, scale);
-            self.wanted = wanted;
-        }
-        // each block is asked about once per frame
-        let mut known: HashMap<Block, Option<Picture>> = HashMap::new();
-        let mut picture = |block: Block| known.entry(block).or_insert_with(|| tiles.picture(block, scale)).clone();
-        self.drawing = visible_blocks(view).into_iter().filter(|&block| !picture(block).is_some_and(|picture| picture.is_current)).count();
-        let to_send = self.textures.to_send(view, scale, |block| picture(block).map(|picture| picture.number));
-        for &part in to_send.iter().take(SENT_PER_FRAME) {
-            if let Some(picture) = picture(part.block()) {
-                self.textures.send(ctx, part, &picture);
+        source.want(ctx, view, scale);
+        self.drawing = source.missing(view);
+        let to_send = self.textures.to_send(view, scale, |part| source.number(part));
+        let mut sent = 0;
+        for &part in &to_send {
+            if sent == SENT_PER_FRAME {
+                break;
+            }
+            if let (Some(number), Some(pixels)) = (source.number(part), source.pixels(part)) {
+                self.textures.send(ctx, part, pixels, number);
+                sent += 1;
             }
         }
-        self.is_sending = to_send.len() > SENT_PER_FRAME;
+        // the others may still be on their way
+        self.is_sending = to_send.len() > sent;
         self.has_shown = true;
-        if self.is_sending {
+        if sent == SENT_PER_FRAME {
             ctx.request_repaint();
         }
 
@@ -158,7 +210,7 @@ impl Pictures {
             }
         }
         self.textures.end_frame();
-        log::debug!("zoom {:.2}: {} parts sent, {} wait, {} blocks missing or old", view.zoom, to_send.len().min(SENT_PER_FRAME), to_send.len().saturating_sub(SENT_PER_FRAME), self.drawing);
+        log::debug!("zoom {:.2}: {sent} parts sent, {} wait, {} pictures missing or old", view.zoom, to_send.len() - sent, self.drawing);
     }
 }
 

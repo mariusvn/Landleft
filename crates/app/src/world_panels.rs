@@ -7,10 +7,10 @@ use crate::panels::Panel;
 use crate::timeline::{ago_text, short_date_text};
 use crate::tool::Tool;
 use crate::view::{self, MapView};
-use crate::world_properties::{self, PropertiesDialog};
+use crate::world_properties;
 use egui::{pos2, vec2, Align2, Color32, FontId, Rect, Sense, Stroke, StrokeKind, Ui};
 use i18n::{group_digits, tr};
-use session::{Asked, ReadChangesets};
+use session::{Asked, ReadChangesets, MOST_CHANGESETS};
 use store::{Base, Changeset, Kind, Right};
 use ui::dialog;
 use ui::icons::{self, icon};
@@ -24,6 +24,7 @@ const NUMBER_WIDTH: f32 = 26.0;
 pub const TOOL: Tool = Tool {
     actions: &[Action::WorldProperties],
     run: |app, _, _| app.open_properties(),
+    unavailable: |app, _| world_properties::unavailable(app),
     panels: &[Panel::World, Panel::Changesets],
     panel: |app, ui, panel| if panel == Panel::World { app.world_panel(ui) } else { app.changesets_panel(ui) },
     footers: &[Panel::World, Panel::Changesets],
@@ -39,7 +40,8 @@ pub const TOOL: Tool = Tool {
         }
     },
     on_world: |app, _| app.tools.world_panels = State::default(),
-    is_busy: |app| app.tools.world_panels.reading.is_running(),
+    on_news: world_properties::hear,
+    is_busy: |app| app.tools.world_panels.reading.is_running() || app.tools.world_panels.properties.is_busy(),
     ..Tool::NONE
 };
 
@@ -53,7 +55,9 @@ pub struct State {
     reading: Asked<Vec<Changeset>>,
     /// What was asked for last: not again at each frame if it could not be read.
     asked: Option<ReadChangesets>,
-    pub properties: Option<PropertiesDialog>,
+    /// Those of a lower rank are still to be read in advance. None: all are.
+    unread: Option<u32>,
+    pub properties: world_properties::State,
 }
 
 pub fn count_text(count: u64) -> String {
@@ -102,7 +106,10 @@ impl App {
             (tr!("Name"), world.name.clone()),
             (tr!("Starts as"), if world.base == Base::Land { tr!("Land") } else { tr!("Ocean") }.into()),
             (tr!("Objects"), objects_text(&content.counts)),
-            (tr!("File"), tr!("{size} on this computer", size = size_text(content.file_size))),
+            (tr!("File"), match &world.afar {
+                None => tr!("{size} on this computer", size = size_text(content.file_size)),
+                Some(afar) => tr!("{size} on the computer of {host}", size = size_text(content.file_size), host = afar.host),
+            }),
             (tr!("Last change"), content.last_upload.as_ref().map_or(tr!("None").into(), |last| tr!("{when}, by {name}", when = ago_text(last.at), name = last.user_name))),
         ];
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 8.0 + 20.0 * rows.len() as f32), Sense::hover());
@@ -149,6 +156,7 @@ impl App {
     }
 
     fn changesets_panel(&mut self, ui: &mut Ui) {
+        self.follow_changesets();
         let Some(world) = &self.world else { return };
         let changesets = &world.content.changesets;
         let count = changesets.count;
@@ -205,7 +213,13 @@ impl App {
         if !state.reading.is_running() {
             // all those of today are counted beside the title
             let today = count_of_today(changesets);
-            let wanted = changesets.to_read(shown).or_else(|| changesets.to_read(today..(today + 1).min(count)));
+            let mut wanted = changesets.to_read(shown).or_else(|| changesets.to_read(today..(today + 1).min(count)));
+            let unread = state.unread.unwrap_or(count);
+            if wanted.is_none() && unread > 0 && world.session.here().is_some() {
+                // all of them, little by little: the list has no empty rows while its scrollbar is dragged
+                let first = unread.saturating_sub(MOST_CHANGESETS);
+                (wanted, state.unread) = (Some(ReadChangesets { first, count: unread - first }), Some(first));
+            }
             if wanted.is_some() && wanted != state.asked {
                 state.reading = wanted.clone().map(|wanted| world.session.ask(wanted)).unwrap_or_default();
                 state.asked = wanted;

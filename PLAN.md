@@ -4,7 +4,8 @@ Goal: **open the app, create a world, map it with rosm or JOSM, see it rendered.
 install, no scheduled jobs, no configuration file. landleft is rosm's sibling: same look, same toolkit, same
 languages (English and French), and each one knows about the other.
 
-rosm edits, landleft holds the world and draws it. landleft is **not** an editor.
+rosm edits, landleft holds the world and draws it. landleft is **not** an editor of OSM data; styles, tags and lore are
+edited here, by several people at once (3.9).
 
 The name is the OSM coastline rule: *land on the left*.
 
@@ -23,6 +24,8 @@ Status: plan, revised on 2026-12-22 after the stage 0 trials (`trials/`). No pro
 | Interface | GUI first; the same program runs from the command line | user |
 | Tags | A world can add its own tags and diverge from OSM's | user |
 | Tiles | Raster and vector, configurable style, XYZ and PBF export | user |
+| Several people | The server holds the only truth; every window is its client, also that of someone alone. No local copy. What landleft edits is live for everybody | user, 2026-12-23 |
+| Lore | Notes on the map, with properties for each type and documents in Markdown, and documents for the whole world; kept in the world file, apart from OSM data | user, 2026-12-23 |
 | Storage | One SQLite file per world | confirmed by trials, 3.1 |
 | Rendering | Our own, straight from the data; vector tiles are an output, not the base | confirmed by trials, 3.4 |
 | Drawing library | `vello_cpu`; graphics card as an option for the window | confirmed by trials, 3.4 |
@@ -337,11 +340,45 @@ Every version is kept, so nothing here needs a backup system.
 
 ### 3.8 Sharing with the group
 - By default the server only answers this computer. **"Open to my network"** is an explicit switch.
-- Roles: owner, editor, viewer. Passwords kept as SCRAM-SHA-256 does (600,000 rounds), tokens revocable, attempts limited.
+- Accounts and rights: 3.9. Passwords kept as SCRAM-SHA-256 does (600,000 rounds), tokens revocable, attempts limited.
 - **Over the internet, passwords must not travel in clear.** OAuth 2.0 only, and a login page that proves the password
   instead of sending it. No automatic certificate: it would publish the address of the house. For a rented server with a domain name:
   built-in HTTPS certificate.
 - A rented server needs no graphics card (3.4).
+
+### 3.9 Several people on one world
+What the user sees is in UI.md, section 16.
+
+```
+ window ──questions, changes──► session ──► store (world.landleft)
+        ◄──answers, news──────  │
+ alone, or the host:  the window calls the session in memory
+ a guest:             the same calls, in packets of our own over TCP; the map comes as pictures
+ rosm, JOSM:          API 0.6, unchanged
+```
+- **The server holds the only truth**, and every window is its client, also that of someone alone. A guest keeps no copy to bring back in
+  step later. The session (`crates/session`) is the only place that checks rights, and a tool does not know whether it is `Local` or `Remote`.
+- **One world, one session.** A second landleft on the same file joins the first.
+- **Rights**: an owner may do everything; a member has up to four ticks: Map, Lore, Styles, History. No groups, no rights by area: what goes
+  wrong can be undone. In the file, `role` keeps the three words of 0.1.0, and the other ticks are in a table of their own.
+- **Live documents** (notes, texts, drafts of styles, dictionary) are made of `yrs` while they are open: everybody ends with the same thing, and
+  undo takes back one's own changes only. In the world file they stay texts, written at least every second: a change is safe, and said to be, once it is there.
+- **Our packets** go through the port of HTTP: a `GET /session` with the token and `Upgrade: landleft/<version>`. Another version is refused with a sentence
+  that says which one to update. Two lines for each guest, so that a picture never holds up a letter: with 5 MB of pictures on a line of 10 Mbit/s and 60 ms, a
+  letter takes 2 s on a shared line, 62 ms on its own. No UDP: it would only help cursors, and cost a second port on the router.
+- **Cuts**: the editing stops at once and says so. The guest tries again, the host sends what is missing, and words that cannot be placed any more are shown to be
+  copied, never mixed in by themselves.
+- **The host draws the map of its guests.** Sending shapes was tried: in a dense town they weigh as much (2 to 5 MB for a window, against 0.5 to 3.6 MB), and it would be
+  a second way to draw. A draft is drawn once for all those who look from elsewhere, and once for the host's window, which then has two turns out of three.
+- **Everyone changes their own password** from the window: it is hidden with the old one and with a secret agreed by X25519 for this change alone, and the proof of the
+  old password covers all of it. Neither password travels. Tokens and the rest travel in clear without HTTPS, which is accepted: these are maps of places that do not exist.
+
+### 3.10 Lore
+What the user sees is in UI.md, section 15.
+- Notes, properties, documents and their versions are tables of the world file, made with `IF NOT EXISTS`: 0.1.0 still opens the world. They are not OSM objects, which
+  would reach rosm, the tiles and the exports, nor OSM's notes, which are threads of comments.
+- The types of notes and their properties are a table in the program: a property added there converts nothing.
+- Markdown is drawn by `egui_commonmark`. No picture or link of a text is fetched or opened by itself.
 
 ---
 
@@ -387,6 +424,7 @@ landleft/
               sea included): what is drawn follows each upload in the same transaction
     map/      styles, drawing, labels, PNG and vector tiles, cache, stale areas
     server/   HTTP: API 0.6, login, tiles, presets
+    session/  what a window may ask and change, in memory or from another computer, rights, live documents
     app/      the `landleft` program: window, panels, command line
   trials/     the stage 0 trials, kept until the real code replaces them
 ```
@@ -411,6 +449,8 @@ Chosen for ease, speed, looks and freedom to customise; every line marked "trial
 | Vector tiles, archives | `fast-mvt`, `pmtiles` | to try in blocks E1 and E3 |
 | HTTP | `axum` | the usual choice; not tried |
 | Several cores | `rayon` | rosm's |
+| Live documents | `yrs` 0.26 | trial; later versions need a newer Rust |
+| Markdown | `egui_commonmark` 0.23, without what fetches pictures | made for this egui |
 | Passwords | `aws-lc-rs` | already there for HTTPS; what a page without HTTPS can compute too |
 
 Everything is Rust except SQLite, compiled into the program.

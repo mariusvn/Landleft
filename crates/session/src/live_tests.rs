@@ -264,6 +264,64 @@ fn a_cut_loses_nothing() {
 }
 
 #[test]
+fn a_long_document_goes_on_after_a_cut() {
+    let (test, host) = Test::new();
+    let key = &test.text;
+    let [mut alice, mut bob] = test.accounts.map(|account| Window::new(&host, Identity::Account(account), &[key]));
+    alice.write(key, 0, 0, &"Une longue histoire 🏰. ".repeat(3000));
+    alice.until(|alice| alice.documents.unsafe_changes() == 0);
+    bob.until(|bob| bob.text(key).starts_with("Une longue"));
+    alice.documents.open(key).unwrap().end_step();
+    // what she says no longer arrives
+    alice.write(key, 0, 0, "One. ");
+    drop(alice.documents.outgoing());
+    bob.write(key, 0, 3, "Bob. ");
+    bob.until(|bob| bob.documents.unsafe_changes() == 0);
+    alice.session = Session::Here(host.join(Identity::Account(test.accounts[0]), || ()));
+    alice.documents.start_again();
+    // she goes on while the document opens again
+    alice.write(key, 5, 0, "Two. ");
+    alice.frame();
+    alice.write(key, 10, 0, "Three. ");
+    alice.until(|alice| alice.documents.unsafe_changes() == 0);
+    let text = alice.text(key);
+    assert!(["One. Two. Three. ", "Bob. "].iter().all(|words| text.matches(words).count() == 1), "{:?}", text.chars().take(80).collect::<String>());
+    assert!(alice.documents.take_unsent().is_empty() && alice.news.iter().all(|news| !matches!(news, News::Refused { .. })));
+    bob.until(|bob| bob.text(key) == text);
+    assert_eq!(alice.documents.undo(None).as_ref(), Some(key));
+    assert!(!alice.text(key).contains("Three. "));
+}
+
+#[test]
+fn a_document_that_everybody_closed_is_let_go() {
+    let (test, host) = Test::new();
+    let key = &test.text;
+    let [mut alice, mut bob] = test.accounts.map(|account| Window::new(&host, Identity::Account(account), &[key]));
+    let number = |window: &mut Window| window.documents.open(key).unwrap().number();
+    let close = |window: &mut Window| {
+        window.shown.clear();
+        (0..3).for_each(|_| window.frame());
+    };
+    let open = |window: &mut Window| {
+        window.shown.push(key.clone());
+        window.until(|window| window.is_open());
+    };
+    let first = number(&mut alice);
+    close(&mut bob);
+    open(&mut bob);
+    assert_eq!(number(&mut bob), first, "alice still has it");
+    close(&mut bob);
+    close(&mut alice);
+    open(&mut bob);
+    let second = number(&mut bob);
+    assert_ne!(second, first);
+    // whoever is cut may come back
+    drop(bob);
+    open(&mut alice);
+    assert_eq!(number(&mut alice), second);
+}
+
+#[test]
 fn undo_follows_what_was_done() {
     let (test, host) = Test::new();
     let (note, text) = (&test.note, &test.text);

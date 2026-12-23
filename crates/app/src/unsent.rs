@@ -6,6 +6,7 @@ use crate::reading::Reading;
 use crate::serving::Leaving;
 use crate::timeline::time_text;
 use crate::tool::Tool;
+use crate::world_styles::style_label;
 use egui::{pos2, vec2, Align2, Context, ImageSource, Key, Margin, Rect, Sense, Stroke, Ui, Vec2};
 use i18n::tr;
 use session::{read_entry, DocumentKey, Documents, LiveEntry, LoreValue, Unsent};
@@ -32,6 +33,8 @@ pub struct State {
     /// The host is to be told to write, after the last changes.
     pub must_hurry: bool,
     is_asking: bool,
+    /// Changes the host has not answered for, and that the user no longer waits for.
+    given_up: usize,
     /// Why the last writing failed, and when.
     failure: Option<(String, Instant)>,
     /// Why the host did not take the last changes.
@@ -45,6 +48,13 @@ pub struct State {
     saving: Reading<Result<PathBuf, String>>,
 }
 
+impl State {
+    /// Its dialogs are, or will be, over the window.
+    pub fn is_leaving(&self) -> bool {
+        self.leaving.is_some() || !self.lost.is_empty()
+    }
+}
+
 enum Choice {
     TryAgain,
     CopyAll,
@@ -54,7 +64,7 @@ enum Choice {
     Leave,
 }
 
-/// What is said of some words.
+/// What is said of some words. Those of a style are its whole text file: copied or saved, but not shown.
 struct Told {
     icon: ImageSource<'static>,
     label: String,
@@ -62,10 +72,46 @@ struct Told {
     words: String,
 }
 
+/// What a value of the dictionary is about, and what it says; its name is the tag, a line break, then one of those of `session::dictionary`.
+fn told_of_tag(name: &str, value: &str) -> (String, String) {
+    let (tag, part) = name.split_once('\n').unwrap_or((name, ""));
+    let (part, words) = match part {
+        "geometry" => (tr!("Drawn on"), match value {
+            "point" => tr!("Point").to_string(),
+            "line" => tr!("Line").to_string(),
+            _ => tr!("Area").to_string(),
+        }),
+        "similar_to" => (tr!("Similar to"), value.to_string()),
+        "first_zoom" => (tr!("First zoom"), value.to_string()),
+        "description" => (tr!("Description"), value.to_string()),
+        "hidden" => return (tag.into(), tr!("Hide it from editors").into()),
+        // the key of each, then its kind
+        "fields" => (tr!("Fields to fill in"), value.split('\n').step_by(2).collect::<Vec<_>>().join(", ")),
+        _ => match part.strip_prefix("name/") {
+            Some(language) => return (format!("{tag} {} ({language})", tr!("Name")), value.into()),
+            // of a later version of this program
+            None => return (tag.into(), value.into()),
+        },
+    };
+    (format!("{tag} {part}"), words)
+}
+
 fn told(unsent: &Unsent) -> Told {
-    let title = if unsent.title.trim().is_empty() { tr!("Untitled") } else { unsent.title.trim() };
+    if let DocumentKey::Draft(_) = unsent.document {
+        let label = tr!("Changes to the style {name}", name = style_label(&unsent.title));
+        return Told { icon: icon!("list"), label, time: time_text(unsent.at), words: unsent.words.clone() };
+    }
+    let title = match &unsent.document {
+        DocumentKey::Dictionary => tr!("Dictionary"),
+        _ if unsent.title.trim().is_empty() => tr!("Untitled"),
+        _ => unsent.title.trim(),
+    };
     let (part, words) = match unsent.entry.as_ref().map(|name| read_entry(name, &unsent.words)) {
         None => (None, unsent.words.clone()),
+        Some(LiveEntry::Other) if unsent.document == DocumentKey::Dictionary => {
+            let (part, words) = told_of_tag(unsent.entry.as_deref().unwrap_or_default(), &unsent.words);
+            (Some(part), words)
+        }
         Some(LiveEntry::Name(name)) => (Some(tr!("Name").to_string()), name),
         Some(LiveEntry::Kind(kind)) => (Some(tr!("Type").into()), i18n::translate(lore_kind(&kind).name).into()),
         Some(LiveEntry::Spot(lat, lon)) => (Some(tr!("Position").into()), {
@@ -76,7 +122,7 @@ fn told(unsent: &Unsent) -> Told {
         Some(LiveEntry::Property(name, LoreValue::Link(note))) => (Some(property_name(&name).into()), format!("{} {note}", tr!("Note"))),
         Some(LiveEntry::Title(title)) => (Some(tr!("Title").into()), title),
         Some(LiveEntry::Date(date)) => (Some(tr!("Date").into()), date),
-        Some(LiveEntry::Other) => (unsent.entry.clone(), unsent.words.clone()),
+        Some(LiveEntry::Other) => (None, unsent.words.clone()),
     };
     let label = part.map_or_else(|| title.to_string(), |part| tr!("{title}: {part}", title = title, part = part.to_lowercase()));
     let icon = if let DocumentKey::Note(_) = unsent.document { icon!("pin") } else { icon!("list") };
@@ -111,13 +157,22 @@ impl App {
         }
     }
 
-    /// Ok: every word of this window is in the world file, and none has to be copied. Otherwise they are written at once, and `leaving` is done
-    /// afterwards, unless the user stays.
+    /// Of a guest: the host may have made them or not. Those of the host itself are waited for when the world closes.
+    pub fn unanswered_changes(&self) -> usize {
+        self.world.as_ref().filter(|_| self.is_guest()).map_or(0, |world| world.session.unanswered_changes())
+    }
+
+    fn is_all_kept(&self) -> bool {
+        self.live.unsafe_changes() == 0 && self.unanswered_changes() <= self.tools.unsent.given_up
+    }
+
+    /// Ok: every word of this window is in the world file, nothing it asked for is without an answer, and nothing has to be copied. Otherwise
+    /// the words are written at once, and `leaving` is done afterwards, unless the user stays.
     pub fn wait_for_words(&mut self, leaving: Leaving) -> Result<(), ()> {
-        let state = &mut self.tools.unsent;
-        if self.live.unsafe_changes() == 0 && state.lost.is_empty() {
+        if self.is_all_kept() && self.tools.unsent.lost.is_empty() {
             return Ok(());
         }
+        let state = &mut self.tools.unsent;
         state.leaving = Some((leaving, Instant::now()));
         state.must_hurry = true;
         Err(())
@@ -148,14 +203,17 @@ impl App {
         if !came.is_empty() {
             let why = match self.tools.unsent.refusal.take() {
                 Some(reason) => tr!("Your last changes were not taken: {reason}. Copy or save what you want to keep.", reason = reason),
-                None => tr!("This was made again from the world file meanwhile, and these words had not arrived. Copy or save what you want to keep.").into(),
+                None if self.is_guest() => tr!("{host} has started this world again, and these words had not arrived. Copy or save what you want to keep.", host = self.host()),
+                None => tr!("landleft read the world file again before your last words arrived. Copy or save what you want to keep.").into(),
             };
             self.show_unsent(why, came);
         }
         if !self.tools.unsent.lost.is_empty() {
             return self.lost_dialog(ctx);
         }
-        let is_written = self.live.unsafe_changes() == 0;
+        // answers that came since
+        self.tools.unsent.given_up = self.tools.unsent.given_up.min(self.unanswered_changes());
+        let (is_written, is_cut) = (self.is_all_kept(), self.line_refusal().is_some());
         let state = &mut self.tools.unsent;
         if is_written {
             state.is_asking = false;
@@ -166,7 +224,7 @@ impl App {
         }
         let Some(since) = state.leaving.as_ref().map(|leaving| leaving.1) else { return };
         let has_failed = state.failure.as_ref().is_some_and(|failure| failure.1 > since);
-        state.is_asking |= has_failed || since.elapsed() >= PATIENCE;
+        state.is_asking |= has_failed || is_cut || since.elapsed() >= PATIENCE;
         if state.is_asking {
             self.unwritten_dialog(ctx, has_failed);
         } else {
@@ -178,8 +236,20 @@ impl App {
     fn unwritten_dialog(&mut self, ctx: &Context, has_failed: bool) {
         let unsent = self.live.unsafe_words();
         let why = match &self.tools.unsent.failure {
+            _ if self.line_refusal().is_some() => tr!("These words have not reached {host}: the connection is lost. Copy or save what you want to keep.", host = self.host()),
             Some((error, _)) => tr!("The world file cannot be written: {error}. Copy or save what you want to keep, or try again.", error = error),
             None => tr!("The world file is busy, after a large upload for instance. landleft goes on as soon as your words are in it.").into(),
+        };
+        let why = match self.unanswered_changes() {
+            0 => why,
+            _ => {
+                let unknown = if self.line_refusal().is_some() {
+                    tr!("The connection was lost before {host} answered: your last change may have been made or not. Look once you are back.", host = self.host())
+                } else {
+                    tr!("{host} has not answered yet: your last change may have been made or not. landleft goes on as soon as the answer comes.", host = self.host())
+                };
+                if unsent.is_empty() { unknown } else { format!("{why}\n{unknown}") }
+            }
         };
         let header = DialogHeader::new(tr!("What you wrote is not saved yet")).icon(icon!("warning"), theme::WARN);
         let (choice, x_clicked) = dialog::modal(ctx, "unwritten", 460.0, header, |ui| {
@@ -203,6 +273,7 @@ impl App {
             }
             Some(Choice::Leave) => {
                 self.live = Documents::default();
+                self.tools.unsent.given_up = self.unanswered_changes();
                 ctx.request_repaint();
             }
             Some(choice) => self.keep(ctx, &unsent, &choice),
@@ -279,7 +350,8 @@ fn words(ui: &mut Ui, why: &str, unsent: &[Unsent]) -> Option<Choice> {
         }
         egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
             dialog::list_box(ui, |ui| {
-                for (i, told) in unsent.iter().map(told).enumerate() {
+                for (i, unsent) in unsent.iter().enumerate() {
+                    let told = told(unsent);
                     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::hover());
                     if i > 0 {
                         ui.painter().hline(rect.x_range(), rect.top() + 0.5, Stroke::new(1.0_f32, theme::BORDER));
@@ -292,6 +364,9 @@ fn words(ui: &mut Ui, why: &str, unsent: &[Unsent]) -> Option<Choice> {
                     icons::paint(ui, told.icon, pos2(rect.left() + 15.0, middle), 14.0, dialog::ICON_BLUE);
                     let time = ui.painter().text(pos2(button.left() - 6.0, middle), Align2::RIGHT_CENTER, &told.time, body_font(), theme::WEAK);
                     fit_text(ui, pos2(rect.left() + 30.0, middle), &told.label, body_font(), theme::TEXT, time.left() - rect.left() - 38.0);
+                    if let DocumentKey::Draft(_) = unsent.document {
+                        continue;
+                    }
                     egui::Frame::NONE.inner_margin(Margin { left: 30, right: 34, top: 0, bottom: 8 }).show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         let mut shown: String = told.words.trim().chars().take(SHOWN).collect();
@@ -322,9 +397,15 @@ mod tests {
             unsent(DocumentKey::Note(2), "Old Bridge", Some("property/architect"), "text Josse Aubrac", ""),
             unsent(DocumentKey::Note(2), "Old Bridge", Some("spot"), "434100000 37000000", ""),
             unsent(DocumentKey::Note(3), " ", Some("later"), "?", ""),
+            unsent(DocumentKey::Dictionary, "", Some("place=quay\ndescription"), "Stone", ""),
+            unsent(DocumentKey::Dictionary, "", Some("place=quay\ngeometry"), "line", ""),
+            unsent(DocumentKey::Dictionary, "", Some("place=quay\nname/fr"), "Quai", ""),
+            unsent(DocumentKey::Dictionary, "", Some("place=quay\nfields"), "depth\nnumber\nowner\ntext", ""),
+            unsent(DocumentKey::Draft("night-2".into()), "Night 2", None, "style Night 2\n", ""),
         ];
         let labels: Vec<(String, String)> = all.iter().map(told).map(|told| (told.label, told.words)).collect();
-        let expected = [("History", "in 1904"), ("Old Bridge: architect", "Josse Aubrac"), ("Old Bridge: position", "43.410000, 3.700000"), ("Untitled: later", "?")];
+        let expected = [("History", "in 1904"), ("Old Bridge: architect", "Josse Aubrac"), ("Old Bridge: position", "43.410000, 3.700000"), ("Untitled", "?"), ("Dictionary: place=quay description", "Stone"),
+            ("Dictionary: place=quay drawn on", "Line"), ("Dictionary: place=quay name (fr)", "Quai"), ("Dictionary: place=quay fields to fill in", "depth, owner"), ("Changes to the style Night 2", "style Night 2\n")];
         assert_eq!(labels, expected.map(|(label, words)| (label.to_string(), words.to_string())));
         assert_eq!(as_file(&all[..2]), "# History\n\nThe ferry left in 1904.\n\n# Old Bridge: architect\n\nJosse Aubrac\n");
     }

@@ -1,8 +1,8 @@
 //! What happened to a world: its uploads and changesets, undoing them, its restore points; and how windows learn that it changed.
 
 use crate::geometry::{corners, from_place, MapSpot};
-use crate::host::{Change, Host, Question};
-use crate::live::{News, Shared};
+use crate::host::{Change, Host, Question, Telling};
+use crate::live::{LongWork, News, Shared};
 use crate::outline::{lighten, Outline};
 use crate::right::Refusal;
 use crate::wire::wire;
@@ -16,6 +16,7 @@ impl Host {
     /// Once, where the world opens: all windows are told of what changes in it, whoever does it.
     pub fn follow(self: &Arc<Host>, tiles: &Arc<Tiles>) {
         let _ = self.tiles.set(Arc::downgrade(tiles));
+        self.keeper.follow(tiles);
         let host = Arc::downgrade(self);
         tiles.on_change(move |change| host.upgrade().inspect(|host| host.tell(News::WorldChanged(change.clone()))).is_some());
     }
@@ -388,6 +389,11 @@ impl Change for ApplyUndo {
         let comment: String = self.comment.chars().take(store::MAX_TEXT).collect();
         edit.apply_undo(by.id, &undo, &comment)?;
         Ok(true)
+    }
+
+    fn make_telling(self, host: &Host, edit: &mut Edit, by: &User) -> Result<bool, Refusal> {
+        let _telling = Telling::start(host, by, LongWork::Undo);
+        self.make(edit, by)
     }
 
     fn committed(host: &Host, is_done: &bool) {

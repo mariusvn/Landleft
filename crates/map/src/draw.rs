@@ -81,9 +81,17 @@ impl Scale {
     }
 
     fn dash(self, dash: &[f64]) -> Vec<f64> {
+        let sum: f64 = dash.iter().sum();
+        let shortest = SHORTEST_DASH * dash.len() as f64;
+        if sum > 0.0 && sum * self.pixels < shortest {
+            return dash.iter().map(|length| length / sum * shortest).collect();
+        }
         dash.iter().map(|length| length * self.pixels).collect()
     }
 }
+
+/// Pixels, on average: nobody sees shorter ones, and a line would have millions of them.
+const SHORTEST_DASH: f64 = 0.5;
 
 /// Lines are not drawn thinner, but paler.
 const THINNEST: f64 = 0.6;
@@ -643,4 +651,18 @@ pub(crate) fn icon_of(icons: &Icons, icon: &Icon, shape: &Shape) -> Option<(Arc<
         return Some((icons.get(&icon.name)?, 1.0));
     }
     icons.of_shape(shape).map(|drawing| (drawing, 1.0)).or_else(|| (shape.geometry == Geometry::Point).then(|| icons.get("shape/dot").map(|dot| (dot, 0.4))).flatten())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dashes_too_short_to_be_seen_are_not_counted_by_millions() {
+        let scale = Scale { zoom: 14, pixels: 2.0 };
+        assert_eq!(scale.dash(&[6.0, 2.0]), [12.0, 4.0]);
+        assert_eq!(scale.dash(&[0.0, 0.5]), [0.0, 1.0], "dots");
+        assert_eq!(scale.dash(&[0.00001, 0.00001]), [0.5, 0.5]);
+        assert_eq!(scale.dash(&[1e-310, 0.0]), [1.0, 0.0]);
+    }
 }

@@ -19,6 +19,7 @@ mod bad_line;
 mod check;
 mod content;
 mod copy;
+mod dictionary;
 mod documents;
 mod failures;
 pub mod geometry;
@@ -35,14 +36,21 @@ mod login;
 mod objects;
 mod outline;
 mod password;
+mod problems;
+mod properties;
 mod reaching;
 mod remote;
 mod lore;
+mod map_picture;
+mod maps;
 mod right;
 mod saved_views;
 pub mod scram;
+mod search;
 mod session;
 mod shape;
+mod style_tools;
+mod styles;
 mod tickets;
 mod windows;
 pub mod wire;
@@ -52,6 +60,7 @@ pub use accounts::{ChangeAccount, ReadAccounts};
 pub use asking::Travels;
 pub use content::{read_entry, LiveEntry, LiveNote, LiveText, LoreValue};
 pub use copy::{LiveCopy, Move, Unsent};
+pub use dictionary::{read_tag, tag_text, ApplyDictionary, CorrectTag, DictionaryReport, ReadDictionary};
 pub use documents::Documents;
 pub use failures::{Failures, Source, WrongPassword};
 pub use guests::{protocol, Guests, LineKind, Seat, LINE, RECEIVED, SITTING, WORLD};
@@ -60,12 +69,16 @@ pub use history::{
     WorldContent, MOST_CHANGESETS,
 };
 pub use host::{Change, Host, Identity, Person, Question};
-pub use live::{Again, Cursor, DocumentKey, Myself, News, Opened, Place, Present, Say, Shared, Spot};
+pub use live::{Again, Applying, Cursor, DocumentKey, LongWork, Myself, News, Opened, Place, Present, Say, Shared, Spot};
 pub use local::{Asked, Local};
 pub use login::{Login, LoginFailure};
+pub use map_picture::{DrawMapPicture, DrawMapPreview};
+pub use maps::{WantedTiles, MAPS};
 pub use objects::{level_of, said_name, shapes_near, Difference, Extent, FindNear, NearShape, ObjectDetails, ObjectVersion, Parent, ReadObject, VersionMade, FARTHEST};
 pub use outline::{Outline, MOST_PLACES_FROM_AFAR};
 pub use password::{new_password, NewPassword, PasswordOffer, WINDOW_PURPOSE};
+pub use problems::{CutArea, LooseCoast, Problems, ReadProblems, MOST_PROBLEMS};
+pub use properties::{Properties, ReadProperties, SetProperties};
 pub use reaching::{Address, Refused};
 pub use remote::{Connection, Over, Remote};
 pub use lore::{
@@ -73,8 +86,11 @@ pub use lore::{
     MOST_LORE_HITS,
 };
 pub use right::{may, right_name, Refusal};
-pub use saved_views::{DrawSavedView, FindSights, KeepSavedViews, ReadSavedViews, SAVED_VIEW_PICTURE};
+pub use saved_views::{ChangeSavedViews, DrawSavedView, FindSights, ReadSavedViews, SavedViewChange, SAVED_VIEW_PICTURE};
+pub use search::{FindObjects, FoundObject, Wanted, MOST_HITS};
 pub use session::Session;
+pub use style_tools::{selectors, FindRuleOutline, FindRulesUsed, FindUnder, ReadFontFamilies, SeenPart, Under};
+pub use styles::{free_name, styles_of, AddStyle, PublishStyle, ReadPublication, ReadStyles, RemoveStyle, SharedStyle, ShowStyle, Styles};
 pub use tickets::Tickets;
 
 use std::sync::{Mutex, MutexGuard, PoisonError};

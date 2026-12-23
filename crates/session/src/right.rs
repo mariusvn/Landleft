@@ -32,6 +32,8 @@ pub enum Refusal {
     WrongPassword(WrongPassword),
     /// What a new password was made for is no longer there.
     Expired,
+    /// What it was about left the world meanwhile.
+    Gone,
     /// What went wrong, in words for the window.
     Failed(String),
 }
@@ -46,6 +48,7 @@ impl std::fmt::Display for Refusal {
             Refusal::WrongPassword(WrongPassword::Wrong) => f.write_str(tr!("This is not your old password")),
             Refusal::WrongPassword(WrongPassword::Wait(seconds)) => f.write_str(&tr!("Too many wrong passwords. Try again in {seconds} seconds.", seconds = *seconds)),
             Refusal::Expired => f.write_str(tr!("This took too long, or your password has just changed elsewhere: try again")),
+            Refusal::Gone => f.write_str(tr!("this is no longer in the world")),
             Refusal::Failed(what) => f.write_str(what),
         }
     }

@@ -96,17 +96,6 @@ impl Layout {
     }
 }
 
-/// Those that ask the session, wherever the world is. The others still read the world file by themselves: a guest has to wait for them.
-const FOR_GUESTS: [Panel; 4] = [Panel::SavedViews, Panel::Lore, Panel::Note, Panel::Chronicle];
-
-impl App {
-    /// What fills a panel. None: nothing can for now.
-    fn tool_of(&self, panel: Panel) -> Option<&'static Tool> {
-        let is_ready = self.world.is_some() && (!self.is_guest() || FOR_GUESTS.contains(&panel));
-        Tool::of_panel(panel).filter(|_| is_ready)
-    }
-}
-
 impl PanelHost for App {
     fn panels(&mut self) -> &mut Panels {
         &mut self.layouts[self.layout as usize]
@@ -117,17 +106,17 @@ impl PanelHost for App {
     }
 
     fn panel_note(&self, panel: PanelId) -> String {
-        self.tool_of(ALL[panel]).map(|tool| (tool.note)(self, ALL[panel])).unwrap_or_default()
+        Tool::of_panel(ALL[panel]).filter(|_| self.world.is_some()).map(|tool| (tool.note)(self, ALL[panel])).unwrap_or_default()
     }
 
     fn panel_footer(&mut self, ui: &mut Ui, panel: PanelId) {
-        if self.panel_footer_height(panel) > 0.0 && let Some(tool) = self.tool_of(ALL[panel]) {
+        if self.panel_footer_height(panel) > 0.0 && let Some(tool) = Tool::of_panel(ALL[panel]) {
             panels::button_bar(ui, |ui| (tool.footer)(self, ui, ALL[panel]));
         }
     }
 
     fn panel_footer_height(&self, panel: PanelId) -> f32 {
-        let has_footer = self.tool_of(ALL[panel]).is_some_and(|tool| tool.footers.contains(&ALL[panel]));
+        let has_footer = self.world.is_some() && Tool::of_panel(ALL[panel]).is_some_and(|tool| tool.footers.contains(&ALL[panel]));
         if has_footer { panels::BAR_HEIGHT } else { 0.0 }
     }
 
@@ -135,7 +124,7 @@ impl PanelHost for App {
         if self.world.is_none() {
             return panels::message(ui, tr!("No world open"));
         }
-        match self.tool_of(ALL[panel]) {
+        match Tool::of_panel(ALL[panel]) {
             Some(tool) => (tool.panel)(self, ui, ALL[panel]),
             None => panels::message(ui, tr!("Not available yet")),
         }

@@ -136,7 +136,7 @@ one with the arrow keys, `Esc` comes back to the starting view.
 
 ### 4.1 Working safely: draft and published *(new)*
 Friends receive the tiles of this server, so a half-finished style must not reach them.
-- Every change is a **draft**, visible at once in this window only.
+- Every change is a **draft**, which the friends who receive the tiles do not see (16.5: whoever works on this world with you does).
 - **Publish** makes it the served style; the tiles are redrawn as they are asked for.
 - An amber "Unpublished changes" sits beside the style's name, with Compare, Publish and Discard.
 - Each publication is kept: an older one can be looked at and taken back.
@@ -203,6 +203,11 @@ follows each save. An error keeps the last good style and gives the line in Prob
   (opens the Rule panel), description.
 - **New tag** asks for three things only: the tag, its name, what it is similar to. The rest is optional.
 - "Not in the dictionary" lists the tags found in the data and unknown here, each with *Add* and *It is a mistake for…*.
+- **What is typed is kept at once, but nothing follows it** until **Apply**: the map, the editors and Problems still have the dictionary
+  that was applied last. The window says in amber that something is left to apply, also after the world was closed and opened again.
+- **Apply** makes it the world's in one change. In a large world the map may be prepared again for half a minute, during which uploads wait:
+  the window goes on working and says how far it is. **Discard Changes** goes back to what is applied; `Ctrl+Z` takes it back.
+- *It is a mistake for…* does not wait for Apply: it is a changeset like any other, and needs the right Map.
 - A line recalls that editors see the changes when they reload the presets, with the address to copy.
 
 ---
@@ -376,8 +381,8 @@ The type decides which properties are offered. All may stay empty; an empty one 
 | **District** | town · built from, to · character |
 | **Building or monument** | use · built · architect · state (standing, ruined, gone) |
 | **Road or railway** | from · to · opened · closed · run by |
-| **Nature** (river, mountain, forest…) | kind · height or length · where its name comes from |
-| **Event** | from · to · **what it changed on the map** |
+| **Nature** (river, mountain, forest…) | kind · height or length · origin of its name |
+| **Event** | from · to · **effect on the map** |
 | **Other** | none |
 
 - A property is a text, a number, a year, a choice or a **link** to another note: "part of: *Vallmoure*" goes there with a click, and that
@@ -429,7 +434,8 @@ landleft shows in every window while it is being changed.
   in Users.
 - **File → Join a World…**: paste the address. The browser opens to log in, once; then the world opens. It comes back among the recent
   worlds, with the name of its host.
-- A world already open in another landleft of the same computer is joined too, instead of being opened twice.
+- A world already open in another landleft of the same computer is joined too, instead of being opened twice. The server of the
+  first must be running; otherwise the second says so.
 
 ### 16.2 What each one may do
 
@@ -447,6 +453,9 @@ A tick applies at once, also to somebody who is there. World Properties are for 
 
 What one may not do is greyed out and its tooltip says why ("Ask *owner* for the right Styles"). What only makes sense on the host's
 computer (users, server, notification area, export of the whole world) is not shown to guests.
+
+Without the right Styles, the Style, Rule and Palette panels still show everything, greyed out where it would be changed, and the style picker
+works. Which style a window shows is its own choice, and needs no right.
 
 **Server → Change My Password…**: the old one, the new one twice. Every other program of this person, rosm and JOSM included, asks to log
 in again; the dialog says so before. Whoever forgot theirs asks the owner, who gives a new one in Users.
@@ -473,13 +482,24 @@ letter, for it covers the line above, and comes back under the pointer.
 - **A document**: letters appear as they are typed, for everybody. **A note**: its properties and its spot too.
 - **A style**: a slider, a colour, a rule that moves: the others see it move, and the map follows, drawn by the host,
   for those who look at that draft.
-- **The dictionary**: what is typed shows to the others, and **Apply** makes it the world's, since the map may be drawn again for long.
+- **The dictionary**: what is typed shows to the others, and **Apply** makes it the world's, since the map may be drawn again for long. It
+  applies what the window shows, whoever typed it; the others see who applies and how far it is. Two people who write in two places of the
+  same entry both keep what they wrote.
+- **What makes uploads wait** for more than a second (applying the dictionary, correcting a tag everywhere, undoing) is told in everybody's
+  status bar, with the name of whoever does it.
+- **World Properties** only writes what was changed in the dialog.
+- **Saved views**: each one added, renamed or removed is a change of its own. Two people who add one at the same moment both find it.
 - **Undo** takes back one's own changes, never those of somebody else.
 - On the same setting at the same instant, the last one wins, in every window.
 
 ### 16.5 One draft for each style
 A style has one draft, which everybody works on. **Publish** gives all of it to the friends who look at the map, as today; if somebody else
-has changed it since the last publication, the button says who first. To try things alone: **New from This One…**.
+has changed it since the last publication, the button says who first. So do **Discard** and **Take Back a Publication**, which take their changes
+away too. Changes that are published without being asked (4.1) wait for a click as long as somebody else's are among them.
+To try things alone: **New from This One…**.
+
+**The text file** (4.6) follows what its own window changes, not the others: an editor would write over it. A save only changes what it says
+anew, so that nobody loses anything.
 
 **Copy Draft Address**, in the Style menu, gives the tiles of the draft (`/tiles/atlas/draft/{z}/{x}/{y}.png`), to have it as a
 background in rosm or JOSM. They ask who one is, like the rest of a private world.

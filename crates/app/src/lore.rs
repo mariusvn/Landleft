@@ -202,7 +202,7 @@ fn set_property(note: &mut LiveNote, word: String, value: Option<LoreValue>) {
 }
 
 /// A sentence that lives as long as the program, as the tooltips of the actions must. There are only a few: one for each owner.
-fn lasting(sentence: String) -> &'static str {
+pub fn lasting(sentence: String) -> &'static str {
     static SAID: Mutex<BTreeSet<&'static str>> = Mutex::new(BTreeSet::new());
     let mut said = SAID.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some(&known) = said.get(sentence.as_str()) {
@@ -555,7 +555,8 @@ impl App {
                         self.open_lore(note, Some(id));
                     }
                 }
-                None => {}
+                // `undo(None)` is only about the lore
+                Some(DocumentKey::Draft(_) | DocumentKey::Dictionary) | None => {}
             }
             return;
         };

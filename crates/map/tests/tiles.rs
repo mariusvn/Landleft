@@ -1,6 +1,6 @@
 //! From an upload to the picture that shows it, and what is kept meanwhile.
 
-use map::{Block, Fonts, Icons, Style, TileLimits, Tiles};
+use map::{Block, Fonts, Icons, MapLook, Style, TileId, TileLimits, TileNews, Tiles, Viewer};
 use std::path::Path;
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::Arc;
@@ -413,4 +413,155 @@ fn another_engine_only_draws_for_the_window() {
     let seen = see();
     tiles.draw_window_with(None);
     assert!(see() == seen && seen != usual && tiles.png(16, 32768, 32767, 1).unwrap() == drawn);
+}
+
+/// A map on another computer.
+struct FarMap {
+    viewer: Viewer,
+    news: Receiver<()>,
+    lists: u64,
+}
+
+impl FarMap {
+    fn new(tiles: &Tiles) -> FarMap {
+        let (told, news) = channel();
+        FarMap { viewer: tiles.viewer(move || told.send(()).unwrap_or_default()), news, lists: 0 }
+    }
+
+    fn want(&mut self, look: &MapLook, tiles: &[(TileId, Option<u64>)]) -> bool {
+        self.lists += 1;
+        self.viewer.want(self.lists, look, 1, tiles).unwrap()
+    }
+
+    /// The next tile whose picture is no longer about to change.
+    fn next(&self) -> TileNews {
+        loop {
+            match self.viewer.next() {
+                Some(news) if news.is_current => return news,
+                Some(_) => {}
+                None => self.news.recv_timeout(LONG).unwrap(),
+            }
+        }
+    }
+
+    fn is_quiet(&self) -> bool {
+        std::thread::sleep(Duration::from_millis(300));
+        self.viewer.next().is_none()
+    }
+}
+
+fn tile(x: u32) -> TileId {
+    TileId { zoom: 16, x, y: 32767 }
+}
+
+fn look(style: &str, is_draft: bool, at: Option<store::Revision>) -> MapLook {
+    MapLook { style: style.into(), is_draft, at }
+}
+
+#[test]
+fn a_far_away_map_is_given_what_changes() {
+    let directory = tempfile::tempdir().unwrap();
+    let world = new_world(directory.path());
+    build(&world, 1, 0, 0);
+    let tiles = tiles(&world, TileLimits::default());
+    let png = |id: TileId| tiles.png(id.zoom, id.x, id.y, 1).unwrap().to_vec();
+    let mut map = FarMap::new(&tiles);
+    let (near, beside, far) = (tile(32768), tile(32769), tile(100));
+    let screen = [(near, None), (beside, None), (far, None), (TileId { zoom: 3, x: 8, y: 0 }, None)];
+    assert!(!map.want(&look("none", false, None), &screen) && map.want(&look("atlas", false, None), &screen));
+    let mut first = [map.next(), map.next(), map.next()];
+    first.sort_by_key(|news| [near, beside, far].iter().position(|id| *id == news.tile));
+    for (news, id) in first.iter().zip([near, beside, far]) {
+        assert!(news.tile == id && news.list == 2 && news.png == Some(png(id)));
+    }
+    // the map moves: nothing is said again of what stays, and what comes is not sent to those who have it
+    let known = first[1].version;
+    map.want(&look("atlas", false, None), &[(near, None)]);
+    assert!(map.is_quiet());
+    map.want(&look("atlas", false, None), &[(near, None), (beside, Some(known))]);
+    let again = map.next();
+    assert_eq!((again.tile, again.version, again.png), (beside, known, None));
+
+    // a building on one of the two: the other one is drawn again too, but it is the same
+    build(&world, 2, 0, 70_000);
+    tiles.world_changed().unwrap();
+    let changed = map.next();
+    assert!(changed.tile == beside && changed.version != known && changed.png == Some(png(beside)) && map.is_quiet());
+    // as it was before
+    let before = map.want(&look("atlas", false, Some(2)), &[(beside, Some(changed.version))]).then(|| map.next()).unwrap();
+    assert_eq!((before.tile, before.version, before.png.is_some()), (beside, known, true));
+    map.want(&look("atlas", false, None), &[(beside, Some(known))]);
+    assert_eq!(map.next().version, changed.version);
+
+    // nobody looks any more
+    map.want(&look("atlas", false, None), &[]);
+    let drawn = tiles.usage().drawn;
+    build(&world, 3, 0, 80_000);
+    tiles.world_changed().unwrap();
+    assert!(map.is_quiet() && tiles.usage().drawn == drawn);
+}
+
+#[test]
+fn a_slow_line_does_not_fill_the_memory() {
+    let directory = tempfile::tempdir().unwrap();
+    let world = new_world(directory.path());
+    let one = 2048 * 2048 * 4;
+    let tiles = tiles(&world, TileLimits { memory: one, ..Default::default() });
+    let mut map = FarMap::new(&tiles);
+    // each in its own block
+    let screen: Vec<_> = (0..20).map(|x| (tile(x * 8), None)).collect();
+    map.want(&look("atlas", false, None), &screen);
+    std::thread::sleep(Duration::from_millis(500));
+    // a few, and those that were being drawn
+    assert!(tiles.usage().memory <= (4 + TileLimits::default().cores as u64) * one, "{:?}", tiles.usage());
+    let given: Vec<TileNews> = (0..20).map(|_| map.next()).collect();
+    assert!(screen.iter().all(|(id, _)| given.iter().any(|news| news.tile == *id)));
+    // what was given is not drawn again because it left the memory
+    let drawn = tiles.usage().drawn;
+    assert!(map.is_quiet() && tiles.usage().drawn == drawn);
+}
+
+#[test]
+fn a_draft_is_drawn_for_those_who_look() {
+    let directory = tempfile::tempdir().unwrap();
+    let world = new_world(directory.path());
+    build(&world, 1, 0, 0);
+    let mut edit = world.write().unwrap();
+    edit.set_style_draft("atlas", Some(&Style::night().to_string())).unwrap();
+    edit.commit().unwrap();
+    let tiles = Tiles::new(world.clone(), None, Fonts::new(), Icons::default()).unwrap();
+    // the building ends there: some of the ground shows
+    let beside = tile(32769);
+    let published = |style: &str| {
+        let (tell, told) = channel();
+        let _asked = tiles.ask_png(style, beside.zoom, beside.x, beside.y, 1, move |png| tell.send(png.unwrap()).unwrap_or_default()).unwrap();
+        told.recv_timeout(LONG).unwrap().to_vec()
+    };
+    assert!(!tiles.wants_draft("atlas"), "alone, there is none");
+    let mut map = FarMap::new(&tiles);
+    let draft = look("atlas", true, None);
+    assert!(!map.want(&look("none", true, None), &[(beside, None)]));
+    assert!(map.want(&draft, &[(beside, None)]));
+    assert_eq!(map.next().png, Some(published("night")));
+
+    // a slider: some steps are skipped, never the last one
+    let mut style = Style::night();
+    for level in 0..60 {
+        // not `Style::land`: the rule for the ground covers it
+        style.palette.iter_mut().find(|swatch| swatch.name == "land").unwrap().rgb = [level * 4; 3];
+        tiles.show_draft("atlas", Some(style.entries()));
+        std::thread::sleep(Duration::from_millis(3));
+    }
+    let last = Tiles::new(world.clone(), style.clone(), Fonts::new(), Icons::default()).unwrap().png(beside.zoom, beside.x, beside.y, 1).unwrap().to_vec();
+    while map.next().png.as_ref() != Some(&last) {}
+    assert!(map.is_quiet());
+    // back to what is published: its own pictures serve
+    published("atlas");
+    let drawn = tiles.usage().drawn;
+    tiles.show_draft("atlas", Some(Style::atlas().entries()));
+    assert_eq!(map.next().png, Some(published("atlas")));
+    assert_eq!(tiles.usage().drawn, drawn);
+    // its style left the world
+    tiles.show_draft("atlas", None);
+    assert!(map.is_quiet() && !tiles.wants_draft("atlas"));
 }

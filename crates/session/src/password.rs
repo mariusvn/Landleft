@@ -246,7 +246,7 @@ mod tests {
         for secret in [OLD.as_bytes(), NEW.as_bytes(), &old_key, &new_key] {
             assert!(!contains(&sent, secret));
         }
-        // someone who listened and knows the old password: what the plan first hid the key with gives nothing
+        // someone who listened and knows the old password: hiding the key with the old one alone would give it to them
         let guess = scram::sign(&old_key, &[FOR_KEY, offer.number.as_bytes(), b"\n"].concat());
         assert_ne!(scram::xor(&new.hidden_key, &guess), new_key);
 

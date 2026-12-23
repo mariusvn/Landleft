@@ -1,13 +1,14 @@
 //! World Properties: what a world says of itself, and what it lets editors download.
 
 use crate::app::App;
-use crate::open_world::chosen_view;
-use crate::reading::Reading;
+use crate::lore::lasting;
+use crate::open_world::{chosen_view, OpenWorld};
 use crate::view::lat_lon;
 use egui::{Context, Key, TextEdit, Ui};
 use i18n::tr;
 use server::Limits;
-use store::Settings;
+use session::{Asked, News, Properties, ReadProperties, SetProperties, Shared};
+use store::{Right, Settings};
 use ui::dialog::{self, ButtonKind, DialogHeader};
 
 /// Square degrees and nodes, beyond which a mistake is more likely than a wish.
@@ -15,11 +16,22 @@ const LARGEST_AREA: f64 = 100.0;
 const MOST_NODES: usize = 5_000_000;
 const FIELD_WIDTH: f32 = 340.0;
 
-pub struct PropertiesDialog {
+#[derive(Default)]
+pub struct State {
+    reading: Asked<Properties>,
+    /// They are to be read again.
+    is_old: bool,
+    /// The dialog opens once they are read.
+    is_wanted: bool,
+    dialog: Option<PropertiesDialog>,
+}
+
+struct PropertiesDialog {
+    /// `typed` before anything was.
+    before: Settings,
     settings: Settings,
     limits: Limits,
-    /// Gives the credit shown with the map afterwards.
-    saving: Reading<Result<String, String>>,
+    saving: Asked<Properties>,
     error: Option<String>,
 }
 
@@ -72,31 +84,68 @@ impl PropertiesDialog {
     }
 }
 
-impl App {
-    pub fn open_properties(&mut self) {
-        let Some(world) = &self.world else { return };
-        match world.world.read().and_then(|snapshot| snapshot.settings()) {
-            Ok(settings) => self.tools.world_panels.properties = Some(PropertiesDialog { limits: Limits::of(&settings), settings, saving: Reading::default(), error: None }),
-            Err(e) => self.status = Some((e.to_string(), true)),
-        }
+impl State {
+    pub fn is_busy(&self) -> bool {
+        self.reading.is_running() || self.is_old || self.dialog.as_ref().is_some_and(|dialog| dialog.saving.is_running())
     }
 }
 
+pub fn unavailable(app: &App) -> Option<&'static str> {
+    match &app.world {
+        None => Some(tr!("Open a world first")),
+        Some(world) => world.session.check(Right::Ownership).err().map(|refusal| lasting(refusal.to_string())),
+    }
+}
+
+/// They are shown in several places, also in the windows that did not change them.
+pub fn hear(app: &mut App, news: &News) {
+    app.tools.world_panels.properties.is_old |= matches!(news, News::ReadAgain(Shared::Properties) | News::StartAgain);
+}
+
+impl App {
+    /// The dialog comes with what it shows, a frame or two later.
+    pub fn open_properties(&mut self) {
+        let state = &mut self.tools.world_panels.properties;
+        (state.is_wanted, state.is_old) = (true, true);
+    }
+}
+
+fn receive(world: &mut OpenWorld, properties: Properties, ctx: &Context) {
+    let Properties { settings, credit } = properties;
+    (world.first_view, world.content.credit) = (chosen_view(settings.first_view), credit);
+    world.name = settings.name;
+    ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!("landleft — {}", world.name)));
+}
+
 pub fn show(app: &mut App, ctx: &Context) {
-    let Some(mut properties) = app.tools.world_panels.properties.take() else { return };
-    match properties.saving.finished() {
-        Some(Ok(credit)) => {
-            let Some(world) = &mut app.world else { return };
-            let settings = properties.typed();
-            (world.first_view, world.content.credit) = (chosen_view(&settings), credit);
-            world.name = settings.name;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!("landleft — {}", world.name)));
-            return;
+    let Some(world) = &mut app.world else { return };
+    let state = &mut app.tools.world_panels.properties;
+    match state.reading.finished() {
+        Some(Ok(properties)) => {
+            if std::mem::take(&mut state.is_wanted) {
+                let settings = properties.settings.clone();
+                let mut dialog = PropertiesDialog { before: settings.clone(), limits: Limits::of(&settings), settings, saving: Asked::default(), error: None };
+                dialog.before = dialog.typed();
+                state.dialog = Some(dialog);
+            }
+            receive(world, properties, ctx);
         }
-        Some(Err(e)) => properties.error = Some(e),
+        Some(Err(e)) => {
+            state.is_wanted = false;
+            app.status = Some((e.to_string(), true));
+        }
         None => {}
     }
-    let current_view = app.world.as_ref().and_then(|world| world.view).map(|view| {
+    if state.is_old && !state.reading.is_running() {
+        (state.is_old, state.reading) = (false, world.session.ask(ReadProperties));
+    }
+    let Some(mut properties) = state.dialog.take() else { return };
+    match properties.saving.finished() {
+        Some(Ok(saved)) => return receive(world, saved, ctx),
+        Some(Err(e)) => properties.error = Some(e.to_string()),
+        None => {}
+    }
+    let current_view = world.view.map(|view| {
         let (lat, lon) = lat_lon(view.center);
         // as precise as an address of the map: about a metre
         [view.zoom, lat, lon].map(|number| (number * 1e5).round() / 1e5)
@@ -120,17 +169,8 @@ pub fn show(app: &mut App, ctx: &Context) {
     if !is_saving && (answer == Some(false) || x_clicked || ctx.input(|input| input.key_pressed(Key::Escape))) {
         return;
     }
-    if let (Some(true), Some(world)) = (answer, &app.world) {
-        let (world, settings) = (world.world.clone(), properties.typed());
-        properties.saving = Reading::start(ctx, move || {
-            let save = || -> store::Result<String> {
-                let mut edit = world.write()?;
-                edit.set_settings(&settings)?;
-                edit.commit()?;
-                world.read()?.credit()
-            };
-            save().map_err(|e| e.to_string())
-        });
+    if answer == Some(true) {
+        properties.saving = world.session.change(SetProperties { before: properties.before.clone(), after: properties.typed() });
     }
-    app.tools.world_panels.properties = Some(properties);
+    state.dialog = Some(properties);
 }

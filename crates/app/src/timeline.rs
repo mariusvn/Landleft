@@ -166,8 +166,13 @@ impl App {
             Some(Err(e)) => (world.past, self.status) = (state.shown, Some((e.to_string(), true))),
             None => {}
         }
+        let Some(here) = &world.here else {
+            // the host is told with the tiles that show
+            state.shown = world.past;
+            return;
+        };
         if world.past != state.shown && !state.showing.is_running() {
-            let (tiles, past) = (world.tiles.clone(), world.past);
+            let (tiles, past) = (here.tiles.clone(), world.past);
             state.showing = Reading::start(ctx, move || tiles.show_at(past).map(|()| past));
         }
     }

@@ -124,17 +124,17 @@ impl ConnectDialog {
 
 impl App {
     pub fn open_connect_dialog(&mut self) {
-        let Some(world) = &self.world else { return };
+        let Some(here) = self.world.as_ref().and_then(|world| world.here.as_ref()) else { return };
         let keys = &mut self.tools.serving.personal_keys;
         let mut read = || -> store::Result<Vec<store::User>> {
-            let snapshot = world.world.read()?;
+            let snapshot = here.world.read()?;
             let users = snapshot.users()?;
             for user in &users {
                 // taken back since, with the password or by another landleft
-                if let Some(key) = keys.of(world.world.id(), user.id)
+                if let Some(key) = keys.of(here.world.id(), user.id)
                     && !server::is_key_of(&snapshot, key, user.id)?
                 {
-                    keys.forget(world.world.id(), user.id);
+                    keys.forget(here.world.id(), user.id);
                 }
             }
             Ok(users)
@@ -160,7 +160,7 @@ pub fn show(app: &mut App, ctx: &Context) {
     let header = DialogHeader::new(tr!("Connect an Editor")).icon(icon!("plugin"), dialog::ICON_BLUE);
     let (closes, x_clicked) = dialog::modal(ctx, "connect", 540.0, header, |ui| {
         dialog::body(ui, |ui| {
-            let address = app.tools.serving.server.as_ref().map(|(server, _)| server.address());
+            let address = if app.is_guest() { app.server_address() } else { app.tools.serving.server.as_ref().map(|(server, _)| server.address()) };
             let Some(address) = address else {
                 ui.label(tr!("Editors connect to the server of this world, which is off."));
                 let is_starting = app.tools.serving.is_on();
@@ -198,7 +198,8 @@ pub fn show(app: &mut App, ctx: &Context) {
 fn follow(app: &mut App, ctx: &Context, connecting: &mut ConnectDialog) {
     match connecting.contact.finished() {
         Some(Ok(answer)) => {
-            if answer == RosmAnswer::Asked {
+            // only the host sees who comes
+            if answer == RosmAnswer::Asked && !app.is_guest() {
                 connecting.wait_for_request();
             }
             connecting.rosm_answer = Some(answer);
@@ -209,7 +210,7 @@ fn follow(app: &mut App, ctx: &Context, connecting: &mut ConnectDialog) {
     match connecting.making_key.finished() {
         Some(Ok((user, key))) => {
             if let Some(world) = &app.world {
-                app.tools.serving.personal_keys.keep(world.world.id(), user, key);
+                app.tools.serving.personal_keys.keep(&world.id, user, key);
             }
         }
         Some(Err(e)) => connecting.error = Some(e),
@@ -289,7 +290,7 @@ fn rosm_page(app: &App, ui: &mut Ui, connecting: &mut ConnectDialog, address: &s
 
 /// Whose address it is, and the address once it is made.
 fn personal_address(app: &mut App, ui: &mut Ui, connecting: &mut ConnectDialog, address: &str) -> Option<String> {
-    let world = app.world.as_ref()?.world.clone();
+    let world = app.world.as_ref()?.here.as_ref()?.world.clone();
     let (user, name) = connecting.users.get(connecting.chosen_user)?.clone();
     let key = app.tools.serving.personal_keys.of(world.id(), user).map(str::to_string);
     ui.indent("personal", |ui| {
@@ -333,6 +334,10 @@ fn josm_page(app: &mut App, ui: &mut Ui, connecting: &mut ConnectDialog, address
     step(ui, 4, tr!("Add the world's own tags under Tagging Presets, and its map under Imagery, as a TMS source."));
     // JOSM never logs in for these
     let readable = match app.chosen_reach() {
+        _ if app.is_guest() => {
+            ui.indent("josm_guest", |ui| dialog::hint(ui, tr!("JOSM does not log in for these two: ask the host for a personal address.")));
+            return;
+        }
         (Reach::Internet, false) => {
             ui.indent("josm_no_key", |ui| dialog::hint(ui, tr!("JOSM does not log in for these two: over the internet, they only work if the map can be seen without logging in, which the Server dialog allows.")));
             None
@@ -354,10 +359,14 @@ fn other_page(app: &mut App, ui: &mut Ui, connecting: &mut ConnectDialog, addres
     let of_map = |address: &str| [(tr!("Tiles"), format!("{address}/{{z}}/{{x}}/{{y}}.png")), (tr!("Presets"), format!("{address}/presets.xml")), (tr!("Browser"), format!("{address}/"))];
     ui.label(tr!("Editors log in with OAuth 2.0:"));
     let mut addresses = vec![(tr!("Editors"), format!("{address}/api"))];
-    if !reach.is_open() || open_reading {
+    if !app.is_guest() && (!reach.is_open() || open_reading) {
         addresses.extend(of_map(address));
     }
     values(ui, "other_address", &addresses);
+    if app.is_guest() {
+        dialog::hint(ui, tr!("For programs that cannot log in, ask the host for a personal address."));
+        return;
+    }
     if let Some(nearer) = app.nearer_addresses() {
         dialog::hint(ui, nearer);
     }

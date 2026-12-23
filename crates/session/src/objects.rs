@@ -226,7 +226,12 @@ pub struct FindNear {
     pub zoom: f64,
     /// None: as they are now.
     pub at: Option<Revision>,
+    /// Only those that have a name, and of their tags what helps to know which one is meant.
+    pub is_for_name: bool,
 }
+
+/// Tags that say no more of what an object is; their names start so.
+const DETAILS: [&str; 11] = ["name:", "old_name", "alt_name", "addr:", "contact:", "source", "ref:", "wiki", "website", "phone", "opening_hours"];
 
 #[derive(Clone, PartialEq, Debug)]
 pub struct NearShape {
@@ -253,12 +258,12 @@ pub fn level_of(zoom: f64) -> u8 {
     zoom.round().min(store::LAST_ZOOM as f64) as u8
 }
 
-pub fn shapes_near(db: &Db, &FindNear { spot, zoom, at }: &FindNear) -> store::Result<Vec<NearShape>> {
+pub fn shapes_near(db: &Db, &FindNear { spot, zoom, at, is_for_name }: &FindNear) -> store::Result<Vec<NearShape>> {
     let points_per_unit = map::TILE as f64 * zoom.exp2();
     let around = |side: f64| spot.map(|axis| ((axis + side * FARTHEST / points_per_unit) * 4_294_967_296.0) as u32);
     let mut near: Vec<NearShape> = Vec::new();
     db.shapes(Frame { min: around(-1.0), max: around(1.0) }, level_of(zoom), at, &mut |mut shape| {
-        if shape.geometry == Geometry::Area && matches!(shape.tag("natural"), Some("land" | "sea")) {
+        if shape.geometry == Geometry::Area && matches!(shape.tag("natural"), Some("land" | "sea")) || is_for_name && shape.tag("name").is_none() {
             return Ok(());
         }
         let to_points = |place: &store::Place| [0, 1].map(|axis| (from_place(place[axis]) - spot[axis]) * points_per_unit);
@@ -272,6 +277,9 @@ pub fn shapes_near(db: &Db, &FindNear { spot, zoom, at }: &FindNear) -> store::R
         if is_inside || distance <= FARTHEST {
             let size = if is_area { parts.iter().map(|ring| surface(ring)).fold(0.0, f64::max) } else { 0.0 };
             shape.parts = Vec::new();
+            if is_for_name {
+                shape.tags.retain(|(key, _)| !DETAILS.iter().any(|detail| key.starts_with(detail)));
+            }
             near.push(NearShape { shape, is_inside, distance, size });
         }
         Ok(())
@@ -316,7 +324,7 @@ wire!(enum Difference {
     8 Nodes { added, removed },
     9 Members { added, removed },
 });
-wire!(struct FindNear { spot, zoom, at });
+wire!(struct FindNear { spot, zoom, at, is_for_name });
 wire!(struct NearShape { shape, is_inside, distance, size });
 
 #[cfg(test)]

@@ -64,7 +64,9 @@ pub fn run(serve: Serve) -> Outcome {
     // a limit that is not given, or is the usual one, is for the world to choose
     let (asked, of_world, usual) = (serve.options.limits, Limits::of(&settings), Limits::default());
     let limits = Limits { area: if asked.area == usual.area { of_world.area } else { asked.area }, nodes: if asked.nodes == usual.nodes { of_world.nodes } else { asked.nodes } };
-    let guests = Guests::new(Host::open(world.clone())?);
+    let host = Host::open(world.clone())?;
+    host.follow(&tiles);
+    let guests = Guests::new(host);
     let server = Server::start_with(world.clone(), Options { limits, ..serve.options }, Extras { tiles: Some(tiles), guests: Some(guests), certificate, ..Default::default() })?;
     if !is_secure {
         // a certificate is not made for the address of this computer

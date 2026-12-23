@@ -14,6 +14,8 @@ use crate::tool::Tool;
 use egui::{Context, Key, Ui};
 use i18n::tr;
 use server::{Deed, Extras, Limits, Options, Reach, Server, StartError, Visitor};
+use session::line::Reason;
+use session::{News, Shared};
 use std::path::PathBuf;
 use std::thread::JoinHandle;
 use store::Millis;
@@ -49,6 +51,8 @@ pub const TOOL: Tool = Tool {
             app.start_server(ctx);
         }
     },
+    // a new password takes away what the other landleft of this user come in with
+    on_news: |app, news| app.tools.serving.must_invite |= *news == News::ReadAgain(Shared::Accounts),
     is_busy: |app| app.tools.serving.starting.is_running(),
     preferences: |app, ui| {
         dialog::label(ui, tr!("Server"));
@@ -95,6 +99,8 @@ pub struct State {
     starting: Reading<Result<Started, String>>,
     /// It finishes the requests in progress.
     stopping: Option<JoinHandle<()>>,
+    must_invite: bool,
+    inviting: Reading<()>,
     port: u16,
     starts_with_world: bool,
     /// The world only closes to be filled from a file: its server starts again with it.
@@ -115,6 +121,8 @@ impl Default for State {
             server: None,
             starting: Reading::default(),
             stopping: None,
+            must_invite: false,
+            inviting: Reading::default(),
             port: USUAL_PORT,
             starts_with_world: false,
             comes_back: false,
@@ -191,15 +199,18 @@ fn listed(names: &[String]) -> String {
 }
 
 impl App {
-    /// Where editors find the open world; None while its server is off.
+    /// Where editors find the open world, on this computer or on that of its host; None while its server is off.
     pub fn server_address(&self) -> Option<String> {
+        if let Some(afar) = self.world.as_ref().and_then(|world| world.afar.as_ref()) {
+            return Some(afar.address.to_string());
+        }
         self.tools.serving.server.as_ref().map(|(server, _)| server.internet_address().or_else(|| server.network_address()).unwrap_or_else(|| server.address()))
     }
 
     pub fn start_server(&mut self, ctx: &Context) {
-        let Some(world) = self.world.as_ref().filter(|world| world.guests.is_some() && !self.tools.serving.is_on()) else { return };
+        let Some(here) = self.world.as_ref().and_then(|world| world.here.as_ref()).filter(|_| !self.tools.serving.is_on()) else { return };
         let (asked, open_reading) = self.chosen_reach();
-        let (world, tiles, guests, port, stopping) = (world.world.clone(), world.tiles.clone(), world.guests.clone(), self.tools.serving.port, self.tools.serving.stopping.take());
+        let (world, tiles, guests, port, stopping) = (here.world.clone(), here.tiles.clone(), here.guests.clone(), self.tools.serving.port, self.tools.serving.stopping.take());
         // a check of the window opens nothing: neither the firewall nor the router is asked
         let is_kept_local = self.is_automated();
         self.tools.serving.starting = Reading::start(ctx, move || {
@@ -211,13 +222,19 @@ impl App {
             let is_refused = asked.is_open() && without_password(&users).is_some();
             let reach = if is_refused { Reach::ThisComputer } else { asked };
             let options = Options { port, reach, open_reading: open_reading && reach.is_open(), limits: Limits::of(&settings) };
-            match Server::start_with(world.clone(), options, Extras { tiles: Some(tiles), guests, is_kept_local, ..Default::default() }) {
+            match Server::start_with(world.clone(), options, Extras { tiles: Some(tiles), guests: Some(guests.clone()), is_kept_local, ..Default::default() }) {
                 Ok(server) => {
                     claim::invite(&world, &server.address());
                     Ok(if is_refused { Started::NotOpened(server) } else { Started::Running(server) })
                 }
-                Err(StartError::PortInUse(port)) => Ok(Started::PortUsed { port, next: server::next_free_port(options) }),
-                Err(e) => Err(e.to_string()),
+                Err(e) => {
+                    // after `restart_server`, their seats wait for them
+                    guests.close(Reason::Stopping);
+                    match e {
+                        StartError::PortInUse(port) => Ok(Started::PortUsed { port, next: server::next_free_port(options) }),
+                        e => Err(e.to_string()),
+                    }
+                }
             }
         });
     }
@@ -261,7 +278,7 @@ impl App {
             Some(Ok(Started::NotOpened(server))) => {
                 self.tools.serving.server = Some((server, store::now()));
                 if let Some(world) = &self.world {
-                    self.tools.serving.network.close(world.world.id());
+                    self.tools.serving.network.close(&world.id);
                 }
                 self.status = Some((tr!("An owner has no password: only this computer can reach the server").into(), true));
             }
@@ -269,12 +286,25 @@ impl App {
             Some(Err(e)) => self.status = Some((tr!("The server cannot start: {error}", error = e), true)),
             None => {}
         }
+        self.invite_again(ctx);
         self.follow_closing(ctx);
         self.network_frame(ctx);
         self.server_dialog(ctx);
         connect::show(self, ctx);
         self.port_dialog(ctx);
         self.leaving_dialog(ctx);
+    }
+
+    fn invite_again(&mut self, ctx: &Context) {
+        let serving = &mut self.tools.serving;
+        let _ = serving.inviting.finished();
+        if serving.inviting.is_running() || !std::mem::take(&mut serving.must_invite) {
+            return;
+        }
+        if let (Some((server, _)), Some(here)) = (&serving.server, self.world.as_ref().and_then(|world| world.here.as_ref())) {
+            let (world, address) = (here.world.clone(), server.address());
+            serving.inviting = Reading::start(ctx, move || claim::invite(&world, &address));
+        }
     }
 
     fn server_dialog(&mut self, ctx: &Context) {
@@ -436,7 +466,10 @@ impl App {
             self.hide_window(ctx);
             return;
         }
-        self.tools.serving.stop();
+        // to join another world, only once it is there
+        if !matches!(leaving, Leaving::Join(_)) {
+            self.tools.serving.stop();
+        }
         self.leave(ctx, leaving);
     }
 
@@ -446,7 +479,11 @@ impl App {
             Leaving::CloseWindow => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             Leaving::CloseWorld => self.pending.push(Action::CloseWorld),
             Leaving::OpenAnother(task, path) => self.start(ctx, task, path),
-            Leaving::Join(address) => self.join(ctx, &address),
+            Leaving::Join(address) => {
+                if self.wait_for_words(Leaving::Join(address.clone())).is_ok() {
+                    self.look_for_world(ctx, &address, false);
+                }
+            }
         }
     }
 }

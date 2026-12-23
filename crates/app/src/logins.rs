@@ -35,16 +35,35 @@ impl Logins {
         Logins { file, all: read(&text) }
     }
 
-    pub fn of(&self, address: &str) -> Option<&KeptLogin> {
-        self.all.iter().find(|login| login.address == address)
+    /// `place`: an address, for the last world that was joined there, or what `place_of` gives.
+    pub fn of(&self, place: &str) -> Option<&KeptLogin> {
+        let (address, world) = place.split_once('#').map_or((place, None), |(address, world)| (address, Some(world)));
+        self.all.iter().find(|login| login.address == address && world.is_none_or(|world| login.world == world))
     }
 
-    /// In place of what was known of this address.
+    /// Every world known at this address with its token, the one of `place` first: a host may open one or another.
+    pub fn known(&mut self, place: &str) -> Vec<(String, String)> {
+        self.read_again();
+        let wanted = self.of(place);
+        let address = place.split('#').next().unwrap_or_default();
+        let others = self.all.iter().filter(|login| login.address == address && Some(*login) != wanted);
+        wanted.into_iter().chain(others).map(|login| (login.world.clone(), login.token.clone())).collect()
+    }
+
+    /// Another landleft of this user may have written since.
+    fn read_again(&mut self) {
+        if let Some(text) = self.file.as_ref().and_then(|file| std::fs::read_to_string(file).ok()) {
+            self.all = read(&text);
+        }
+    }
+
+    /// In place of what was known of this world at this address.
     pub fn keep(&mut self, login: KeptLogin) {
+        self.read_again();
         if self.all.first() == Some(&login) {
             return;
         }
-        self.all.retain(|other| other.address != login.address);
+        self.all.retain(|other| (&other.address, &other.world) != (&login.address, &login.world));
         self.all.insert(0, login);
         self.all.truncate(KEPT);
         if let Some(file) = &self.file
@@ -54,12 +73,17 @@ impl Logins {
         }
     }
 
-    /// After a new password or a new login.
-    pub fn replace_token(&mut self, address: &str, token: String) {
-        if let Some(login) = self.of(address) {
+    /// After a new password or a new login. `place`: as in `of`.
+    pub fn replace_token(&mut self, place: &str, token: String) {
+        if let Some(login) = self.of(place) {
             self.keep(KeptLogin { token, ..login.clone() });
         }
     }
+}
+
+/// A world at an address, for the list of recent worlds: `Address::parse` reads it as the address alone.
+pub fn place_of(address: &str, world: &str) -> String {
+    format!("{address}#{world}")
 }
 
 /// One line for each. Lines that make no sense are left out.
@@ -111,5 +135,14 @@ mod tests {
         #[cfg(unix)]
         assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&file).unwrap().permissions()) & 0o777, 0o600);
         assert_eq!(std::fs::read_dir(file.parent().unwrap()).unwrap().count(), 1);
+
+        // another landleft joins another world of the same host
+        let mut other = Logins { file: Some(file.clone()), all: Vec::new() };
+        other.keep(KeptLogin { world: "v".into(), ..login("http://a:1", "five") });
+        let pairs = |known: Vec<(String, String)>| known.into_iter().map(|(world, token)| world + " " + &token).collect::<Vec<_>>();
+        assert_eq!(pairs(logins.known("http://a:1")), ["v five", "w three"]);
+        assert_eq!(pairs(logins.known(&place_of("http://a:1", "w"))), ["w three", "v five"]);
+        logins.replace_token("http://a:1#w", "six".into());
+        assert_eq!(pairs(other.known("http://a:1#v")), ["v five", "w six"]);
     }
 }

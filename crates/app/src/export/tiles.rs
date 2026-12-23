@@ -25,8 +25,8 @@ const FORMATS: [Format; 3] = [
 const CONTAINERS: [Container; 3] = [Container::Folder, Container::MbTiles, Container::PmTiles];
 
 fn rows(app: &mut App, ui: &mut Ui) {
-    let Some(world) = &app.world else { return };
-    let styles = world.tiles.styles();
+    let Some(here) = app.world.as_ref().and_then(|world| world.here.as_ref()) else { return };
+    let styles = here.tiles.styles();
     let state = &mut app.tools.export;
     dialog::label(ui, tr!("Style"));
     let label = |i: usize| match styles.get(i) {

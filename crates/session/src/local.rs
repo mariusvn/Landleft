@@ -3,6 +3,7 @@ use crate::live::{News, Say};
 use crate::right::Refusal;
 use crate::lock;
 use i18n::tr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -11,7 +12,7 @@ use store::Right;
 /// What was asked of a session, until its answer comes. Dropped, the answer is thrown away and nobody waits for it.
 pub struct Asked<T> {
     answer: Option<Receiver<Result<T, Refusal>>>,
-    /// For a host who is far away, and should not go on for nothing.
+    /// So that the host does not go on for nothing.
     forget: Option<Box<dyn FnOnce() + Send>>,
 }
 
@@ -40,6 +41,13 @@ impl<T> Asked<T> {
         self.answer.is_some()
     }
 
+    /// The answer is no longer wanted, but it still counts as running until it is there.
+    pub(crate) fn give_up(&mut self) {
+        if let Some(forget) = self.forget.take() {
+            forget();
+        }
+    }
+
     /// The answer, once. Never waits.
     pub fn finished(&mut self) -> Option<Result<T, Refusal>> {
         let answer = match self.answer.as_ref()?.try_recv() {
@@ -53,20 +61,22 @@ impl<T> Asked<T> {
     }
 }
 
-/// A window of the program that has the world, or a person this program speaks for. Dropped, it waits for what it asked: the file
-/// of a world is only closed once nobody reads it.
+/// A window of the program that has the world, or a person this program speaks for. Dropped, it gives up what it asked and waits for the
+/// end of it, and of its changes: the file of a world is only closed once nobody reads it.
 pub struct Local {
     host: Arc<Host>,
     person: Person,
     wake: Arc<dyn Fn() + Send + Sync>,
     questions: Mutex<Vec<JoinHandle<()>>>,
+    /// Nobody waits for the questions any more, whoever still holds an `Asked`.
+    is_leaving: Arc<AtomicBool>,
     /// It waits for the one before.
     last_change: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl Local {
     pub(crate) fn new(host: Arc<Host>, person: Person, wake: Arc<dyn Fn() + Send + Sync>) -> Local {
-        Local { host, person, wake, questions: Mutex::default(), last_change: Mutex::default() }
+        Local { host, person, wake, questions: Mutex::default(), is_leaving: Arc::default(), last_change: Mutex::default() }
     }
 
     pub fn person(&self) -> Person {
@@ -80,7 +90,11 @@ impl Local {
 
     /// Never waits. Questions are answered in any order, and may not see a change that is not finished.
     pub fn ask<Q: Question>(&self, question: Q) -> Asked<Q::Answer> {
-        self.start_question(move |host, person| host.answer(person, question))
+        let is_forgotten = Arc::new(AtomicBool::new(false));
+        let reasons_to_stop = [is_forgotten.clone(), self.is_leaving.clone()];
+        let mut asked = self.start_question(move |host, person| host.answer(person, question, &|| !reasons_to_stop.iter().any(|reason| reason.load(Ordering::Relaxed))));
+        asked.forget = Some(Box::new(move || is_forgotten.store(true, Ordering::Relaxed)));
+        asked
     }
 
     /// Never waits. For what the session answers without checking a right, see `password`.
@@ -130,6 +144,7 @@ impl Local {
 
 impl Drop for Local {
     fn drop(&mut self) {
+        self.is_leaving.store(true, Ordering::Relaxed);
         let questions = std::mem::take(&mut *lock(&self.questions));
         let last_change = lock(&self.last_change).take();
         for thread in questions.into_iter().chain(last_change) {
@@ -143,5 +158,42 @@ impl Drop for Local {
 impl<T> Asked<T> {
     pub fn wait(mut self) -> Result<T, Refusal> {
         self.answer.take().expect("something was asked").recv().expect("no panic")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Identity;
+    use std::time::{Duration, Instant};
+    use store::{Base, NewWorld, World};
+
+    /// Answered once nobody wants the answer.
+    struct Endless;
+
+    impl Question for Endless {
+        type Answer = bool;
+
+        fn answer(self, _: &Host) -> Result<bool, Refusal> {
+            Ok(false)
+        }
+
+        fn answer_while(self, _: &Host, is_wanted: &(dyn Fn() -> bool + Sync)) -> Result<bool, Refusal> {
+            let since = Instant::now();
+            while is_wanted() && since.elapsed() < Duration::from_secs(10) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            Ok(!is_wanted())
+        }
+    }
+
+    #[test]
+    fn a_window_that_leaves_does_not_wait_for_a_long_answer() {
+        let directory = tempfile::tempdir().unwrap();
+        let world = World::create(&directory.path().join("w.landleft"), &NewWorld { name: "w", base: Base::Land, owner: "mvan" }).unwrap();
+        let window = Host::open(Arc::new(world)).unwrap().join(Identity::Here, || ());
+        let asked = window.ask(Endless);
+        drop(window);
+        assert_eq!(asked.wait(), Ok(true));
     }
 }

@@ -1,9 +1,9 @@
 //! What is under the pointer, found from what is drawn.
 
-use crate::view::{MapView, Spot};
+use crate::view::MapView;
 use map::{Rule, Style};
-use session::{FindNear, NearShape, FARTHEST};
-use store::{Db, Geometry, Kind, Revision};
+use session::{NearShape, FARTHEST};
+use store::{Geometry, Kind};
 
 /// Points around the pointer where something thin or small is still reached.
 const REACH: f64 = 5.0;
@@ -42,11 +42,6 @@ pub fn hits(near: &[NearShape], style: &Style, view: &MapView) -> Vec<Found> {
     found.into_iter().map(|found| found.1).collect()
 }
 
-/// The same, for who reads the world itself: not for the window's thread.
-pub fn objects_at(db: &Db, style: &Style, view: &MapView, spot: Spot, at: Option<Revision>) -> store::Result<Vec<Found>> {
-    Ok(hits(&session::shapes_near(db, &FindNear { spot, zoom: view.zoom, at })?, style, view))
-}
-
 /// The size of a shape that is under the spot, 0 but for areas, and how far it is.
 fn hit(near: &NearShape, rules: &[&Rule], view: &MapView) -> Option<(f64, f64)> {
     let enlarged = (view.zoom - view.level() as f64).exp2();
@@ -68,6 +63,7 @@ mod tests {
     use super::*;
     use crate::view::spot_of;
     use egui::{pos2, vec2, Rect};
+    use session::{shapes_near, FindNear};
 
     #[test]
     fn the_small_and_the_topmost_first() {
@@ -88,12 +84,14 @@ mod tests {
         world.import(&file, 1, &mut |_, _| true).unwrap();
         let db = world.read().unwrap();
         let view = MapView { center: [0.5; 2], zoom: 17.5, rect: Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 800.0)) };
-        let at = |lat: f64, lon: f64| -> Vec<(Kind, i64)> { objects_at(&db, &Style::atlas(), &view, spot_of(lat, lon), None).unwrap().iter().map(|found| (found.kind, found.id)).collect() };
+        let found_at = |lat: f64, lon: f64| hits(&shapes_near(&db, &FindNear { spot: spot_of(lat, lon), zoom: view.zoom, at: None, is_for_name: false }).unwrap(), &Style::atlas(), &view);
+        let at = |lat: f64, lon: f64| -> Vec<(Kind, i64)> { found_at(lat, lon).iter().map(|found| (found.kind, found.id)).collect() };
         assert_eq!(at(0.0, 0.0), [(Kind::Node, 3), (Kind::Way, 3), (Kind::Way, 2), (Kind::Way, 1)]);
         assert_eq!(at(0.00015, 0.0001), [(Kind::Way, 2), (Kind::Way, 1)]);
         assert_eq!(at(0.005, 0.005), [(Kind::Way, 1)]);
         assert_eq!(at(0.05, 0.05), []);
-        let found = objects_at(&db, &Style::atlas(), &view, spot_of(0.00015, 0.0001), None).unwrap();
-        assert_eq!(found[0].name.as_deref(), Some("Mairie"));
+        assert_eq!(found_at(0.00015, 0.0001)[0].name.as_deref(), Some("Mairie"));
+        let named = shapes_near(&db, &FindNear { spot: spot_of(0.0, 0.0), zoom: view.zoom, at: None, is_for_name: true }).unwrap();
+        assert_eq!(hits(&named, &Style::atlas(), &view).iter().map(|found| found.id).collect::<Vec<_>>(), [2], "the others have no name");
     }
 }

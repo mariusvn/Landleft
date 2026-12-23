@@ -2,11 +2,13 @@
 
 use super::size::editor as size_editor;
 use super::{number, row, section, typed, Editor};
+use crate::styling::allowed;
 use egui::{vec2, Ui};
 use i18n::tr;
 use map::style::*;
-use map::{Fonts, Icons};
-use std::sync::{Arc, OnceLock};
+use map::Icons;
+use session::ReadFontFamilies;
+use std::sync::OnceLock;
 use store::Geometry::{self, Area, Line as Lines, Point};
 use ui::dialog;
 
@@ -25,13 +27,13 @@ impl Editor<'_> {
     pub fn effects(&mut self, ui: &mut Ui, rule: &mut map::Rule) {
         type Add = fn(&mut map::Rule);
         let mut absent: Vec<(&'static str, Add)> = Vec::new();
-        let geometry = rule.geometry;
+        let (geometry, refusal) = (rule.geometry, self.refusal);
         // in the order in which they are drawn
         macro_rules! effect {
             ($field:ident, $title:expr, $on:expr, $first:expr) => {
                 match &mut rule.$field {
                     Some(effect) => {
-                        if section(ui, $title, true, |ui| self.$field(ui, effect, geometry)) {
+                        if section(ui, $title, true, refusal, |ui| self.$field(ui, effect, geometry)) {
                             rule.$field = None;
                         }
                     }
@@ -56,7 +58,7 @@ impl Editor<'_> {
         effect!(shield, tr!("Road number"), [Lines], Shield::default());
         if !absent.is_empty() {
             ui.add_space(6.0);
-            ui.horizontal(|ui| {
+            allowed(ui, refusal, |ui| _ = ui.horizontal(|ui| {
                 ui.add_space(8.0);
                 ui.menu_button(tr!("Add…"), |ui| {
                     for (title, add) in absent {
@@ -65,7 +67,7 @@ impl Editor<'_> {
                         }
                     }
                 });
-            });
+            }));
         }
     }
 
@@ -246,20 +248,12 @@ impl Editor<'_> {
     }
 
     fn font(&mut self, ui: &mut Ui, fonts: &mut Vec<String>) {
-        let known = self.state.fonts.get_or_insert_with(|| {
-            let known = Arc::new(OnceLock::new());
-            // hundreds of files
-            std::thread::spawn({
-                let known = known.clone();
-                move || {
-                    let mut families = Fonts::usual().families();
-                    families.sort();
-                    families.dedup();
-                    let _ = known.set(families);
-                }
-            });
-            known
-        });
+        if let Some(families) = self.state.asked_fonts.finished() {
+            self.state.fonts = Some(families.unwrap_or_default());
+        } else if self.state.fonts.is_none() && !self.state.asked_fonts.is_running() {
+            self.state.asked_fonts = self.session.ask(ReadFontFamilies);
+        }
+        let known = &self.state.fonts;
         row(ui, tr!("Font"), |ui| {
             let usual = tr!("That of the style");
             let shown = fonts.first().map_or(usual, String::as_str).to_string();
@@ -267,7 +261,7 @@ impl Editor<'_> {
                 if ui.selectable_label(fonts.is_empty(), usual).clicked() {
                     fonts.clear();
                 }
-                for family in known.get().into_iter().flatten() {
+                for family in known.iter().flatten() {
                     if ui.selectable_label(fonts.first() == Some(family), family).clicked() {
                         *fonts = vec![family.clone()];
                     }

@@ -164,8 +164,6 @@ impl App {
             Some(tr!("Not available yet"))
         } else if self.is_guest() && action.is_for_host() {
             Some(tr!("This is only possible on the computer that has the world"))
-        } else if self.is_guest() && action.needs_the_file() {
-            Some(tr!("Not available yet"))
         } else if action == ChangePassword && self.line_refusal().is_some() {
             self.line_refusal()
         } else if self.is_opening() && matches!(action, NewWorld | OpenWorld | Import | CloseWorld) {
@@ -261,7 +259,7 @@ impl App {
 
     /// Into the open world if it is empty, else into a new one.
     fn import(&mut self, ctx: &egui::Context, file: &Path) {
-        let empty = self.world.as_ref().filter(|world| world.content.is_empty && world.afar.is_none()).map(|world| world.world.path().to_path_buf());
+        let empty = self.world.as_ref().filter(|world| world.content.is_empty).and_then(|world| Some(world.here.as_ref()?.world.path().to_path_buf()));
         let name = file.file_name().unwrap_or_default().to_string_lossy();
         if let Some(path) = empty.or_else(|| ask_new_world(name.split('.').next().unwrap_or_default())) {
             self.start(ctx, Task::Import(file.into()), path);
@@ -270,7 +268,7 @@ impl App {
 
     pub fn start(&mut self, ctx: &egui::Context, task: Task, path: PathBuf) {
         // a file is only filled once nobody reads it, and a world has one session: it closes first
-        let is_open = matches!(task, Task::Import(_) | Task::Open) && self.world.as_ref().is_some_and(|world| world.world.path() == path);
+        let is_open = matches!(task, Task::Import(_) | Task::Open) && self.world.as_ref().and_then(|world| world.here.as_ref()).is_some_and(|here| here.world.path() == path);
         let leaving = Leaving::OpenAnother(task.clone(), path.clone());
         let may_leave = if is_open && matches!(task, Task::Import(_)) { self.wait_for_words(leaving) } else { self.may_leave(leaving) };
         if may_leave.is_err() {
@@ -393,11 +391,16 @@ impl App {
         ui.add_enabled_ui(!self.recent_worlds.is_empty(), |ui| {
             ui.menu_button((bars::menu_icon(None), tr!("Open Recent")), |ui| {
                 for recent in self.recent_worlds.clone() {
-                    let name = match address_of(&recent.path) {
-                        Some(address) => self.tools.join.logins.of(address).map_or_else(|| address.to_string(), |login| place_text(&login.name, &login.host)),
-                        None => recent.path.file_stem().unwrap_or_default().to_string_lossy().into_owned(),
+                    let (name, place) = match address_of(&recent.path) {
+                        // kept as `address#world`: the world's number means nothing to anybody
+                        Some(place) => {
+                            let address = place.split('#').next().unwrap_or(place);
+                            let name = self.tools.join.logins.of(place).map_or_else(|| address.to_string(), |login| place_text(&login.name, &login.host));
+                            (name, address.to_string())
+                        }
+                        None => (recent.path.file_stem().unwrap_or_default().to_string_lossy().into_owned(), recent.path.display().to_string()),
                     };
-                    if bars::menu_line(ui, None, &name, String::new(), true, false).on_hover_text(recent.path.display().to_string()).clicked() {
+                    if bars::menu_line(ui, None, &name, String::new(), true, false).on_hover_text(place).clicked() {
                         self.open_file(&ui.ctx().clone(), &recent.path);
                     }
                 }
@@ -509,7 +512,7 @@ impl App {
         let tiles = match &self.world {
             None => String::new(),
             Some(world) if world.pictures.drawing == 0 => tr!("Up to date").into(),
-            Some(world) if world.tiles.failure().is_some() => tr!("Not drawn").into(),
+            Some(world) if world.has_map_failed() => tr!("Not drawn").into(),
             Some(world) => tr!("Drawing {count}…", count = world.pictures.drawing),
         };
         cells.cell(ui, 88.0, None, &tiles, theme::STATUS_TEXT, None);
@@ -529,7 +532,7 @@ impl App {
             cells.rest(ui, &job.describe(), theme::MENU_TEXT);
             return;
         }
-        if let Some(e) = self.world.as_ref().filter(|world| world.pictures.drawing > 0).and_then(|world| world.tiles.failure()) {
+        if let Some(e) = self.world.as_ref().filter(|world| world.pictures.drawing > 0).and_then(|world| world.here.as_ref()?.tiles.failure()) {
             cells.rest(ui, &tr!("The map cannot be drawn: {error}", error = e), theme::ERROR);
             return;
         }

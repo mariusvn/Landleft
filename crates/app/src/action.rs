@@ -99,33 +99,7 @@ impl Action {
 
     /// It only makes sense on the computer that has the world: a guest does not see it.
     pub fn is_for_host(self) -> bool {
-        matches!(self, DuplicateWorld | Export | ServerSettings | ToggleServer | OpenToNetwork | ConnectEditor | Users | ActivityLog)
-    }
-
-    /// It still reads the world file by itself instead of asking the session: a guest has to wait for it.
-    pub fn needs_the_file(self) -> bool {
-        matches!(
-            self,
-            SaveImage
-                | Search
-                | FollowEdits
-                | ModeStylePicker
-                | ModeCompare
-                | EditInRosm
-                | WorldProperties
-                | TagDictionary
-                | CheckProblems
-                | ObjectHistory
-                | RestorePoints
-                | NewRestorePoint
-                | NewStyle
-                | ImportStyle
-                | ExportStyle
-                | PublishStyle
-                | DiscardStyle
-                | OpenStyleFile
-                | CopyDraftAddress
-        )
+        matches!(self, DuplicateWorld | Export | ServerSettings | ToggleServer | OpenToNetwork | Users | ActivityLog)
     }
 
     pub fn icon(self) -> Option<ImageSource<'static>> {

@@ -119,10 +119,10 @@ pub const LORE_KINDS: &[LoreKind] = &[
             ),
             field("height", "Height (m)", Number),
             field("length", "Length (km)", Number),
-            field("name_origin", "Where its name comes from", Text),
+            field("name_origin", "Origin of its name", Text),
         ],
     },
-    LoreKind { word: EVENT, name: "Event", group: "Events", icon: "history", fields: &[field(EVENT_FROM, "From", Year), field(EVENT_TO, "To", Year), field("map_change", "What it changed on the map", Text)] },
+    LoreKind { word: EVENT, name: "Event", group: "Events", icon: "history", fields: &[field(EVENT_FROM, "From", Year), field(EVENT_TO, "To", Year), field("map_change", "Effect on the map", Text)] },
     OTHER,
 ];
 

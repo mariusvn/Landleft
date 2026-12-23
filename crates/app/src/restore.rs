@@ -2,6 +2,7 @@
 
 use crate::action::Action;
 use crate::app::App;
+use crate::lore::lasting;
 use crate::object::title;
 use crate::outline::Outline;
 use crate::timeline::{date_text, short_date_text};
@@ -39,7 +40,7 @@ pub const TOOL: Tool = Tool {
     unavailable: |app, action| match &app.world {
         None => Some(tr!("Open a world first")),
         Some(world) if world.content.uploads.is_empty() => Some(tr!("Nothing here yet")),
-        Some(world) => (action == Action::NewRestorePoint && world.session.check(Right::History).is_err()).then(|| tr!("You may look at the restore points, but not add any")),
+        Some(world) => world.session.check(Right::History).err().filter(|_| action == Action::NewRestorePoint).map(|refusal| lasting(refusal.to_string())),
     },
     frame: |app, ctx| app.restore_frame(ctx),
     on_map: |app, ui, _, view| {

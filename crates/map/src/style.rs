@@ -109,8 +109,18 @@ pub struct Stop {
 
 /// A width or a length that changes with the zoom: stops in increasing zooms, never empty. The zoom of a lone stop does
 /// not count.
-#[derive(Clone, PartialEq, Debug)]
+#[derive(Clone, Debug)]
 pub struct Size(pub Vec<Stop>);
+
+/// Two that are written the same are the same.
+impl PartialEq for Size {
+    fn eq(&self, other: &Size) -> bool {
+        match (&self.0[..], &other.0[..]) {
+            ([only], [other]) => (only.value, only.unit) == (other.value, other.unit),
+            (stops, others) => stops == others,
+        }
+    }
+}
 
 impl Size {
     pub fn pixels(value: f64) -> Size {

@@ -4,6 +4,7 @@ use crate::host::{Change, Host, Question};
 use crate::live::{News, Shared};
 use crate::right::Refusal;
 use crate::lock;
+use i18n::tr;
 use map::{Fonts, Icons, Image, Painter, Style, View};
 use std::sync::Mutex;
 use store::{Edit, Right, SavedView, Sights, User};
@@ -66,18 +67,41 @@ impl Question for DrawSavedView {
     }
 }
 
-/// All of them, in order, in place of those before.
+/// One at a time: what others change in the list stays.
 #[derive(Clone, PartialEq, Debug)]
-pub struct KeepSavedViews {
-    pub views: Vec<SavedView>,
+pub struct ChangeSavedViews {
+    /// Those the window shows while nobody has kept any: they are now kept too. Afterwards, nobody looks at them.
+    pub suggested: Vec<SavedView>,
+    pub change: SavedViewChange,
 }
 
-impl Change for KeepSavedViews {
+/// `view`: as it was read. It is known by its place, whatever its name is now.
+#[derive(Clone, PartialEq, Debug)]
+pub enum SavedViewChange {
+    /// After the others.
+    Add(SavedView),
+    Rename { view: SavedView, name: String },
+    Remove(SavedView),
+}
+
+impl Change for ChangeSavedViews {
     type Done = ();
     const RIGHT: Right = Right::Styles;
 
     fn make(self, edit: &mut Edit, _by: &User) -> Result<(), Refusal> {
-        Ok(edit.set_saved_views(&self.views)?)
+        if edit.saved_views()?.is_none() {
+            edit.set_saved_views(&self.suggested)?;
+        }
+        match &self.change {
+            SavedViewChange::Add(view) => edit.add_saved_view(view)?,
+            SavedViewChange::Rename { view, name } => {
+                if !edit.rename_saved_view(view, name)? {
+                    return Err(Refusal::Failed(tr!("somebody else has just removed this view").into()));
+                }
+            }
+            SavedViewChange::Remove(view) => edit.remove_saved_view(view)?,
+        }
+        Ok(())
     }
 
     fn committed(host: &Host, _: &()) {
@@ -98,6 +122,47 @@ fn picture_view(view: &SavedView, scale: u32) -> View {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Identity;
+    use std::sync::Arc;
+    use store::{Base, NewUser, NewWorld, Rights, Role, World};
+
+    #[test]
+    fn two_people_change_the_list_at_once() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("w.landleft");
+        let world = World::create(&path, &NewWorld { name: "w", base: Base::Land, owner: "mvan" }).unwrap();
+        let mut edit = world.write().unwrap();
+        let alice = edit.add_user(&NewUser { name: "alice", role: Role::Viewer, password: None }).unwrap();
+        edit.set_rights(alice, Rights::NONE.with(Right::Styles, true)).unwrap();
+        edit.commit().unwrap();
+        let host = Host::open(Arc::new(world)).unwrap();
+        let [owner, alice] = [Identity::Here, Identity::Account(alice)].map(|identity| host.join(identity, || ()));
+        let view = |name: &str, zoom| SavedView { name: name.into(), zoom, lat: 43.412_345_678_9, lon: -3.7 };
+        let [coast, town, bridge, quay] = [view("Coast", 12.0), view("Town", 14.5), view("Bridge", 16.0), view("Quay", 17.0)];
+        let suggested = vec![coast.clone(), town.clone()];
+        let change = |change| ChangeSavedViews { suggested: suggested.clone(), change };
+        let names = || host.world.read().unwrap().saved_views().unwrap().unwrap().into_iter().map(|view| view.name).collect::<Vec<_>>();
+
+        // neither has seen what the other one adds, and both still see the suggested ones
+        assert_eq!(owner.change(change(SavedViewChange::Add(bridge.clone()))).wait(), Ok(()));
+        assert_eq!(alice.change(change(SavedViewChange::Add(quay.clone()))).wait(), Ok(()));
+        assert_eq!(names(), ["Coast", "Town", "Bridge", "Quay"]);
+        assert!(alice.news().contains(&News::ReadAgain(Shared::SavedViews)));
+        // one that was renamed meanwhile is still the same one
+        assert_eq!(owner.change(change(SavedViewChange::Rename { view: town.clone(), name: "Old town".into() })).wait(), Ok(()));
+        assert_eq!(alice.change(change(SavedViewChange::Remove(coast.clone()))).wait(), Ok(()));
+        assert_eq!(alice.change(change(SavedViewChange::Rename { view: town.clone(), name: "Upper town".into() })).wait(), Ok(()));
+        assert_eq!(names(), ["Upper town", "Bridge", "Quay"]);
+        // removed twice; renamed once it is gone
+        assert_eq!(owner.change(change(SavedViewChange::Remove(coast.clone()))).wait(), Ok(()));
+        assert!(matches!(owner.change(change(SavedViewChange::Rename { view: coast, name: "Sea".into() })).wait(), Err(Refusal::Failed(_))));
+        for view in [town, bridge, quay] {
+            assert_eq!(owner.change(change(SavedViewChange::Remove(view))).wait(), Ok(()));
+        }
+        drop((owner, alice, host));
+        // an empty list was chosen: nothing is suggested again
+        assert_eq!(World::open(&path).unwrap().read().unwrap().saved_views().unwrap(), Some(vec![]));
+    }
 
     #[test]
     fn pictures_stay_in_the_world() {

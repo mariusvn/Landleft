@@ -4,7 +4,7 @@ use crate::measure;
 use crate::outline::Outline;
 use i18n::tr;
 use session::{Difference, ObjectDetails};
-use store::{Kind, Object, Revision};
+use store::{Kind, Revision};
 
 /// An object at a moment: None is the present.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -30,11 +30,6 @@ impl Details {
         let changes = read.versions.iter().map(|version| in_words(&version.changes)).collect();
         Details { wanted, outline: std::mem::take(&mut read.outline).into(), changes, read }
     }
-}
-
-/// Its name, else the tag that says best what it is, else its number.
-pub fn name_of(object: &Object) -> String {
-    session::said_name(&object.tags).unwrap_or_else(|| title(object.kind(), object.id))
 }
 
 /// "way 135808305".

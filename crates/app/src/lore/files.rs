@@ -89,7 +89,7 @@ fn write(texts: &[LoreText], target: &Target, has_folders: bool) -> Result<Strin
 fn read(paths: &[PathBuf]) -> Result<Vec<(String, String)>, String> {
     let read_one = |path: &PathBuf| -> Result<(String, String), String> {
         let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let text = String::from_utf8(bytes).map_err(|_| tr!("{path} is not a text in UTF-8", path = path.display()))?;
+        let text = String::from_utf8(bytes).map_err(|_| tr!("{path} is not plain text", path = path.display()))?;
         let title = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
         Ok((title, text.trim_start_matches('\u{feff}').replace("\r\n", "\n")))
     };

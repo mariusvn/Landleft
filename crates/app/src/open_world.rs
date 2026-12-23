@@ -1,19 +1,21 @@
 //! The world shown in the window, and where each world was left.
 
+use crate::afar_map::{AfarMap, Shown};
 use crate::claim::{self, Claim};
-use crate::map_ui::Pictures;
+use crate::map_ui::{Near, Pictures, Wanted};
+use crate::textures::Part;
 use crate::view::{self, MapView, Spot, LAST_ZOOM};
 use crate::world_styles::WorldStyles;
-use egui::Color32;
+use egui::{Color32, Painter};
 use map::{Fonts, Icons, Style, TileLimits, Tiles};
 use session::{
-    read_content, About, Address, Asked, Guests, Host, Identity, News, ReadChangesets, ReadContent, Remote, Session, WorldContent, MOST_CHANGESETS, MOST_PLACES_FROM_AFAR,
+    read_content, About, Address, Asked, Guests, Host, Identity, News, ReadChangesets, ReadContent, Remote, Session, Styles, WorldContent, MOST_CHANGESETS, MOST_PLACES_FROM_AFAR,
 };
 use std::collections::BTreeMap;
 use std::ops::Range;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
-use store::{Base, Changeset, Counts, Millis, NewWorld, Revision, RevisionInfo, Settings, World};
+use store::{Base, Changeset, Counts, Millis, Revision, RevisionInfo, World};
 
 /// What the window knows of a world, whatever it shows. Read again each time the world changes.
 #[derive(Clone, PartialEq, Debug, Default)]
@@ -90,22 +92,18 @@ const CLOSE_PLACES: u32 = 10;
 const PLACES_AHEAD: u32 = 50;
 
 pub struct OpenWorld {
-    /// Only while the world closes: its server stops before the file does.
+    /// Only while the world closes: its server stops before the rest, so that guests hear of it first.
     pub server: Option<server::Server>,
-    // before the file, which they hold too
-    /// Those of others who join it. None: it is the world of somebody else.
-    pub guests: Option<Arc<Guests>>,
+    // before the file, which it holds too
     /// What the window asks and changes: it speaks for whoever is in front of this computer.
     pub session: Session,
     pub styles: WorldStyles,
-    pub tiles: Arc<Tiles>,
-    pub world: Arc<World>,
-    _claim: Option<Claim>,
-    _scratch: Option<Scratch>,
-    /// `World::id`.
-    pub id: String,
+    /// The file and all that reads it by itself. None: it is on another computer.
+    pub here: Option<Here>,
     /// Where it is, when it is not here.
     pub afar: Option<Afar>,
+    /// `World::id`.
+    pub id: String,
     pub name: String,
     pub base: Base,
     /// Where it opens the first time.
@@ -121,37 +119,29 @@ pub struct OpenWorld {
     pub view: Option<MapView>,
 }
 
+/// What only the computer that has a world can use. A tool that takes something from here is not for guests.
+pub struct Here {
+    /// Those who have joined the world.
+    pub guests: Arc<Guests>,
+    pub tiles: Arc<Tiles>,
+    pub world: Arc<World>,
+    /// The last blocks asked of `tiles`.
+    wanted: Wanted,
+    /// `WorldStyles::version` of the style that `tiles` shows.
+    shown_style: Option<u64>,
+    _claim: Claim,
+}
+
 /// The computer that has a world this window has joined.
-#[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Afar {
     pub address: Address,
     /// The name of who is there.
     pub host: String,
+    map: AfarMap,
 }
 
-/// Holds the empty world of a guest, for the tools that still read a file instead of asking the session.
-struct Scratch(PathBuf);
-
-impl Scratch {
-    fn new() -> std::io::Result<Scratch> {
-        let folder = std::env::temp_dir().join(format!("landleft-guest-{}", session::scram::new_secret()));
-        std::fs::create_dir(&folder)?;
-        Ok(Scratch(folder))
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-/// The first view chosen in the properties of a world.
-pub fn chosen_view(settings: &Settings) -> Option<(Spot, f64)> {
-    view_of(settings.first_view)
-}
-
-fn view_of(first_view: Option<[f64; 3]>) -> Option<(Spot, f64)> {
+/// `store::Settings::first_view`, chosen in the properties of a world.
+pub fn chosen_view(first_view: Option<[f64; 3]>) -> Option<(Spot, f64)> {
     first_view.map(|[zoom, lat, lon]| (view::spot_of(lat, lon), zoom.clamp(0.0, LAST_ZOOM)))
 }
 
@@ -163,73 +153,99 @@ impl OpenWorld {
         let claim = claim::claim(path)?;
         let open = || -> store::Result<OpenWorld> {
             let world = Arc::new(World::open(path)?);
-            let settings = world.read()?.settings()?;
-            let mut content = Content::default();
-            content.take(read_content(&world, 0)?);
+            let (id, settings, styles) = {
+                let db = world.read()?;
+                (world.id().to_string(), db.settings()?, WorldStyles::new(session::styles_of(&db)?))
+            };
+            let content = read_content(&world, 0)?;
             let host = Host::open(world.clone())?;
             let session = host.join(Identity::Here, {
                 let ctx = ctx.clone();
                 move || ctx.request_repaint()
             });
             // tests leave the user's own alone
-            let tile_file = if cfg!(test) { None } else { crate::command::tile_file() };
-            let mut opened = OpenWorld::around(world, Session::Here(session), tile_file, content, ctx)?;
-            host.follow(&opened.tiles);
-            opened.guests = Some(Guests::new(host));
-            opened._claim = Some(claim);
-            opened.first_view = chosen_view(&settings);
-            (opened.name, opened.base) = (settings.name, settings.base);
-            Ok(opened)
+            let limits = TileLimits { file: if cfg!(test) { None } else { crate::command::tile_file() }, ..Default::default() };
+            let tiles = Arc::new(Tiles::with(world.clone(), None, Fonts::usual(), Icons::default(), limits)?);
+            host.follow(&tiles);
+            tiles.on_picture({
+                let ctx = ctx.clone();
+                move || ctx.request_repaint()
+            });
+            let here = Here { guests: Guests::new(host), tiles, world, wanted: Wanted::default(), shown_style: None, _claim: claim };
+            let about = About { id, name: settings.name, base: settings.base, first_view: settings.first_view, host: String::new() };
+            Ok(OpenWorld::new(Session::Here(session), about, styles, content, Some(here), None))
         };
         open().map_err(|e| in_words(e, path))
     }
 
     /// The world of a host, once its session has let this window in.
-    pub fn joined(session: Remote, address: Address, about: About, ctx: &egui::Context) -> Result<OpenWorld, String> {
-        let scratch = Scratch::new().map_err(|e| format!("{}: {e}", std::env::temp_dir().display()))?;
-        let path = scratch.0.join("empty.landleft");
-        let world = World::create(&path, &NewWorld { name: &about.name, base: about.base, owner: "landleft" }).map_err(|e| e.to_string())?;
-        let mut opened = OpenWorld::around(Arc::new(world), Session::Afar(session), None, Content::default(), ctx).map_err(|e| e.to_string())?;
-        opened._scratch = Some(scratch);
-        opened.is_content_old = true;
-        let host: String = if about.host.is_empty() { i18n::tr!("the host").into() } else { about.host };
-        opened.afar = Some(Afar { address, host });
-        opened.first_view = view_of(about.first_view);
-        (opened.id, opened.name, opened.base) = (about.id, about.name, about.base);
-        Ok(opened)
+    pub fn joined(session: Remote, address: Address, about: About, styles: Styles, content: WorldContent, ctx: &egui::Context) -> OpenWorld {
+        let host: String = if about.host.is_empty() { i18n::tr!("the host").into() } else { about.host.clone() };
+        OpenWorld::new(Session::Afar(session), about, WorldStyles::new(styles), content, None, Some(Afar { address, host, map: AfarMap::new(0, ctx) }))
     }
 
-    fn around(world: Arc<World>, session: Session, tile_file: Option<PathBuf>, content: Content, ctx: &egui::Context) -> store::Result<OpenWorld> {
-        let limits = TileLimits { file: tile_file, ..Default::default() };
-        let tiles = Arc::new(Tiles::with(world.clone(), None, Fonts::usual(), Icons::default(), limits)?);
-        let styles = WorldStyles::open(&world, &tiles, ctx)?;
-        let ctx = ctx.clone();
-        tiles.on_picture(move || ctx.request_repaint());
-        Ok(OpenWorld {
+    fn new(session: Session, about: About, styles: WorldStyles, read: WorldContent, here: Option<Here>, afar: Option<Afar>) -> OpenWorld {
+        let mut content = Content::default();
+        content.take(read);
+        OpenWorld {
             server: None,
-            guests: None,
             session,
             styles,
-            tiles,
-            _claim: None,
-            _scratch: None,
-            id: world.id().to_string(),
-            afar: None,
-            name: String::new(),
-            base: Base::Ocean,
-            first_view: None,
-            world,
+            here,
+            afar,
+            id: about.id,
+            name: about.name,
+            base: about.base,
+            first_view: chosen_view(about.first_view),
             content,
             is_content_old: false,
             reading_content: Asked::default(),
             past: None,
             pictures: Pictures::default(),
             view: None,
-        })
+        }
+    }
+
+    /// Its map in the window, drawn in the style on screen.
+    pub fn draw(&mut self, painter: &Painter, view: &MapView) {
+        let background = self.background();
+        if let Some(here) = &mut self.here {
+            if here.shown_style != Some(self.styles.version) {
+                here.tiles.show_style(Some(self.styles.style().clone()));
+                here.shown_style = Some(self.styles.version);
+            }
+            self.pictures.draw(&mut Near::new(&here.tiles, &mut here.wanted), painter, view, background);
+        } else if let (Some(afar), Some(remote)) = (&mut self.afar, self.session.afar()) {
+            let look = self.styles.shown().look(self.past);
+            self.pictures.draw(&mut Shown { map: &mut afar.map, remote, look }, painter, view, background);
+        }
+    }
+
+    /// Of the map there. None: it is not drawn yet.
+    pub fn colour_at(&self, view: &MapView, scale: u32, spot: Spot) -> Option<[u8; 3]> {
+        match (&self.here, &self.afar) {
+            (Some(here), _) => {
+                let (part, place) = Part::at(view, scale, spot)?;
+                here.tiles.picture(part.block(), scale).map(|picture| part.colour_of(&picture.image, place))
+            }
+            (None, Some(afar)) => afar.map.colour_at(view, scale, spot),
+            (None, None) => None,
+        }
+    }
+
+    /// Whether some of the map cannot be drawn. Why is in the log of the computer that has the world.
+    pub fn has_map_failed(&self) -> bool {
+        match (&self.here, self.session.afar()) {
+            (Some(here), _) => here.tiles.failure().is_some(),
+            (None, remote) => remote.is_some_and(|remote| remote.has_map_failed(0)),
+        }
     }
 
     pub fn on_news(&mut self, news: &News) {
         self.is_content_old |= matches!(news, News::WorldChanged(_) | News::StartAgain);
+        if let (News::StartAgain, Some(afar)) = (news, &mut self.afar) {
+            afar.map.start_again();
+        }
     }
 
     /// To be called at each frame.
@@ -399,8 +415,9 @@ mod tests {
         let mut world = open(&path).unwrap();
         assert_eq!((world.name.as_str(), &world.content), ("Bréval", &Content { is_empty: true, area: None, credit: String::new(), file_size: world.content.file_size, ..Default::default() }));
         world.view = Some(MapView::whole_world(Rect::from_min_size(Pos2::ZERO, Vec2::new(1224.0, 846.0))));
-        world.world.import(&file, 1, &mut |_, _| true).unwrap();
-        world.tiles.world_changed().unwrap();
+        let here = world.here.as_ref().unwrap();
+        here.world.import(&file, 1, &mut |_, _| true).unwrap();
+        here.tiles.world_changed().unwrap();
         world.session.news().iter().for_each(|news| world.on_news(news));
         assert!(!world.is_settled());
         while world.content.uploads.is_empty() {

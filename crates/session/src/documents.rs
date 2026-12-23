@@ -4,6 +4,7 @@ use crate::content::LiveNote;
 use crate::copy::{LiveCopy, ReadCopy, Unsent};
 use crate::live::{DocumentKey, News, Opened, Say};
 use crate::right::Refusal;
+use crate::shape::missing;
 use i18n::tr;
 use std::collections::BTreeMap;
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
@@ -18,9 +19,15 @@ const QUICKLY_READ: usize = 16 << 10;
 /// A long document being read.
 struct Reading {
     opened: Opened,
-    read: Receiver<Option<ReadCopy>>,
+    read: Receiver<Option<Read>>,
     /// What came about it meanwhile.
     late: Vec<News>,
+}
+
+enum Read {
+    Whole(ReadCopy),
+    /// What the copy there is lacks: after a cut, the rest of the document is not gone through again.
+    Missing(Vec<u8>),
 }
 
 #[derive(Default)]
@@ -41,7 +48,7 @@ struct Slot {
 pub struct Documents {
     slots: BTreeMap<DocumentKey, Slot>,
     outgoing: Vec<Say>,
-    /// One for each step that can be undone, the last one last; then for those that can be redone.
+    /// Of the lore: one for each step that can be undone, the last one last; then for those that can be redone.
     done: Vec<DocumentKey>,
     undone: Vec<DocumentKey>,
     unsent: Vec<Unsent>,
@@ -76,8 +83,22 @@ impl Documents {
     pub fn notes(&self) -> impl Iterator<Item = (i64, LiveNote)> {
         self.slots.iter().filter_map(|(document, slot)| match document {
             DocumentKey::Note(id) => Some((*id, slot.copy.as_ref()?.note())),
-            DocumentKey::Text(_) => None,
+            _ => None,
         })
+    }
+
+    /// One that is there already, whether it is shown or not.
+    pub fn copy(&mut self, document: &DocumentKey) -> Option<&mut LiveCopy> {
+        self.slots.get_mut(document)?.copy.as_mut()
+    }
+
+    /// Leaves it at once, with what could be undone in it: it is no longer in the world.
+    pub fn forget(&mut self, document: &DocumentKey) {
+        if self.slots.remove(document).is_some_and(|slot| slot.copy.is_some() || slot.is_opening) {
+            self.outgoing.push(Say::Close { document: document.clone() });
+        }
+        self.done.retain(|step| step != document);
+        self.undone.retain(|step| step != document);
     }
 
     /// Why it cannot be opened.
@@ -93,20 +114,30 @@ impl Documents {
                 let slot = self.slots.get_mut(&document)?;
                 (slot.is_opening, slot.reading) = (false, None);
                 match opened {
-                    Ok(opened) if slot.copy.as_mut().is_some_and(|copy| copy.go_on(&opened)) => {}
                     Ok(opened) if opened.state.len() > QUICKLY_READ => {
-                        let (sender, read) = channel();
-                        let to_read = opened.clone();
-                        std::thread::spawn(move || drop(sender.send(ReadCopy::new(&to_read))));
+                        let known = slot.copy.as_ref().and_then(|copy| copy.known_of(&opened));
+                        let ((sender, read), to_read) = (channel(), opened.clone());
+                        std::thread::spawn(move || {
+                            let read = match known {
+                                Some(known) => missing(&to_read.state, &known).map(Read::Missing),
+                                None => ReadCopy::new(&to_read).map(Read::Whole),
+                            };
+                            let _ = sender.send(read);
+                        });
                         (slot.is_opening, slot.reading) = (true, Some(Reading { opened, read, late: Vec::new() }));
                     }
+                    Ok(opened) if slot.copy.as_mut().is_some_and(|copy| copy.go_on(&opened, &opened.state)) => {}
                     Ok(opened) => {
                         let read = ReadCopy::new(&opened);
                         self.begin(&document, &opened, read);
                     }
                     Err(because) => {
+                        let copy = slot.copy.take();
+                        // a style takes what was made of it with it, and that it left is told where styles are listed
+                        if because != Refusal::Gone || !matches!(document, DocumentKey::Draft(_)) {
+                            self.unsent.extend(copy.iter().flat_map(LiveCopy::unsent));
+                        }
                         slot.failure = Some(because);
-                        self.unsent.extend(slot.copy.take().iter().flat_map(LiveCopy::unsent));
                     }
                 }
                 self.count_steps();
@@ -181,7 +212,13 @@ impl Documents {
         };
         let Some(Reading { opened, late, .. }) = slot.reading.take() else { return };
         slot.is_opening = false;
-        self.begin(document, &opened, read);
+        match read {
+            Some(Read::Missing(missing)) if slot.copy.as_mut().is_some_and(|copy| copy.go_on(&opened, &missing)) => {}
+            // it could not go on after all
+            Some(Read::Missing(_)) => self.begin(document, &opened, ReadCopy::new(&opened)),
+            Some(Read::Whole(read)) => self.begin(document, &opened, Some(read)),
+            None => self.begin(document, &opened, None),
+        }
         self.count_steps();
         for news in late {
             self.came(news);
@@ -223,9 +260,12 @@ impl Documents {
             self.count_steps();
         }
         for (document, slot) in &mut self.slots {
-            if let Some(copy) = &mut slot.copy {
+            // while it opens again, what is typed waits: the host may lack what came just before, and would refuse it. See `LiveCopy::go_on`
+            if !slot.is_opening
+                && let Some(copy) = &mut slot.copy
+            {
                 self.outgoing.append(&mut copy.outgoing());
-                if !slot.is_shown && copy.waiting() == 0 && copy.steps() == (0, 0) && !slot.is_opening {
+                if !slot.is_shown && copy.waiting() == 0 && copy.steps() == (0, 0) {
                     slot.copy = None;
                     self.outgoing.push(Say::Close { document: document.clone() });
                 }
@@ -260,7 +300,12 @@ impl Documents {
         changed.sort_by_key(|(_, slot)| slot.copy.as_ref().and_then(LiveCopy::changed_at));
         for (document, slot) in changed {
             // a document where something new was done keeps none to redo; the others keep theirs, but in another order
-            if slot.copy.as_mut().is_some_and(LiveCopy::take_is_changed) {
+            let is_changed = slot.copy.as_mut().is_some_and(LiveCopy::take_is_changed);
+            if !document.is_lore() {
+                slot.steps = slot.copy.as_ref().map_or((0, 0), LiveCopy::steps);
+                continue;
+            }
+            if is_changed {
                 self.undone.clear();
             }
             let steps = slot.copy.as_ref().map_or((0, 0), LiveCopy::steps);
@@ -274,10 +319,13 @@ impl Documents {
         }
     }
 
-    /// Takes back the last thing done in this window, in `within` or in any document; never what others did. Gives where it was.
+    /// Takes back the last thing done in this window, in `within` or in any document of the lore; never what others did. Gives where it
+    /// was.
     pub fn undo(&mut self, within: Option<&DocumentKey>) -> Option<DocumentKey> {
         let document = self.step_back(within, false)?;
-        self.undone.push(document.clone());
+        if document.is_lore() {
+            self.undone.push(document.clone());
+        }
         Some(document)
     }
 
@@ -323,6 +371,6 @@ impl Documents {
     }
 
     fn steps(&self, within: Option<&DocumentKey>, count: impl Fn(&LiveCopy) -> usize) -> usize {
-        self.slots.iter().filter(|(document, _)| within.is_none_or(|within| within == *document)).filter_map(|(_, slot)| slot.copy.as_ref()).map(count).sum()
+        self.slots.iter().filter(|(document, _)| within.map_or(document.is_lore(), |within| within == *document)).filter_map(|(_, slot)| slot.copy.as_ref()).map(count).sum()
     }
 }

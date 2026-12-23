@@ -61,6 +61,14 @@ impl Session {
         }
     }
 
+    /// What was asked with `change` and may be lost if the window leaves now. None on the computer that has the world: they are waited for.
+    pub fn unanswered_changes(&self) -> usize {
+        match self {
+            Session::Here(_) => 0,
+            Session::Afar(remote) => remote.unanswered_changes(),
+        }
+    }
+
     /// Something about a live document, see `Documents`.
     pub fn say(&self, say: Say) {
         match self {

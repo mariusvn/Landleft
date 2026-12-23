@@ -7,14 +7,15 @@ mod size;
 use crate::app::App;
 use crate::french::rule_name;
 use crate::panels::Panel;
+use crate::styling::allowed;
 use crate::tool::Tool;
 use crate::view::MapView;
 use egui::{pos2, vec2, Id, Rect, Response, Sense, Stroke, Ui};
 use i18n::tr;
 use map::format::{read_conditions, write_conditions};
 use map::style::{Swatch, LAST_ZOOM};
-use map::{Block, Rule, Style};
-use std::sync::{Arc, OnceLock};
+use map::{Rule, Style};
+use session::{Asked, Session};
 use store::Geometry;
 use ui::dialog;
 use ui::icons::{self, icon};
@@ -31,7 +32,7 @@ pub const TOOL: Tool = Tool {
     panel: |app, ui, _| app.rule_panel(ui),
     on_map: |app, ui, _, view| app.pick_colour(ui, view),
     on_world: |app, _| {
-        app.tools.rule_panel = State { fonts: std::mem::take(&mut app.tools.rule_panel.fonts), ..Default::default() };
+        app.tools.rule_panel = State::default();
         app.tools.samples = Default::default();
     },
     is_busy: |app| app.tools.samples.is_busy(),
@@ -49,8 +50,9 @@ pub struct State {
     new_colour: String,
     /// Typed to find an icon.
     icon_filter: String,
-    /// Of this computer, read by a thread the first time they are needed.
-    fonts: Option<Arc<OnceLock<Vec<String>>>>,
+    /// Those of the computer that draws the map, asked for the first time they are needed.
+    fonts: Option<Vec<String>>,
+    asked_fonts: Asked<Vec<String>>,
 }
 
 /// Where the map is: what sizes in metres depend on.
@@ -73,6 +75,9 @@ struct Editor<'a> {
     published: Option<&'a Rule>,
     rule_id: String,
     around: Around,
+    session: &'a Session,
+    /// Why nothing can be changed.
+    refusal: Option<&'static str>,
     state: &'a mut State,
     /// To be added to the palette.
     new_swatch: Option<Swatch>,
@@ -133,8 +138,8 @@ pub fn typed<T>(ui: &mut Ui, id: Id, shown: &str, width: f32, read: impl FnOnce(
     }
 }
 
-/// A part of the panel that folds. True: its cross was clicked.
-fn section(ui: &mut Ui, title: &str, can_leave: bool, add: impl FnOnce(&mut Ui)) -> bool {
+/// A part of the panel that folds, also when what is in it cannot be changed. True: its cross was clicked.
+fn section(ui: &mut Ui, title: &str, can_leave: bool, refusal: Option<&str>, add: impl FnOnce(&mut Ui)) -> bool {
     let id = Id::new(("rule_section", title));
     let mut is_open = ui.data_mut(|data| *data.get_temp_mut_or(id, true));
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::click());
@@ -144,7 +149,7 @@ fn section(ui: &mut Ui, title: &str, can_leave: bool, add: impl FnOnce(&mut Ui))
     response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::CollapsingHeader, true, is_open, title));
     let is_leaving = can_leave && {
         let place = Rect::from_center_size(pos2(rect.right() - 14.0, rect.center().y), egui::Vec2::splat(20.0));
-        icons::button_at(ui, place, id.with("remove"), icon!("close"), tr!("Remove"), true, false).clicked()
+        icons::button_at(ui, place, id.with("remove"), icon!("close"), refusal.unwrap_or(tr!("Remove")), refusal.is_none(), false).clicked()
     };
     if response.clicked() {
         is_open = !is_open;
@@ -154,7 +159,7 @@ fn section(ui: &mut Ui, title: &str, can_leave: bool, add: impl FnOnce(&mut Ui))
         let frame = egui::Frame::new().inner_margin(egui::Margin { left: 8, right: 8, top: 2, bottom: 8 });
         frame.show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 6.0;
-            ui.push_id(title, add);
+            allowed(ui, refusal, |ui| _ = ui.push_id(title, add));
         });
     }
     is_leaving
@@ -178,6 +183,7 @@ impl App {
         let Some(mut rule) = self.selected_rule().cloned() else {
             return ui::panels::message(ui, tr!("Choose a rule in the Style panel, or click the map with the style picker"));
         };
+        let refusal = self.style_refusal();
         let Some(world) = &self.world else { return };
         let view = world.view.unwrap_or(MapView::whole_world(self.map_rect));
         let around = Around { zoom: view.level(), row: (view.center[1] * u32::MAX as f64) as u32 };
@@ -187,6 +193,8 @@ impl App {
             published: world.styles.shown().published.as_ref().and_then(|style| style.rules().iter().find(|published| published.id == rule.id)),
             rule_id: rule.id.clone(),
             around,
+            session: &world.session,
+            refusal,
             state: &mut self.tools.rule_panel,
             new_swatch: None,
         };
@@ -246,24 +254,13 @@ impl App {
     }
 
     fn colour_of_map(&self, ui: &Ui, view: &MapView, at: egui::Pos2) -> Option<[u8; 3]> {
-        let scale = crate::map_ui::picture_scale(ui.ctx());
-        let zoom = view.level();
-        let [x, y] = view.to_spot(at).map(|axis| axis * (map::TILE as f64) * (zoom as f64).exp2());
-        if x < 0.0 || y < 0.0 {
-            return None;
-        }
-        let (block, _) = Block::of_tile(zoom, x as u32 / map::TILE, y as u32 / map::TILE);
-        let picture = self.world.as_ref()?.tiles.picture(block, scale)?;
-        let shown = block.view(scale);
-        let pixel = |axis: f64, start: u32| ((axis - start as f64) * scale as f64) as u32;
-        let (x, y) = (pixel(x, shown.left), pixel(y, shown.top));
-        (x < picture.image.width && y < picture.image.height).then(|| picture.image.pixel(x, y))
+        self.world.as_ref()?.colour_at(view, crate::map_ui::picture_scale(ui.ctx()), view.to_spot(at))
     }
 }
 
 impl Editor<'_> {
     fn show(&mut self, ui: &mut Ui, rule: &mut Rule) {
-        section(ui, tr!("Applies to"), false, |ui| self.applies_to(ui, rule));
+        section(ui, tr!("Applies to"), false, self.refusal, |ui| self.applies_to(ui, rule));
         self.effects(ui, rule);
     }
 

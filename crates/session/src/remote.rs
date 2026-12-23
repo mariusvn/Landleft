@@ -10,17 +10,19 @@
 use crate::asking::{Travels, CHANGE_PASSWORD, OFFER_PASSWORD};
 use crate::guests::LineKind;
 use crate::host::{Change, Identity, Person, Question};
-use crate::line::{Ears, Ended, Health, Kind, Line, Packet, Reason};
+use crate::line::{Ears, Ended, Health, Kind, Line, Packet, Reason, MOST_KEPT};
 use crate::live::{DocumentKey, Myself, News, Say};
 use crate::local::Asked;
 use crate::lock;
+use crate::maps::{MapNews, WantedTiles, MAPS};
 use crate::password::{new_password, PasswordOffer};
 use crate::reaching::{Address, Dial, Door, NotLetIn, Refused};
 use crate::right::Refusal;
 use crate::windows::Windows;
 use crate::wire::{decode, Rubbish, Wire};
 use i18n::tr;
-use std::collections::BTreeMap;
+use map::{TileId, TileNews};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::convert::Infallible;
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -39,6 +41,8 @@ const WAITS: [u64; 5] = [1, 2, 4, 8, 15];
 const PATIENCE: Duration = Duration::from_secs(1);
 /// For the goodbye of a window that closes.
 const PARTING: Duration = Duration::from_millis(300);
+/// Bytes of the file of a tile. One of a fine screen has 768 KB of pixels.
+const LARGEST_TILE: usize = 2 << 20;
 /// `Windows` for one.
 const MINE: u64 = 0;
 
@@ -101,6 +105,7 @@ impl Remote {
             state: Mutex::new(State::Joining),
             hurried: Notify::new(),
             is_leaving: AtomicBool::new(false),
+            maps: Mutex::default(),
         });
         let (ending, end) = channel();
         (Remote { guest: guest.clone(), end: Mutex::new(end) }, guest, ending)
@@ -136,6 +141,11 @@ impl Remote {
         self.guest.ask(Kind::Change, C::NUMBER, change)
     }
 
+    /// Changes the host has not answered yet: it may not have received them. Never waits.
+    pub fn unanswered_changes(&self) -> usize {
+        lock(&self.guest.present).asked.values().filter(|waiting| waiting.kind == Kind::Change).count()
+    }
+
     /// Something about a live document, see `Documents`. Never waits.
     pub fn say(&self, say: Say) {
         self.guest.say(say);
@@ -144,6 +154,30 @@ impl Remote {
     /// Those that came since the last call, for each frame. Never waits.
     pub fn news(&self) -> Vec<News> {
         self.guest.news.take(MINE)
+    }
+
+    /// What shows of one of the `MAPS`: its tiles come one after the other, and again when they change. Never waits. To be said again after
+    /// `News::StartAgain`.
+    pub fn show_map(&self, map: u8, wanted: WantedTiles) {
+        if let Some(shown) = lock(&self.guest.maps).get_mut(map as usize) {
+            shown.tiles = wanted.tiles.iter().map(|tile| tile.0).collect();
+            let ShownMap { tiles, came, .. } = shown;
+            came.retain(|tile, _| tiles.contains(tile));
+            shown.has_failed = false;
+        }
+        if let Some(packet) = Packet::new(Kind::Tiles, &(map, wanted)) {
+            lock(&self.guest.present).live.say_latest(Latest::Map(map), packet);
+        }
+    }
+
+    /// The tiles of a map that came since the last call. Never waits.
+    pub fn pictures(&self, map: u8) -> Vec<TileNews> {
+        lock(&self.guest.maps).get_mut(map as usize).map(|shown| shown.came.drain().map(|(_, news)| news).collect()).unwrap_or_default()
+    }
+
+    /// Whether the host could not draw some of what shows of this map. It tries again by itself. Never waits.
+    pub fn has_map_failed(&self, map: u8) -> bool {
+        lock(&self.guest.maps).get(map as usize).is_some_and(|shown| shown.has_failed)
     }
 
     /// Whoever logged in from afar has one.
@@ -238,6 +272,11 @@ fn no_connection() -> Refusal {
     Refusal::Failed(tr!("there is no connection to the host").into())
 }
 
+/// Of a change that has no answer: the host may have received it.
+fn perhaps_made() -> Refusal {
+    Refusal::Failed(tr!("the connection was lost before the answer: look whether it was done").into())
+}
+
 fn too_long() -> Refusal {
     Refusal::Failed(tr!("this is too long to be sent to the host").into())
 }
@@ -254,6 +293,17 @@ struct Guest {
     /// Asked not to wait for the next try, or to leave.
     hurried: Notify,
     is_leaving: AtomicBool,
+    maps: Mutex<[ShownMap; MAPS as usize]>,
+}
+
+/// One of the maps of this window.
+#[derive(Default)]
+struct ShownMap {
+    /// What was asked for last: nothing else is kept.
+    tiles: HashSet<TileId>,
+    /// Those that came and were not taken yet.
+    came: HashMap<TileId, TileNews>,
+    has_failed: bool,
 }
 
 enum State {
@@ -263,9 +313,17 @@ enum State {
     Over(Over),
 }
 
+/// What a guest says of which only the last word counts.
+#[derive(Clone, PartialEq, Eq, Debug)]
+enum Latest {
+    Cursor(DocumentKey),
+    /// What shows of a map.
+    Map(u8),
+}
+
 /// The present sitting. A line calls `Ears::hear` while it is locked itself: nothing that waits for a line to receive may hold this.
 struct Present {
-    live: Arc<Line<DocumentKey>>,
+    live: Arc<Line<Latest>>,
     bulk: Arc<Line<()>>,
     /// None: the host has not given one yet.
     sitting: Option<String>,
@@ -342,11 +400,14 @@ impl Guest {
         (id, answer)
     }
 
-    /// A change is made all the same.
+    /// A change is made all the same, and still counts as long as it has no answer.
     fn forget(&self, id: u32) {
         let mut present = lock(&self.present);
-        let is_question = present.asked.remove(&id).is_some_and(|waiting| waiting.kind == Kind::Question);
-        if let Some(packet) = Packet::new(Kind::Forget, &id).filter(|_| is_question) {
+        if present.asked.get(&id).is_none_or(|waiting| waiting.kind == Kind::Change) {
+            return;
+        }
+        present.asked.remove(&id);
+        if let Some(packet) = Packet::new(Kind::Forget, &id) {
             present.live.say(packet, None);
         }
     }
@@ -357,7 +418,7 @@ impl Guest {
         match &say {
             Say::Cursor { document, .. } => {
                 if let Some(packet) = Packet::new(Kind::Latest, &say) {
-                    live.say_latest(document.clone(), packet);
+                    live.say_latest(Latest::Cursor(document.clone()), packet);
                 }
             }
             Say::Hurry => {
@@ -366,7 +427,7 @@ impl Guest {
                 }
             }
             Say::Open { document, .. } | Say::Close { document } | Say::Change { document, .. } => match Packet::new(Kind::Say, &say) {
-                Some(packet) => live.say(packet, Some(document).filter(|_| matches!(say, Say::Close { .. }))),
+                Some(packet) => live.say(packet, matches!(say, Say::Close { .. }).then(|| Latest::Cursor(document.clone())).as_ref()),
                 None => {
                     if let Say::Change { number, change, .. } = say {
                         self.news.tell(MINE, News::Refused { document: document.clone(), number, taken: change.saturating_sub(1), because: too_long() });
@@ -406,7 +467,7 @@ impl Guest {
             changes
         };
         for waiting in lost.into_values() {
-            let _ = (waiting.give)(Err(Refusal::Failed(tr!("the connection was lost before the answer: look whether it was done").into())));
+            let _ = (waiting.give)(Err(perhaps_made()));
         }
         self.news.tell(MINE, News::StartAgain);
         (self.wake)();
@@ -423,7 +484,7 @@ impl Guest {
             std::mem::take(&mut present.asked)
         };
         for waiting in asked.into_values() {
-            let _ = (waiting.give)(Err(no_connection()));
+            let _ = (waiting.give)(Err(if waiting.kind == Kind::Change { perhaps_made() } else { no_connection() }));
         }
         (self.wake)();
     }
@@ -445,6 +506,10 @@ impl Ears for Guest {
                 let whole = {
                     let mut present = lock(&self.present);
                     let Some(waiting) = present.asked.get_mut(&id) else { return Ok(()) };
+                    // the host cannot keep more than that for a line
+                    if waiting.parts.len() + part.len() > MOST_KEPT {
+                        return Err(Rubbish);
+                    }
                     waiting.parts.extend(part);
                     is_last.then(|| std::mem::take(&mut waiting.parts))
                 };
@@ -459,7 +524,29 @@ impl Ears for Guest {
                 self.news.tell(MINE, news);
                 Ok(())
             }
-            Kind::Question | Kind::Change | Kind::Forget | Kind::Say | Kind::Tiles | Kind::Picture => Err(Rubbish),
+            Kind::Picture => {
+                let (map, news) = decode::<MapNews>(&content)?;
+                let mut maps = lock(&self.maps);
+                let shown = maps.get_mut(map as usize).ok_or(Rubbish)?;
+                shown.has_failed = news.is_none();
+                if let Some(mut news) = news {
+                    if news.png.as_ref().is_some_and(|png| png.len() > LARGEST_TILE) {
+                        return Err(Rubbish);
+                    }
+                    if !shown.tiles.contains(&news.tile) {
+                        // it has left the screen while it was on its way
+                        return Ok(());
+                    }
+                    if news.png.is_none() && let Some(before) = shown.came.get_mut(&news.tile).filter(|before| before.version == news.version) {
+                        // the window has not seen it yet
+                        news.png = before.png.take();
+                    }
+                    shown.came.insert(news.tile, news);
+                }
+                (self.wake)();
+                Ok(())
+            }
+            Kind::Question | Kind::Change | Kind::Forget | Kind::Say | Kind::Tiles => Err(Rubbish),
         }
     }
 }
@@ -494,8 +581,14 @@ async fn stay(guest: &Guest, dial: &impl Dial) {
                 }
                 None
             }
-            Err(NotLetIn::Refused(why)) => Some(Over::Refused(why)),
+            Err(NotLetIn::Refused(why)) => {
+                if let Refused::NotThere(answer) = &why {
+                    log::warn!("this is not a world to join: {:?}", answer.chars().take(200).collect::<String>());
+                }
+                Some(Over::Refused(why))
+            }
             Err(NotLetIn::Unreachable(e)) if !has_joined => Some(Over::Unreachable(e.kind())),
+            Err(NotLetIn::Over) if !has_joined => Some(Over::Refused(Refused::TooManyWindows)),
             Err(NotLetIn::Unreachable(_) | NotLetIn::Over) => None,
         };
         if let Some(why) = why {
@@ -516,6 +609,8 @@ fn wait_before(tries: usize) -> Duration {
 
 /// Until it is asked to come back, or to leave.
 async fn over(guest: &Guest, why: Over) {
+    // one that hurried while the line was there: it is not about what comes next
+    let _ = timeout(Duration::ZERO, guest.hurried.notified()).await;
     if guest.is_leaving() {
         return;
     }
@@ -575,7 +670,7 @@ async fn talk<D: Dial>(guest: &Guest, dial: &D, stream: D::Stream, connection: u
 }
 
 /// As long as Live is there. Its cuts are nobody's business: pictures only come later.
-async fn keep_bulk(guest: &Guest, dial: &impl Dial, live: &Line<DocumentKey>, bulk: &Line<()>, sitting: String) -> Infallible {
+async fn keep_bulk(guest: &Guest, dial: &impl Dial, live: &Line<Latest>, bulk: &Line<()>, sitting: String) -> Infallible {
     let mut tries = 0;
     loop {
         let start = Instant::now();

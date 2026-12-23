@@ -45,7 +45,8 @@ impl std::fmt::Display for LoginFailure {
 
 impl From<io::Error> for LoginFailure {
     fn from(e: io::Error) -> LoginFailure {
-        LoginFailure::Failed(e.to_string())
+        log::warn!("logging in: {e}");
+        LoginFailure::Failed(tr!("The connection failed. Try again, and ask the host whether the world is still open.").into())
     }
 }
 
@@ -158,13 +159,13 @@ impl Login {
                     break;
                 }
             }
-            Err(io::Error::other(tr!("the host did not accept the login")))
+            Err::<String, LoginFailure>(LoginFailure::Failed(tr!("the host did not accept the login").into()))
         };
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
-        let traded: io::Result<String> = runtime.block_on(async { tokio::time::timeout(TRADE_TIME, ask).await.unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into())) });
+        let traded = runtime.block_on(async { tokio::time::timeout(TRADE_TIME, ask).await.unwrap_or_else(|_| Err(io::Error::from(io::ErrorKind::TimedOut).into())) });
         // a name that is still being looked for is not waited for
         runtime.shutdown_background();
-        Ok(traded?)
+        traded
     }
 }
 

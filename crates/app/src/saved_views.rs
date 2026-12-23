@@ -7,7 +7,8 @@ use crate::tool::Tool;
 use crate::view::{lat_lon, spot_of, MapView, LAST_ZOOM};
 use egui::{pos2, vec2, ColorImage, Context, Id, Rect, Sense, Stroke, StrokeKind, TextureHandle, TextureOptions, Ui, Vec2};
 use i18n::tr;
-use session::{Asked, DrawSavedView, FindSights, KeepSavedViews, News, ReadSavedViews, Shared, SAVED_VIEW_PICTURE};
+use session::{Asked, ChangeSavedViews, DrawSavedView, FindSights, News, ReadSavedViews, SavedViewChange, Shared, SAVED_VIEW_PICTURE};
+use std::time::{Duration, Instant};
 use store::{Revision, Right, SavedView, Sights};
 use ui::icons::{self, icon};
 use ui::panels::{body_font, fit_text, message};
@@ -25,13 +26,16 @@ pub const TOOL: Tool = Tool {
         let reading = app.world.as_ref().map(|world| world.session.ask(ReadSavedViews)).unwrap_or_default();
         app.tools.saved_views = State { reading, ..Default::default() };
     },
-    on_news: |app, news| app.tools.saved_views.is_old |= *news == News::ReadAgain(Shared::SavedViews),
+    on_news: |app, news| app.tools.saved_views.is_old |= matches!(news, News::ReadAgain(Shared::SavedViews) | News::StartAgain),
     is_busy: |app| {
         let state = &app.tools.saved_views;
-        state.reading.is_running() || state.finding.is_running() || state.drawing.is_running() || state.saving.is_running()
+        state.reading.is_running() || state.finding.is_running() || state.drawing.is_running() || !state.saving.is_empty()
     },
     ..Tool::NONE
 };
+
+/// For a guest: the pictures wait until the style has not changed for this long. Each takes with it a style, and a place on the line.
+const STILL: Duration = Duration::from_millis(500);
 
 /// All that decides what a picture looks like.
 #[derive(Clone, PartialEq, Debug)]
@@ -70,9 +74,11 @@ pub struct State {
     drawing: Asked<map::Image>,
     /// What `drawing` is the picture of.
     drawn_view: Option<(SavedView, Look)>,
-    saving: Asked<()>,
-    /// Changed since the last writing.
-    is_dirty: bool,
+    /// The present look, and when it replaced another one.
+    look: Option<Look>,
+    changed_at: Option<Instant>,
+    /// Changes on their way. They are already shown.
+    saving: Vec<Asked<()>>,
     /// The card whose name is being typed.
     renaming: Option<(usize, String)>,
 }
@@ -94,6 +100,15 @@ enum Change {
     Rename(usize, String),
     Delete(usize),
     Add,
+}
+
+/// False once it is over. What was not taken is no longer shown: the list is read again.
+fn is_saving(change: &mut Asked<()>, is_old: &mut bool, status: &mut Option<(String, bool)>) -> bool {
+    if let Some(Err(e)) = change.finished() {
+        *is_old = true;
+        *status = Some((tr!("The saved views were not written: {error}", error = e), true));
+    }
+    change.is_running()
 }
 
 /// Those a world gets before anyone chooses: a style must hold in all of them.
@@ -118,13 +133,20 @@ impl App {
         let is_shown = self.is_saved_views_shown();
         let Some(world) = &self.world else { return };
         let state = &mut self.tools.saved_views;
+        state.saving.retain_mut(|change| is_saving(change, &mut state.is_old, &mut self.status));
         match state.reading.finished() {
+            // something changed since it was asked: it is read again
+            Some(Ok(_)) if state.was_read && (state.is_old || !state.saving.is_empty() || state.renaming.is_some()) => state.is_old = true,
             Some(Ok(views)) => {
                 state.was_read = true;
-                // what was changed here meanwhile is on its way
-                if let Some(views) = views.filter(|_| !state.is_dirty) {
-                    state.is_kept = true;
-                    state.receive(views);
+                match views {
+                    Some(views) => {
+                        state.is_kept = true;
+                        state.receive(views);
+                    }
+                    // the first change was not taken: they are only suggested again
+                    None if state.is_kept => (state.is_kept, state.was_searched, state.cards) = (false, false, Vec::new()),
+                    None => {}
                 }
             }
             Some(Err(e)) => self.status = Some((e.to_string(), true)),
@@ -155,14 +177,7 @@ impl App {
                 }
             }
         }
-        if let Some(Err(e)) = state.saving.finished() {
-            self.status = Some((tr!("The saved views were not written: {error}", error = e), true));
-        }
-        if state.is_dirty && !state.saving.is_running() {
-            state.is_dirty = false;
-            state.saving = world.session.change(KeepSavedViews { views: state.cards.iter().map(|card| card.view.clone()).collect() });
-        }
-        if state.is_old && !state.is_dirty && !state.saving.is_running() && !state.reading.is_running() && state.renaming.is_none() {
+        if state.is_old && state.saving.is_empty() && !state.reading.is_running() && state.renaming.is_none() {
             (state.is_old, state.reading) = (false, world.session.ask(ReadSavedViews));
         }
         if !is_shown {
@@ -174,6 +189,12 @@ impl App {
         }
         // one picture at a time: the last look counts, whatever changed while the others were drawn
         let look = Look { style: world.styles.version, revision: world.content.uploads.last().map_or(0, |upload| upload.0), scale: picture_scale(ctx) };
+        if state.look.as_ref() != Some(&look) {
+            state.changed_at = state.look.replace(look.clone()).map(|_| Instant::now());
+        }
+        if let Some(rest) = state.changed_at.filter(|_| world.afar.is_some()).and_then(|at| STILL.checked_sub(at.elapsed())) {
+            return ctx.request_repaint_after(rest);
+        }
         let late = state.cards.iter().find(|card| card.drawn.as_ref() != Some(&look));
         if let Some(card) = late.filter(|_| !state.drawing.is_running()) {
             state.drawing = world.session.ask(DrawSavedView { view: card.view.clone(), style: world.styles.style().clone(), scale: look.scale });
@@ -221,27 +242,35 @@ impl App {
     }
 
     fn change_saved_views(&mut self, change: Change) {
-        let view = self.world.as_mut().and_then(|world| world.view.as_mut());
+        let Some(world) = &mut self.world else { return };
         let state = &mut self.tools.saved_views;
-        match change {
+        // the suggested ones that stay are now chosen ones
+        let suggested = if state.is_kept { Vec::new() } else { state.cards.iter().map(|card| card.view.clone()).collect() };
+        let change = match change {
             Change::GoTo(at) => {
-                if let (Some(view), Some(card)) = (view, state.cards.get(at)) {
+                if let (Some(view), Some(card)) = (&mut world.view, state.cards.get(at)) {
                     (view.center, view.zoom) = (spot_of(card.view.lat, card.view.lon), card.view.zoom.clamp(0.0, LAST_ZOOM));
                 }
                 return;
             }
-            Change::Rename(at, name) => state.cards[at].view.name = name,
-            Change::Delete(at) => drop(state.cards.remove(at)),
+            Change::Rename(at, name) => {
+                let view = state.cards[at].view.clone();
+                state.cards[at].view.name.clone_from(&name);
+                SavedViewChange::Rename { view, name }
+            }
+            Change::Delete(at) => SavedViewChange::Remove(state.cards.remove(at).view),
             Change::Add => {
-                let Some(view) = view else { return };
+                let Some(view) = &world.view else { return };
                 let (lat, lon) = lat_lon(view.center);
                 let name = tr!("View {number}", number = state.cards.len() + 1);
-                state.cards.push(Card::new(SavedView { name: name.clone(), zoom: view.zoom, lat, lon }));
+                let view = SavedView { name: name.clone(), zoom: view.zoom, lat, lon };
+                state.cards.push(Card::new(view.clone()));
                 state.renaming = Some((state.cards.len() - 1, name));
+                SavedViewChange::Add(view)
             }
-        }
-        // the suggested ones that stay are now chosen ones
-        (state.is_kept, state.is_dirty) = (true, true);
+        };
+        state.is_kept = true;
+        state.saving.push(world.session.change(ChangeSavedViews { suggested, change }));
     }
 }
 

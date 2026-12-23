@@ -5,7 +5,7 @@ mod common;
 use base64::prelude::*;
 use common::*;
 use sha2::{Digest, Sha256};
-use server::{Options, Reach};
+use server::{Options, Reach, Server};
 use std::io::{BufRead, BufReader, Write};
 use std::sync::mpsc::channel;
 use std::time::{Duration, Instant};
@@ -87,6 +87,49 @@ fn who_may_look() {
     // on this computer, a page of another site does not get in
     let (local, _tiles) = start_with_map(Options::default(), |_| ());
     assert_eq!(local.send("GET", TILE, &[("Origin", "https://example.org")], "").status, 401);
+}
+
+#[test]
+fn a_draft_is_not_for_the_public() {
+    // whoever comes may read this world, but not what is being made of its styles
+    let options = Options { reach: Reach::Network, open_reading: true, ..Default::default() };
+    let mut test = start_with(options);
+    let mut edit = test.world.write().unwrap();
+    edit.set_style_draft("atlas", Some(&map::Style::night().to_string())).unwrap();
+    edit.publish_style("île-d-ys", Some(&map::Style::chart().to_string()), false).unwrap();
+    edit.commit().unwrap();
+    let tiles = std::sync::Arc::new(map::Tiles::new(test.world.clone(), None, map::Fonts::new(), map::Icons::default()).unwrap());
+    let extras = server::Extras { tiles: Some(tiles.clone()), is_kept_local: true, ..Default::default() };
+    test.server = Server::start_with(test.world.clone(), Options { port: 0, ..options }, extras).unwrap();
+    let draft = "/tiles/atlas/draft/14/8368/5982.png";
+    assert_eq!((test.send("GET", TILE, &[], "").status, test.send("GET", draft, &[], "").status), (200, 401));
+
+    let vera = test.add("vera", Role::Viewer, Some(PASSWORD));
+    let key = server::create_key(&test.world, vera).unwrap();
+    let login = test.login("vera");
+    let get = |path: &str| {
+        let tile = test.send("GET", path, &[("Authorization", &login)], "");
+        assert_eq!((tile.status, tile.header("content-type")), (200, Some("image/png")), "{path}");
+        tile.body
+    };
+    let published = |style: &str| get(&format!("/tiles/{style}/14/8368/5982.png"));
+    let [atlas, chart, night] = ["atlas", "chart", "night"].map(published);
+    assert!(atlas != night && atlas != chart);
+    assert!(get(draft) == night && test.send("GET", &format!("/k/{key}{draft}"), &[], "").body == night);
+    // a name with an accent, as programs write it
+    assert!(published("%C3%AEle-d-ys") == chart && get("/tiles/%C3%AEle-d-ys/draft/14/8368/5982.png") == chart);
+    // no draft: what was published
+    assert!(get("/tiles/chart/draft/14/8368/5982.png") == chart);
+    assert_eq!(test.send("GET", "/tiles/none/draft/14/8368/5982.png", &[("Authorization", &login)], "").status, 404);
+
+    // while somebody looks at it, it follows what is made of it
+    assert!(tiles.wants_draft("atlas") && !tiles.wants_draft("night"));
+    tiles.show_draft("atlas", Some(map::Style::chart().entries()));
+    let since = Instant::now();
+    while get(draft) != chart {
+        assert!(since.elapsed() < LONG, "it never comes");
+    }
+    assert!(published("atlas") == atlas);
 }
 
 #[test]

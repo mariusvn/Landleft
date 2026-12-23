@@ -2,17 +2,14 @@
 
 use crate::action::Action;
 use crate::app::App;
-use crate::find::{self, Hit, Names, Query, MOST_HITS};
+use crate::find::{self, Hit, Query};
 use crate::lore::{note_icon, property_name, property_text, row_colours, CLOSE_ZOOM};
 use crate::open_world::OpenWorld;
-use crate::reading::Reading;
 use crate::tool::Tool;
 use crate::view::{from_place, lat_lon, Spot};
 use egui::{Context, Key, Modifiers, Ui};
 use i18n::tr;
-use session::{Asked, FindLore, MOST_LORE_HITS};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use session::{Asked, FindLore, FindObjects, FoundObject, Wanted, MOST_HITS, MOST_LORE_HITS};
 use store::{Kind, LoreFound, LoreHit};
 use ui::dialog::{self, ButtonKind, DialogHeader};
 use ui::icons::{self, icon};
@@ -33,8 +30,6 @@ const WIDTH: f32 = 340.0;
 #[derive(Default)]
 pub struct State {
     open: Option<Open>,
-    /// Read at the first search.
-    names: Arc<Mutex<Names>>,
     /// What is typed in Go to Coordinates.
     coordinates: Option<String>,
 }
@@ -52,8 +47,7 @@ struct Open {
     text: String,
     /// Where Escape comes back.
     start: Start,
-    reading: Reading<store::Result<Vec<Hit>>>,
-    is_cancelled: Arc<AtomicBool>,
+    reading: Asked<Vec<FoundObject>>,
     /// What `hits` answers, or what is being read.
     found_for: Option<Query>,
     lore_asked: Asked<Vec<LoreHit>>,
@@ -78,13 +72,6 @@ impl Open {
         let in_lore = |hits: Vec<&LoreHit>| hits.into_iter().cloned().map(Hit::Lore).collect::<Vec<_>>();
         self.hits = in_lore(named).into_iter().chain(self.on_map.iter().cloned()).chain(in_lore(speaking)).collect();
         self.selected = chosen.and_then(|chosen| self.hits.iter().position(|hit| *hit == chosen));
-    }
-}
-
-/// A search that nobody waits for any more stops by itself.
-impl Drop for Open {
-    fn drop(&mut self) {
-        self.is_cancelled.store(true, Ordering::Relaxed);
     }
 }
 
@@ -113,7 +100,7 @@ impl App {
     pub fn search_for(&mut self, text: String) {
         let place = self.world.as_ref().and_then(|world| world.view).map(|view| (view.center, view.zoom));
         let start = (place, self.tools.object_panel.selected);
-        self.tools.search.open = Some(Open { text, start, reading: Reading::default(), is_cancelled: Arc::default(), found_for: None, lore_asked: Asked::default(), lore: vec![], on_map: vec![], hits: vec![], selected: None });
+        self.tools.search.open = Some(Open { text, start, reading: Asked::default(), found_for: None, lore_asked: Asked::default(), lore: vec![], on_map: vec![], hits: vec![], selected: None });
     }
 
     /// Puts a spot in the middle of the map; None: at the present zoom.
@@ -152,12 +139,9 @@ fn frame(app: &mut App, ctx: &Context) {
         app.tools.object_panel.selected = open.start.1;
         return;
     }
-    if let Some(world) = &app.world {
-        search(&mut open, world, app.tools.search.names.clone(), ctx);
-    }
     match open.reading.finished() {
-        Some(Ok(hits)) => {
-            open.on_map = hits;
+        Some(Ok(found)) => {
+            open.on_map = found.into_iter().map(Hit::of).collect();
             open.gather();
         }
         Some(Err(e)) => app.status = Some((e.to_string(), true)),
@@ -171,8 +155,9 @@ fn frame(app: &mut App, ctx: &Context) {
         Some(Err(e)) => app.status = Some((e.to_string(), true)),
         None => {}
     }
-    if open.found_for != open.query() && !open.reading.is_running() && !open.lore_asked.is_running() {
-        ctx.request_repaint();
+    // after the answers: the next search does not wait for another frame
+    if let Some(world) = &app.world {
+        search(&mut open, world);
     }
     let last = open.hits.len().checked_sub(1);
     let moved = match open.selected {
@@ -194,17 +179,10 @@ fn frame(app: &mut App, ctx: &Context) {
     }
 }
 
-/// Starts looking for what is typed, once the thread that looked for something else is done.
-fn search(open: &mut Open, world: &OpenWorld, names: Arc<Mutex<Names>>, ctx: &Context) {
+/// Asks for what is typed. What was asked before is given up, but for a name: those of the world, once read, serve every search.
+fn search(open: &mut Open, world: &OpenWorld) {
     let query = open.query();
-    if query == open.found_for {
-        return;
-    }
-    if open.reading.is_running() {
-        // the names, once read, serve every search
-        if !matches!(open.found_for, Some(Query::Name(_))) {
-            open.is_cancelled.store(true, Ordering::Relaxed);
-        }
+    if query == open.found_for || open.reading.is_running() && matches!(open.found_for, Some(Query::Name(_))) {
         return;
     }
     // the lore cannot be told to stop: one at a time
@@ -217,19 +195,18 @@ fn search(open: &mut Open, world: &OpenWorld, names: Arc<Mutex<Names>>, ctx: &Co
         Some(Query::Name(text)) => open.lore_asked = world.session.ask(FindLore { text: text.clone() }),
         _ => open.lore.clear(),
     }
-    let Some(query) = query else {
-        open.on_map.clear();
-        return open.gather();
+    let wanted = match query {
+        Some(Query::Object(kind, id)) => Wanted::Object(kind, id),
+        Some(Query::Tag(key, value)) => Wanted::Tag { key, value },
+        Some(Query::Name(text)) => Wanted::Name(text),
+        // no need of the world
+        place => {
+            open.reading = Asked::default();
+            open.on_map = if let Some(Query::Place(spot, zoom)) = place { vec![Hit::Place(spot, zoom)] } else { vec![] };
+            return open.gather();
+        }
     };
-    let (world, centre) = (world.world.clone(), world.view.map_or([0.5; 2], |view| view.center));
-    open.is_cancelled = Arc::default();
-    let is_cancelled = open.is_cancelled.clone();
-    open.reading = Reading::start(ctx, move || {
-        let start = std::time::Instant::now();
-        let found = find::find(&world, &mut names.lock().unwrap_or_else(PoisonError::into_inner), &query, centre, &is_cancelled);
-        log::debug!("{query:?}: {:?} found in {:.1?}", found.as_ref().map(Vec::len), start.elapsed());
-        found
-    });
+    open.reading = world.session.ask(FindObjects { wanted, centre: world.view.map_or([0.5; 2], |view| view.center) });
 }
 
 /// The field and what was found, on the left of the map. Returns the line clicked.

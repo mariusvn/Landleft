@@ -26,6 +26,8 @@ impl Reach {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Action {
     Read,
+    /// What is being made of a style: not for the public, even if it may read the world.
+    LookAtDraft,
     Write,
 }
 
@@ -34,6 +36,7 @@ pub fn is_allowed(action: Action, user: Option<&User>, reach: Reach, open_readin
     match (action, user) {
         (Action::Write, user) => user.is_some_and(|user| may(user, Right::Map)),
         (Action::Read, Some(_)) => true,
+        (Action::LookAtDraft, user) => is_allowed(Action::Read, user, reach, false, is_local),
         (Action::Read, None) => open_reading || (reach == Reach::ThisComputer && is_local),
     }
 }
@@ -114,6 +117,9 @@ mod tests {
             (Read, None, Network, false, true, false),
             (Read, None, Network, true, false, true),
             (Read, None, Internet, false, true, false),
+            (LookAtDraft, None, ThisComputer, false, true, true),
+            (LookAtDraft, None, Network, true, false, false),
+            (LookAtDraft, viewer, Network, true, false, true),
             (Write, None, Internet, true, true, false),
             (Read, viewer, Network, false, false, true),
             (Write, None, ThisComputer, false, true, false),

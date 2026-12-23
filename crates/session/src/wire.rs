@@ -6,15 +6,21 @@
 
 use crate::about::About;
 use crate::failures::WrongPassword;
-use crate::live::{Again, Cursor, DocumentKey, Myself, News, Opened, Present, Say, Shared, Spot};
+use crate::dictionary::DictionaryReport;
+use crate::live::{Again, Applying, Cursor, DocumentKey, LongWork, Myself, News, Opened, Present, Say, Shared, Spot};
 use crate::lore::{Lore, LoreText};
 use crate::password::{NewPassword, PasswordOffer};
+use crate::problems::{CutArea, LooseCoast, Problems};
+use crate::properties::Properties;
 use crate::right::Refusal;
-use map::{Image, Style, WorldChange};
+use crate::saved_views::SavedViewChange;
+use crate::search::{FoundObject, Wanted};
+use crate::styles::{SharedStyle, Styles};
+use map::{Compression, Image, Style, WorldChange};
 use std::sync::Arc;
 use store::{
-    Area, Base, Changeset, ChronicleEntry, Counts, Frame, Geometry, Kind, Left, LeftBecause, LoreDate, LoreDocument, LoreFound, LoreHit, LoreNote, LoreNoteDetails, LoreProperty, LoreThing, LoreVersion,
-    Redrawn, RemovedLore, RestorePoint, RevisionInfo, Right, Rights, Role, SavedView, Shape, Sights,
+    Area, Base, Changeset, ChronicleEntry, Counts, DictionaryEntry, Field, Frame, Geometry, Kind, Left, LeftBecause, LoreDate, LoreDocument, LoreFound, LoreHit, LoreNote, LoreNoteDetails, LoreProperty,
+    LoreThing, LoreVersion, Redrawn, RemovedLore, RestorePoint, RevisionInfo, Right, Rights, Role, SavedView, Settings, Shape, Sights,
 };
 
 /// Bytes that say nothing.
@@ -289,7 +295,7 @@ impl<A: Wire, B: Wire> Wire for (A, B) {
 
 // ---------------- live documents ----------------
 
-wire!(enum DocumentKey { 0 Note(id), 1 Text(id) });
+wire!(enum DocumentKey { 0 Note(id), 1 Text(id), 2 Draft(word), 3 Dictionary });
 wire!(enum Say {
     0 Open { document, again },
     1 Close { document },
@@ -314,8 +320,11 @@ wire!(enum News {
     9 StartAgain,
     10 Account(account),
     11 WorldChanged(change),
+    12 Applying(applying),
 });
-wire!(enum Shared { 0 LoreNotes, 1 LoreNote(note), 2 LoreDocuments(note), 3 SavedViews, 4 Accounts, 5 RestorePoints });
+wire!(struct Applying { by, what });
+wire!(enum LongWork { 0 Dictionary { percent }, 1 Tag, 2 Undo });
+wire!(enum Shared { 0 LoreNotes, 1 LoreNote(note), 2 LoreDocuments(note), 3 SavedViews, 4 Accounts, 5 RestorePoints, 6 Styles, 7 Dictionary, 8 Properties });
 wire!(struct Myself { name, role, rights, is_disabled, owner });
 wire!(struct Present { window, user, name, is_host, is_away });
 
@@ -324,6 +333,22 @@ wire!(struct Present { window, user, name, is_host, is_away });
 wire!(struct PasswordOffer { number, host_key, salt });
 wire!(struct NewPassword { number, window_key, salt, hidden_key, proof });
 wire!(enum WrongPassword { 0 Wrong, 1 Wait(seconds) });
+
+// ---------------- styles ----------------
+
+wire!(struct Styles { all, served, shown });
+wire!(struct SharedStyle { word, published, draft, publications, writers });
+
+// ---------------- search, problems, dictionary, properties, saved views ----------------
+
+wire!(enum Wanted { 0 Object(kind, id), 1 Tag { key, value }, 2 Name(text) });
+wire!(struct FoundObject { kind, id, name, what, metres, is_deleted });
+wire!(struct LooseCoast { node, ends, metres, near });
+wire!(struct CutArea { relation, name, ends });
+wire!(struct Problems { coastlines, coastline_count, areas, area_count, tags, tag_count });
+wire!(struct DictionaryReport { applied, uses, unknown, unknown_count });
+wire!(struct Properties { settings, credit });
+wire!(enum SavedViewChange { 0 Add(view), 1 Rename { view, name }, 2 Remove(view) });
 
 // ---------------- the lore ----------------
 
@@ -356,7 +381,7 @@ impl Wire for Rights {
     }
 }
 wire!(enum Right { 0 Map, 1 Lore, 2 Styles, 3 History, 4 Ownership });
-wire!(enum Refusal { 0 NotAllowed { right, owner }, 1 NotFromAfar, 2 NoAccount, 3 WrongPassword(why), 4 Expired, 5 Failed(what) });
+wire!(enum Refusal { 0 NotAllowed { right, owner }, 1 NotFromAfar, 2 NoAccount, 3 WrongPassword(why), 4 Expired, 5 Failed(what), 6 Gone });
 wire!(enum Kind { 0 Node, 1 Way, 2 Relation });
 wire!(enum Geometry { 0 Point, 1 Line, 2 Area });
 wire!(struct Shape { kind, id, geometry, tags, models, parts });
@@ -372,6 +397,9 @@ wire!(struct Left { kind, id, tags, because, by, at });
 wire!(enum LeftBecause { 0 EditedSince, 1 StillUsed, 2 PartsMissing });
 wire!(struct SavedView { name, zoom, lat, lon });
 wire!(struct Sights { densest, coast, crossing });
+wire!(struct Field { key, kind });
+wire!(struct DictionaryEntry { tag, names, geometry, fields, similar_to, first_zoom, description, is_hidden });
+wire!(struct Settings { name, base, credit, licence, first_view, largest_area, most_nodes });
 wire!(enum Base { 0 Ocean, 1 Land });
 wire!(struct About { id, name, base, first_view, host });
 
@@ -387,18 +415,14 @@ impl Wire for Style {
     }
 }
 
-/// Whoever shows it counts on its size.
+/// As a file: ten times smaller. One that is too large for a graphics card would end the program.
 impl Wire for Image {
     fn put(&self, out: &mut Vec<u8>) {
-        self.width.put(out);
-        self.height.put(out);
-        self.rgba.put(out);
+        self.png(Compression::Fast).put(out);
     }
 
     fn get(reader: &mut Reader) -> Result<Image, Rubbish> {
-        let image = Image { width: u32::get(reader)?, height: u32::get(reader)?, rgba: Vec::get(reader)? };
-        let size = (image.width as usize).checked_mul(image.height as usize).and_then(|pixels| pixels.checked_mul(4));
-        if size == Some(image.rgba.len()) { Ok(image) } else { Err(Rubbish) }
+        Image::from_png(&Vec::<u8>::get(reader)?, crate::map_picture::LARGEST_PREVIEW).ok_or(Rubbish)
     }
 }
 
@@ -454,6 +478,7 @@ mod tests {
             Say::Open { document: DocumentKey::Text(3), again: Some(Again { number: 1, author: u64::MAX }) },
             Say::Change { document: DocumentKey::Note(-3), number: 1, change: 2, update: Arc::from([1, 2, 3]), is_apart: true },
             Say::Cursor { document: DocumentKey::Text(3), number: 1, spot },
+            Say::Close { document: DocumentKey::Draft("atlas-2".into()) },
         ]);
         let opened = Opened { number: 1, author: 2, changes: 3, state: Arc::from([9; 40]) };
         let note = LoreNote { id: 1, kind: "town".into(), name: "Salvenac".into(), lat: 436_000_000, lon: -38_700_000 };
@@ -468,6 +493,29 @@ mod tests {
             News::WorldChanged(WorldChange { revision: 9, areas: Some(vec![Redrawn { frame: Frame { min: [1, 2], max: [3, 4] }, first_zoom: 14, last_zoom: 20 }]) }),
             News::Account(Myself { name: "Zoé".into(), role: Role::Editor, rights: Rights::NEW, is_disabled: false, owner: "mvan".into() }),
         ]);
+        check(vec![Say::Close { document: DocumentKey::Dictionary }]);
+        check(vec![News::Applying(Some(Applying { by: "Zoé".into(), what: LongWork::Dictionary { percent: 40 } })), News::Applying(Some(Applying { by: String::new(), what: LongWork::Undo })), News::Applying(None), News::ReadAgain(Shared::Dictionary), News::ReadAgain(Shared::Properties)]);
+        check(vec![Wanted::Object(Kind::Way, -3), Wanted::Tag { key: "highway".into(), value: None }, Wanted::Name("sete".into())]);
+        check(FoundObject { kind: Kind::Relation, id: 7, name: None, what: "place=town".into(), metres: Some(12.5), is_deleted: false });
+        let tag: store::Tag = ("highway".into(), "canal_street".into());
+        check(Problems {
+            coastlines: vec![LooseCoast { node: 1, ends: Some([[0.5, 0.25], [0.5, 0.5]]), metres: 3.0, near: Some("Salvenac".into()) }],
+            coastline_count: 1,
+            areas: vec![CutArea { relation: 2, name: None, ends: None }],
+            area_count: 900,
+            tags: vec![(tag.clone(), 3)],
+            tag_count: 1,
+        });
+        let entry = DictionaryEntry {
+            names: vec![("fr".into(), "Rue-canal".into())],
+            fields: vec![Field { key: "width".into(), kind: "metres".into() }],
+            similar_to: Some(tag.clone()),
+            first_zoom: Some(11),
+            ..DictionaryEntry::new(tag.clone(), Geometry::Line)
+        };
+        check(DictionaryReport { applied: vec![entry], uses: vec![(tag, 2)], unknown: vec![], unknown_count: 0 });
+        let settings = Settings { name: "Salvenac".into(), base: Base::Ocean, credit: String::new(), licence: "CC0".into(), first_view: Some([12.0, 43.6, -3.8]), largest_area: Some(0.5), most_nodes: Some(70_000) };
+        check(Properties { settings, credit: "CC0".into() });
         check(PasswordOffer { number: "7".into(), host_key: [1; 32], salt: Some([2; 16]) });
         check(Refusal::WrongPassword(WrongPassword::Wait(4)));
         assert!(decode::<f64>(&f64::NAN.to_bits().to_le_bytes()).is_err());

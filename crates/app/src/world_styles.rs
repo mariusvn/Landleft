@@ -1,14 +1,14 @@
-//! The styles of the open world: the one the window shows, its undo steps, and a thread that writes them in the world file.
+//! The styles of the open world, as this window shows them. Each has one draft, which everybody changes live (`session::Documents`).
+//! What this window changes shows at once, and joins the live draft a moment later.
 
 use i18n::tr;
-use map::{Style, Tiles};
-use std::sync::mpsc::{channel, Receiver, Sender};
-use std::sync::Arc;
-use std::thread::JoinHandle;
-use store::{Millis, World};
+use map::{MapLook, Style};
+use session::{AddStyle, Asked, DocumentKey, Documents, LiveCopy, News, PublishStyle, ReadPublication, ReadStyles, RemoveStyle, Session, Shared, SharedStyle, ShowStyle, Styles};
+use std::time::{Duration, Instant};
+use store::{Millis, Revision};
 
-/// Of each style, while the world is open.
-const UNDO_STEPS: usize = 100;
+/// Between two parts of a change that goes on, such as a slider that is held: some thirty a second.
+const SENDING_PERIOD: Duration = Duration::from_millis(30);
 
 pub struct WorldStyle {
     /// Its identity, also its word in the addresses of tiles.
@@ -19,13 +19,28 @@ pub struct WorldStyle {
     pub draft: Option<Style>,
     /// Numbers and dates, the oldest first.
     pub publications: Vec<(i64, Millis)>,
-    undo: Vec<Style>,
-    redo: Vec<Style>,
+    /// The names of those who changed the draft.
+    writers: Vec<String>,
+    /// Somebody else changed the draft, and `writers` may not say so yet: the world file is late, by seconds during a long writing.
+    is_changed_from_afar: bool,
+    /// What it was before the changes of this window that are not in the live draft yet.
+    unsent: Option<Style>,
+}
+
+/// The styles of the program are named in the language of the window.
+pub fn style_label(name: &str) -> &str {
+    match name {
+        "Atlas" => tr!("Atlas"),
+        "Old chart" => tr!("Old chart"),
+        "Night" => tr!("Night"),
+        name => name,
+    }
 }
 
 impl WorldStyle {
-    fn new(word: &str, published: Option<Style>, draft: Option<Style>) -> WorldStyle {
-        WorldStyle { word: word.into(), published, draft, publications: vec![], undo: vec![], redo: vec![] }
+    fn new(read: SharedStyle) -> WorldStyle {
+        let SharedStyle { word, published, draft, publications, writers } = read;
+        WorldStyle { word, published, draft, publications, writers, is_changed_from_afar: false, unsent: None }
     }
 
     /// As the window shows it.
@@ -34,29 +49,17 @@ impl WorldStyle {
     }
 
     pub fn label(&self) -> &str {
-        match self.style().name.as_str() {
-            "Atlas" => tr!("Atlas"),
-            "Old chart" => tr!("Old chart"),
-            "Night" => tr!("Night"),
-            name => name,
-        }
+        style_label(&self.style().name)
     }
-}
 
-/// To be written in the world file, in this order.
-enum Write {
-    Draft { word: String, text: Option<String> },
-    /// `style`: None if the text did not change.
-    Publish { word: String, style: Option<Style>, is_direct: bool },
-    Shown(String),
-    Remove(String),
-}
+    /// As a host draws it for this window.
+    pub fn look(&self, at: Option<Revision>) -> MapLook {
+        MapLook { style: self.word.clone(), is_draft: self.draft.is_some(), at }
+    }
 
-/// A style is now what others receive.
-struct Publication {
-    word: String,
-    style: Option<Style>,
-    publications: Vec<(i64, Millis)>,
+    fn document(&self) -> DocumentKey {
+        DocumentKey::Draft(self.word.clone())
+    }
 }
 
 pub struct WorldStyles {
@@ -66,64 +69,58 @@ pub struct WorldStyles {
     served: String,
     /// Another one after each change of what the window shows.
     pub version: u64,
-    world: Arc<World>,
-    tiles: Arc<Tiles>,
-    /// The draft on screen is not written yet.
+    /// `version` after the last change made in this window.
+    pub own_version: u64,
+    /// The name of whoever this window speaks for.
+    myself: String,
+    /// Something was changed here since the mouse was last released.
     is_dirty: bool,
-    /// The undo step being made while the mouse is held.
+    /// The undo step being made while the mouse is held, and whether a part of it is in the live draft.
     gesture: Option<&'static str>,
-    to_write: Option<Sender<Write>>,
-    /// One answer for each.
-    written: Receiver<Result<Option<Publication>, String>>,
-    waiting: usize,
-    writer: Option<JoinHandle<()>>,
+    is_step_begun: bool,
+    sent_at: Instant,
+    /// `list` must be read again.
+    is_old: bool,
+    reading: Asked<Styles>,
+    adding: Asked<String>,
+    add_asked_at: Instant,
+    /// The word of one that was made here, to be shown once it is in `list`.
+    added: Option<String>,
+    removing: Asked<Option<String>>,
+    /// A publication, to become the draft of the style on screen.
+    older: Asked<Option<Style>>,
+    writes: Vec<Asked<()>>,
 }
 
-fn read(text: &str, word: &str) -> Style {
-    let (style, errors) = Style::parse(text);
-    errors.iter().for_each(|error| log::warn!("style {word}: {error}"));
-    style
+fn answer<T>(asked: &mut Asked<T>, problem: &mut Option<String>) -> Option<T> {
+    asked.finished()?.map_err(|refusal| *problem = Some(refusal.to_string())).ok()
 }
 
 impl WorldStyles {
-    pub fn open(world: &Arc<World>, tiles: &Arc<Tiles>, ctx: &egui::Context) -> store::Result<WorldStyles> {
-        let snapshot = world.read()?;
-        let mut list: Vec<WorldStyle> = map::built_in_styles().map(|(word, style)| WorldStyle::new(word, Some(style), None)).into();
-        for stored in snapshot.styles()? {
-            let at = list.iter().position(|style| style.word == stored.word).unwrap_or_else(|| {
-                list.push(WorldStyle::new(&stored.word, None, None));
-                list.len() - 1
-            });
-            if let Some(&(number, _)) = stored.publications.last() {
-                list[at].published = snapshot.publication(number)?.map(|text| read(&text, &stored.word));
-            }
-            list[at].draft = stored.draft.map(|text| read(&text, &stored.word));
-            list[at].publications = stored.publications;
-        }
-        list.retain(|style| style.published.is_some() || style.draft.is_some());
-        let served = tiles.styles().swap_remove(0).0;
-        let shown = snapshot.shown_style()?.unwrap_or_else(|| served.clone());
+    pub fn new(read: Styles) -> WorldStyles {
+        let list: Vec<WorldStyle> = read.all.into_iter().map(WorldStyle::new).collect();
+        let shown = read.shown.unwrap_or_else(|| read.served.clone());
         let shown = list.iter().position(|style| style.word == shown).unwrap_or(0);
-        drop(snapshot);
-        tiles.show_style(Some(list[shown].style().clone()));
-
-        let (to_write, asked) = channel::<Write>();
-        let (tell, written) = channel();
-        let writer = std::thread::spawn({
-            let (world, tiles, ctx) = (world.clone(), tiles.clone(), ctx.clone());
-            move || {
-                for write in asked {
-                    let result = perform(&world, &tiles, write).map_err(|e| tr!("The style could not be saved: {error}", error = e));
-                    if let Err(e) = &result {
-                        log::error!("{e}");
-                    }
-                    let _ = tell.send(result);
-                    ctx.request_repaint();
-                }
-            }
-        });
-        let (world, tiles) = (world.clone(), tiles.clone());
-        Ok(WorldStyles { list, shown, served, version: 0, world, tiles, is_dirty: false, gesture: None, to_write: Some(to_write), written, waiting: 0, writer: Some(writer) })
+        WorldStyles {
+            list,
+            shown,
+            served: read.served,
+            version: 0,
+            own_version: 0,
+            myself: String::new(),
+            is_dirty: false,
+            gesture: None,
+            is_step_begun: false,
+            sent_at: Instant::now(),
+            is_old: false,
+            reading: Asked::default(),
+            adding: Asked::default(),
+            add_asked_at: Instant::now(),
+            added: None,
+            removing: Asked::default(),
+            older: Asked::default(),
+            writes: Vec::new(),
+        }
     }
 
     pub fn all(&self) -> &[WorldStyle] {
@@ -144,225 +141,376 @@ impl WorldStyles {
     }
 
     pub fn served(&self) -> &WorldStyle {
-        self.list.iter().find(|style| style.word == self.served).unwrap_or(&self.list[0])
+        &self.list[self.served_at()]
     }
+
+    fn served_at(&self) -> usize {
+        self.list.iter().position(|style| style.word == self.served).unwrap_or(0)
+    }
+
+    /// The names of the others who changed the draft on screen since it was last published. Empty: nobody did.
+    pub fn other_writers(&self) -> String {
+        let shown = self.shown();
+        let others: Vec<&str> = shown.writers.iter().filter(|name| shown.draft.is_some() && **name != self.myself).map(String::as_str).collect();
+        if others.is_empty() && shown.draft.is_some() && shown.is_changed_from_afar { tr!("somebody else").into() } else { others.join(", ") }
+    }
+
+    // ---------------- the draft ----------------
 
     /// One undo step, or a part of the last one if it has the same name and the mouse was not released since.
-    pub fn edit(&mut self, step: &'static str, change: impl FnOnce(&mut Style)) {
-        let before = self.style().clone();
-        let mut after = before.clone();
+    pub fn edit(&mut self, live: &mut Documents, step: &'static str, change: impl FnOnce(&mut Style)) {
+        let mut after = self.style().clone();
         change(&mut after);
-        if after == before {
+        if after == *self.style() {
             return;
         }
-        let shown = &mut self.list[self.shown];
+        // nothing of theirs is left: they took it back, maybe before the world file knew of it
+        self.list[self.shown].is_changed_from_afar &= self.shown().draft.is_some();
         if self.gesture != Some(step) {
-            shown.undo.push(before);
-            if shown.undo.len() > UNDO_STEPS {
-                shown.undo.remove(0);
-            }
+            self.send(live);
+            (self.gesture, self.is_step_begun) = (Some(step), false);
         }
-        shown.redo.clear();
-        self.gesture = Some(step);
-        self.set_draft(after);
+        if self.shown().unsent.is_none() {
+            self.list[self.shown].unsent = Some(self.style().clone());
+        }
+        self.set_style(self.shown, after);
+        (self.is_dirty, self.own_version) = (true, self.version);
     }
 
-    fn set_draft(&mut self, style: Style) {
-        self.tiles.show_style(Some(style.clone()));
-        let shown = &mut self.list[self.shown];
-        shown.draft = (shown.published.as_ref() != Some(&style)).then_some(style);
-        self.is_dirty = true;
+    fn set_style(&mut self, at: usize, style: Style) {
+        let known = &mut self.list[at];
+        known.draft = (known.published.as_ref() != Some(&style)).then_some(style);
         self.version += 1;
     }
 
-    pub fn can_undo(&self) -> bool {
-        !self.shown().undo.is_empty()
+    /// Gives to the live draft what was changed in this window. Also before the world closes.
+    pub fn send(&mut self, live: &mut Documents) {
+        self.is_step_begun |= self.send_of(self.shown, live, self.is_step_begun);
     }
 
-    pub fn can_redo(&self) -> bool {
-        !self.shown().redo.is_empty()
+    /// True: something of it was new. Waits as long as the live draft is not there.
+    fn send_of(&mut self, at: usize, live: &mut Documents, goes_on: bool) -> bool {
+        let style = &mut self.list[at];
+        let Some(copy) = live.copy(&style.document()) else { return false };
+        let Some(before) = style.unsent.take() else { return false };
+        self.sent_at = Instant::now();
+        copy.change_entries(style.style().changes_since(&before, copy.entries()), goes_on)
     }
 
-    pub fn undo(&mut self) {
-        let now = self.style().clone();
-        let shown = &mut self.list[self.shown];
-        if let Some(before) = shown.undo.pop() {
-            shown.redo.push(now);
-            self.gesture = None;
-            self.set_draft(before);
+    /// At the start of each frame, once `live` has the news: what others changed.
+    pub fn hear(&mut self, live: &mut Documents) {
+        for at in 0..self.list.len() {
+            let document = self.list[at].document();
+            if at == self.shown || self.list[at].unsent.is_some() {
+                live.open(&document);
+            }
+            if !live.copy(&document).is_some_and(LiveCopy::take_is_read_again) {
+                continue;
+            }
+            // first what this window did meanwhile
+            if at == self.shown {
+                self.send(live);
+            } else {
+                self.send_of(at, live, false);
+            }
+            let Some(copy) = live.copy(&document) else { continue };
+            let style = Style::from_entries(copy.entries());
+            if style != *self.list[at].style() {
+                self.set_style(at, style);
+                self.list[at].is_changed_from_afar = true;
+            }
         }
     }
 
-    pub fn redo(&mut self) {
-        let now = self.style().clone();
-        let shown = &mut self.list[self.shown];
-        if let Some(after) = shown.redo.pop() {
-            shown.undo.push(now);
-            self.gesture = None;
-            self.set_draft(after);
+    /// How many can be undone, and done again.
+    pub fn steps(&self, live: &Documents) -> (usize, usize) {
+        let document = self.shown().document();
+        (live.undo_steps(Some(&document)), live.redo_steps(Some(&document)))
+    }
+
+    /// Takes back the last change of this window to the style on screen, or does it again; never what others did.
+    pub fn step_back(&mut self, live: &mut Documents, is_redo: bool) {
+        self.send(live);
+        self.gesture = None;
+        let document = self.shown().document();
+        let done = if is_redo { live.redo(Some(&document)) } else { live.undo(Some(&document)) };
+        if done.is_some() {
+            // what others did was heard before: all that differs is ours
+            let is_changed_from_afar = self.shown().is_changed_from_afar && self.shown().draft.is_some();
+            self.hear(live);
+            self.list[self.shown].is_changed_from_afar = is_changed_from_afar;
+            (self.is_dirty, self.own_version) = (true, self.version);
         }
     }
 
     /// Back to what others receive; a style they never received leaves.
-    pub fn discard(&mut self) {
+    pub fn discard(&mut self, session: &Session, live: &mut Documents) {
         if let Some(published) = self.shown().published.clone() {
-            self.edit("Discard Changes", |style| *style = published);
-            return;
+            return self.edit(live, "Discard Changes", |style| *style = published);
         }
         let removed = self.list.remove(self.shown);
-        self.is_dirty = false;
-        self.write(Write::Remove(removed.word));
-        self.shown = self.list.iter().position(|style| style.word == self.served).unwrap_or(0);
-        self.show();
+        live.forget(&removed.document());
+        self.removing = session.change(RemoveStyle { word: removed.word });
+        self.shown = self.served_at();
+        self.show(session);
     }
 
     /// A publication becomes the draft; None: what the program came with.
-    pub fn take_back(&mut self, number: Option<i64>) -> store::Result<()> {
-        let word = self.shown().word.clone();
-        let style = match number {
-            Some(number) => self.world.read()?.publication(number)?.map(|text| read(&text, &word)),
-            None => map::built_in_styles().into_iter().find(|style| style.0 == word).map(|style| style.1),
-        };
-        if let Some(older) = style {
-            self.edit("Publications", |style| *style = older);
+    pub fn take_back(&mut self, session: &Session, live: &mut Documents, number: Option<i64>) {
+        if let Some(number) = number {
+            self.older = session.ask(ReadPublication { number });
+        } else if let Some((_, original)) = map::built_in_styles().into_iter().find(|style| style.0 == self.shown().word) {
+            self.edit(live, "Publications", |style| *style = original);
         }
-        Ok(())
     }
 
-    pub fn choose(&mut self, at: usize) {
+    // ---------------- the list ----------------
+
+    pub fn choose(&mut self, session: &Session, live: &mut Documents, at: usize) {
         if at != self.shown && at < self.list.len() {
-            self.write_draft();
+            self.send(live);
             self.shown = at;
-            self.show();
+            self.show(session);
         }
     }
 
-    fn show(&mut self) {
-        self.gesture = None;
+    fn show(&mut self, session: &Session) {
+        (self.gesture, self.is_dirty) = (None, false);
+        self.older = Asked::default();
         self.version += 1;
-        self.tiles.show_style(Some(self.style().clone()));
-        self.write(Write::Shown(self.shown().word.clone()));
+        if let Some(here) = session.here() {
+            self.writes.push(here.change(ShowStyle { word: self.shown().word.clone() }));
+        }
     }
 
-    /// The first of `Atlas`, `Atlas 2`, `Atlas 3`… that no style has.
     pub fn free_name(&self, name: &str) -> String {
-        let is_free = |name: &String| !self.list.iter().any(|style| style.style().name == *name);
-        std::iter::once(name.to_string()).chain((2..).map(|number| format!("{name} {number}"))).find(is_free).expect("numbers have no end")
+        session::free_name(name, |name| !self.list.iter().any(|style| style.style().name == name))
     }
 
-    /// Adds a draft and shows it.
-    pub fn add(&mut self, mut style: Style) {
-        style.name = self.free_name(if style.name.trim().is_empty() { tr!("Style") } else { style.name.trim() });
-        let word = map::style_word(&style.name);
-        let is_free = |word: &String| !self.list.iter().any(|style| style.word == *word);
-        let word = std::iter::once(word.clone()).chain((2..).map(|number| format!("{word}-{number}"))).find(is_free).expect("numbers have no end");
-        self.list.push(WorldStyle::new(&word, None, Some(style)));
-        self.choose(self.list.len() - 1);
-        self.is_dirty = true;
+    /// Adds a draft, shown once it is in the world.
+    pub fn add(&mut self, session: &Session, mut style: Style) {
+        style.name = if style.name.trim().is_empty() { tr!("Style").into() } else { style.name.trim().to_string() };
+        (self.adding, self.add_asked_at) = (session.change(AddStyle { style }), Instant::now());
     }
 
-    /// Others receive it from now on, once it is in the world file.
-    pub fn publish(&mut self, is_direct: bool) {
+    /// Since when a new one is on its way to the world file. None: there is none. What is changed meanwhile would go to the one before.
+    pub fn adding_since(&self) -> Option<Instant> {
+        (self.adding.is_running() || self.added.is_some()).then_some(self.add_asked_at)
+    }
+
+    /// Others receive it from now on, once it is in the world file. `is_direct`: nobody asked, and what somebody else changed too waits
+    /// until somebody does.
+    pub fn publish(&mut self, session: &Session, live: &mut Documents, is_direct: bool) {
+        self.send(live);
         self.is_dirty = false;
+        if is_direct && !self.other_writers().is_empty() {
+            return;
+        }
         let shown = self.shown();
         if shown.draft.is_some() || !self.is_served() {
-            self.write(Write::Publish { word: shown.word.clone(), style: shown.draft.clone(), is_direct });
+            let publish = PublishStyle { word: shown.word.clone(), style: shown.draft.clone(), is_direct };
+            self.writes.push(session.change(publish));
+            // whoever publishes was asked about what came until now
+            self.list[self.shown].is_changed_from_afar = false;
         }
     }
 
-    fn write(&mut self, write: Write) {
-        if self.to_write.as_ref().is_some_and(|writer| writer.send(write).is_ok()) {
-            self.waiting += 1;
+    pub fn came(&mut self, news: &News) {
+        match news {
+            News::Account(myself) => self.myself.clone_from(&myself.name),
+            News::ReadAgain(Shared::Styles) | News::StartAgain => self.is_old = true,
+            _ => {}
         }
     }
 
-    fn write_draft(&mut self) {
-        if std::mem::take(&mut self.is_dirty) {
-            let shown = self.shown();
-            self.write(Write::Draft { word: shown.word.clone(), text: shown.draft.as_ref().map(Style::to_string) });
-        }
-    }
-
-    /// At each frame. `is_direct`: changes are published without being asked. Gives what went wrong.
-    pub fn follow(&mut self, is_mouse_held: bool, is_direct: bool) -> Option<String> {
+    /// At the end of each frame. `is_direct`: changes are published without being asked. Gives what went wrong.
+    pub fn follow(&mut self, ctx: &egui::Context, session: &Session, live: &mut Documents, is_mouse_held: bool, is_direct: bool) -> Option<String> {
         let mut problem = None;
-        while let Ok(written) = self.written.try_recv() {
-            self.waiting -= 1;
-            match written {
-                Ok(Some(publication)) => self.receive(publication),
-                Ok(None) => {}
-                Err(e) => problem = Some(e),
-            }
+        if let Some(word) = answer(&mut self.adding, &mut problem) {
+            (self.added, self.is_old) = (Some(word), true);
         }
+        self.is_old |= answer(&mut self.removing, &mut problem).is_some();
+        let mut is_written = false;
+        self.writes.retain_mut(|write| {
+            is_written |= answer(write, &mut problem).is_some();
+            write.is_running()
+        });
+        self.is_old |= is_written;
+        if self.shown().unsent.is_some() && let Some(refusal) = live.failure(&self.shown().document()) {
+            problem = Some(refusal.to_string());
+        }
+        let mut problem = problem.map(|e| tr!("The style could not be saved: {error}", error = e));
+
+        if let Some(Some(older)) = answer(&mut self.older, &mut problem) {
+            self.edit(live, "Publications", |style| *style = older);
+        }
+        if let Some(read) = answer(&mut self.reading, &mut problem) {
+            problem = self.receive(session, live, read).or(problem);
+        }
+        if let Some(at) = self.added.as_ref().and_then(|added| self.list.iter().position(|style| style.word == *added)) {
+            self.added = None;
+            self.choose(session, live, at);
+            self.is_dirty = true;
+        } else if !self.is_old && !self.reading.is_running() {
+            // somebody removed it at once
+            self.added = None;
+        }
+        if self.is_old && !self.reading.is_running() {
+            (self.is_old, self.reading) = (false, session.ask(ReadStyles));
+        }
+
         if !is_mouse_held {
+            self.send(live);
             self.gesture = None;
-            if is_direct && self.is_dirty { self.publish(true) } else { self.write_draft() }
+            if std::mem::take(&mut self.is_dirty) && is_direct {
+                self.publish(session, live, true);
+            }
+        } else if self.shown().unsent.is_some() {
+            let wait = SENDING_PERIOD.saturating_sub(self.sent_at.elapsed());
+            if wait.is_zero() { self.send(live) } else { ctx.request_repaint_after(wait) }
         }
         problem
     }
 
-    fn receive(&mut self, publication: Publication) {
-        self.served = publication.word;
-        if let Some(style) = self.list.iter_mut().find(|style| style.word == self.served) {
-            style.publications = publication.publications;
-            style.published = publication.style.or(style.published.take());
-            // it may have been changed again meanwhile
-            if style.draft == style.published {
-                style.draft = None;
+    /// Gives what to tell when the style on screen is no longer there.
+    fn receive(&mut self, session: &Session, live: &mut Documents, read: Styles) -> Option<String> {
+        let mut list: Vec<WorldStyle> = read.all.into_iter().map(WorldStyle::new).collect();
+        let mut is_other_look = list.len() != self.list.len();
+        for style in &mut list {
+            let Some(known) = self.list.iter_mut().find(|known| known.word == style.word) else {
+                is_other_look = true;
+                continue;
+            };
+            // the world file is late on what this window has open
+            if known.unsent.is_some() || live.copy(&known.document()).is_some() {
+                let now = known.style().clone();
+                // once all of it is in the file, `writers` are right
+                style.is_changed_from_afar = known.is_changed_from_afar && *style.style() != now;
+                style.draft = (style.published.as_ref() != Some(&now)).then_some(now);
+                style.unsent = known.unsent.take();
             }
+            is_other_look |= known.style() != style.style();
         }
+        let (word, name) = (self.shown().word.clone(), self.shown().label().to_string());
+        (self.list, self.served) = (list, read.served);
+        let Some(at) = self.list.iter().position(|style| style.word == word) else {
+            self.shown = self.served_at();
+            self.show(session);
+            return Some(tr!("{name} was removed from this world", name = name));
+        };
+        self.shown = at;
+        if is_other_look {
+            self.version += 1;
+        }
+        None
     }
 
     pub fn is_settled(&self) -> bool {
-        self.waiting == 0 && !self.is_dirty
+        let is_reading = self.is_old || self.reading.is_running() || self.older.is_running() || self.added.is_some();
+        let is_writing = self.adding.is_running() || self.removing.is_running() || !self.writes.is_empty() || self.list.iter().any(|style| style.unsent.is_some());
+        !is_reading && !is_writing
     }
-}
-
-/// Waits for the world file: not for the window's thread.
-impl Drop for WorldStyles {
-    fn drop(&mut self) {
-        self.write_draft();
-        self.to_write = None;
-        if let Some(writer) = self.writer.take() {
-            let _ = writer.join();
-        }
-    }
-}
-
-fn perform(world: &World, tiles: &Tiles, write: Write) -> store::Result<Option<Publication>> {
-    let mut edit = world.write()?;
-    match write {
-        Write::Draft { word, text } => edit.set_style_draft(&word, text.as_deref())?,
-        Write::Shown(word) => edit.set_shown_style(&word)?,
-        Write::Remove(word) => edit.remove_style(&word)?,
-        Write::Publish { word, style, is_direct } => {
-            edit.publish_style(&word, style.as_ref().map(Style::to_string).as_deref(), is_direct)?;
-            edit.commit()?;
-            tiles.world_changed()?;
-            let publications = world.read()?.styles()?.into_iter().find(|stored| stored.word == word).map(|stored| stored.publications).unwrap_or_default();
-            return Ok(Some(Publication { word, style, publications }));
-        }
-    }
-    edit.commit()?;
-    Ok(None)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use map::style::Colour;
-    use map::{Fonts, Icons};
-    use store::{Base, NewWorld};
+    use map::style::{Colour, Paint, Swatch};
+    use map::{Fonts, Icons, Tiles};
+    use session::{styles_of, Host, Identity};
+    use std::path::PathBuf;
+    use std::sync::Arc;
+    use store::{Base, NewUser, NewWorld, Rights, Role, World};
 
-    fn open(world: &Arc<World>) -> (WorldStyles, Arc<Tiles>) {
-        let tiles = Arc::new(Tiles::new(world.clone(), None, Fonts::new(), Icons::default()).unwrap());
-        (WorldStyles::open(world, &tiles, &egui::Context::default()).unwrap(), tiles)
+    /// A window, without what it draws.
+    struct Window {
+        session: Session,
+        live: Documents,
+        styles: WorldStyles,
     }
 
-    fn settle(styles: &mut WorldStyles, is_direct: bool) {
-        while !styles.is_settled() {
-            assert_eq!(styles.follow(false, is_direct), None);
-            std::thread::sleep(std::time::Duration::from_millis(2));
+    impl Window {
+        fn frame(&mut self, is_mouse_held: bool, is_direct: bool) -> Option<String> {
+            for news in self.session.news() {
+                if let Some(news) = self.live.came(news) {
+                    self.styles.came(&news);
+                }
+            }
+            self.styles.hear(&mut self.live);
+            let problem = self.styles.follow(&egui::Context::default(), &self.session, &mut self.live, is_mouse_held, is_direct);
+            self.live.outgoing().into_iter().for_each(|say| self.session.say(say));
+            problem
+        }
+
+        fn until(&mut self, is_done: impl Fn(&mut Window) -> bool) {
+            let since = Instant::now();
+            loop {
+                assert_eq!(self.frame(false, false), None);
+                if is_done(self) {
+                    return;
+                }
+                assert!(since.elapsed() < Duration::from_secs(20), "it never comes");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+
+        /// Everything is in the world file.
+        fn settle(&mut self) {
+            self.until(|window| {
+                let document = window.styles.shown().document();
+                window.styles.is_settled() && window.live.copy(&document).is_some() && window.live.unsafe_changes() == 0
+            });
+        }
+
+        fn edit(&mut self, step: &'static str, change: impl FnOnce(&mut Style)) {
+            self.styles.edit(&mut self.live, step, change);
+        }
+
+        fn discard(&mut self) {
+            self.styles.discard(&self.session, &mut self.live);
+        }
+
+        fn publish(&mut self) {
+            self.styles.publish(&self.session, &mut self.live, false);
+        }
+
+        fn choose(&mut self, word: &str) {
+            let at = self.styles.all().iter().position(|style| style.word == word).unwrap();
+            self.styles.choose(&self.session, &mut self.live, at);
+        }
+    }
+
+    // deleted last: Windows keeps the files that are open
+    struct Test {
+        world: Arc<World>,
+        host: Arc<Host>,
+        tiles: Arc<Tiles>,
+        bob: i64,
+        path: PathBuf,
+        directory: tempfile::TempDir,
+    }
+
+    impl Test {
+        fn new() -> Test {
+            let directory = tempfile::tempdir().unwrap();
+            let path = directory.path().join("w.landleft");
+            let world = World::create(&path, &NewWorld { name: "W", base: Base::Land, owner: "mvan" }).unwrap();
+            let mut edit = world.write().unwrap();
+            let bob = edit.add_user(&NewUser { name: "bob", role: Role::Editor, password: None }).unwrap();
+            edit.set_rights(bob, Rights::ALL).unwrap();
+            edit.commit().unwrap();
+            let world = Arc::new(world);
+            let host = Host::open(world.clone()).unwrap();
+            let tiles = Arc::new(Tiles::new(world.clone(), None, Fonts::new(), Icons::default()).unwrap());
+            host.follow(&tiles);
+            Test { host, tiles, world, bob, path, directory }
+        }
+
+        fn window(&self, identity: Identity) -> Window {
+            let styles = WorldStyles::new(styles_of(&*self.world.read().unwrap()).unwrap());
+            let mut window = Window { session: Session::Here(self.host.join(identity, || ())), live: Documents::default(), styles };
+            window.settle();
+            window
         }
     }
 
@@ -372,55 +520,260 @@ mod tests {
 
     #[test]
     fn drafts_last_and_only_publications_are_served() {
-        let directory = tempfile::tempdir().unwrap();
-        let world = Arc::new(World::create(&directory.path().join("w.landleft"), &NewWorld { name: "W", base: Base::Land, owner: "o" }).unwrap());
-        let (mut styles, tiles) = open(&world);
-        let served = |tiles: &Tiles, word: &str| tiles.style(word).map(|style| style.land.clone());
-        assert_eq!(styles.all().iter().map(|style| style.word.as_str()).collect::<Vec<_>>(), ["atlas", "chart", "night"]);
+        let test = Test::new();
+        let mut window = test.window(Identity::Here);
+        let served = |word: &str| test.tiles.style(word).map(|style| style.land.clone());
+        assert_eq!(window.styles.all().iter().map(|style| style.word.as_str()).collect::<Vec<_>>(), ["atlas", "chart", "night"]);
 
         // a point that is dragged is one step, until the mouse is released
-        (1..5).for_each(|level| styles.edit("Land", paint(level)));
-        styles.follow(false, false);
-        styles.edit("Land", paint(9));
-        styles.undo();
-        assert_eq!(styles.style().land, Colour::exact([4; 3]));
-        styles.undo();
-        assert!(!styles.can_undo() && styles.shown().draft.is_none() && styles.style() == &Style::atlas());
-        styles.redo();
-        settle(&mut styles, false);
-        assert_eq!(served(&tiles, "atlas"), Some(Style::atlas().land));
-        drop((styles, tiles));
+        for level in 1..5 {
+            window.edit("Land", paint(level));
+            window.frame(true, false);
+            std::thread::sleep(Duration::from_millis(12));
+        }
+        window.frame(false, false);
+        window.edit("Land", paint(9));
+        window.styles.step_back(&mut window.live, false);
+        assert_eq!(window.styles.style().land, Colour::exact([4; 3]));
+        window.styles.step_back(&mut window.live, false);
+        assert!(window.styles.steps(&window.live) == (0, 2) && window.styles.shown().draft.is_none() && window.styles.style() == &Style::atlas());
+        window.styles.step_back(&mut window.live, true);
+        window.settle();
+        assert_eq!(served("atlas"), Some(Style::atlas().land));
 
-        let (mut styles, tiles) = open(&world);
-        assert_eq!((&styles.style().land, served(&tiles, "atlas")), (&Colour::exact([4; 3]), Some(Style::atlas().land)));
-        styles.publish(false);
-        settle(&mut styles, false);
-        assert!(styles.shown().draft.is_none() && served(&tiles, "atlas") == Some(Colour::exact([4; 3])));
+        drop(window);
+        let mut window = test.window(Identity::Here);
+        assert_eq!((&window.styles.style().land, served("atlas")), (&Colour::exact([4; 3]), Some(Style::atlas().land)));
+        window.publish();
+        window.settle();
+        assert!(window.styles.shown().draft.is_none() && served("atlas") == Some(Colour::exact([4; 3])));
         // an older one comes back as a draft, and changing one's mind leaves nothing
-        styles.take_back(None).unwrap();
-        assert!(styles.style() == &Style::atlas() && styles.shown().draft.is_some());
-        styles.discard();
-        assert!(styles.shown().draft.is_none() && styles.can_undo());
+        window.styles.take_back(&window.session, &mut window.live, None);
+        assert!(window.styles.style() == &Style::atlas() && window.styles.shown().draft.is_some());
+        window.discard();
+        let number = window.styles.shown().publications[0].0;
+        window.edit("Land", paint(5));
+        window.styles.take_back(&window.session, &mut window.live, Some(number));
+        window.settle();
+        assert!(window.styles.shown().draft.is_none() && window.styles.steps(&window.live).0 > 0);
 
         // a new one: nobody else knows of it until it is published
-        let mut mine = styles.style().clone();
-        mine.name = "Atlas".into();
-        styles.add(mine);
-        settle(&mut styles, false);
-        assert_eq!((styles.style().name.as_str(), styles.shown().word.as_str()), ("Atlas 2", "atlas-2"));
-        assert!(served(&tiles, "atlas-2").is_none() && !styles.is_served());
-        styles.discard();
-        settle(&mut styles, false);
-        assert!(styles.all().len() == 3 && styles.is_served() && world.read().unwrap().styles().unwrap().len() == 1);
+        for level in [20, 30] {
+            let mut mine = window.styles.style().clone();
+            mine.name = "Atlas".into();
+            window.styles.add(&window.session, mine);
+            window.settle();
+            assert_eq!((window.styles.style().name.as_str(), window.styles.shown().word.as_str()), ("Atlas 2", "atlas-2"));
+            assert_eq!(window.styles.style().land, Colour::exact([4; 3]), "what was removed under this word does not come back");
+            window.edit("Land", paint(level));
+            window.settle();
+            assert!(served("atlas-2").is_none() && !window.styles.is_served());
+            window.discard();
+            window.settle();
+            assert!(window.styles.all().len() == 3 && window.styles.is_served() && test.world.read().unwrap().styles().unwrap().len() == 1);
+        }
 
         // published without being asked
-        styles.edit("Land", paint(7));
-        styles.edit("Land", paint(8));
-        settle(&mut styles, true);
-        assert_eq!(served(&tiles, "atlas"), Some(Colour::exact([8; 3])));
-        styles.choose(2);
-        styles.publish(true);
-        settle(&mut styles, true);
-        assert_eq!((tiles.styles()[0].0.as_str(), styles.all()[0].publications.len()), ("night", 2));
+        window.edit("Land", paint(7));
+        window.edit("Land", paint(8));
+        window.frame(false, true);
+        window.settle();
+        assert_eq!(served("atlas"), Some(Colour::exact([8; 3])));
+        window.choose("night");
+        window.styles.publish(&window.session, &mut window.live, true);
+        window.settle();
+        assert_eq!((test.tiles.styles()[0].0.as_str(), window.styles.all()[0].publications.len()), ("night", 2));
+    }
+
+    #[test]
+    fn a_publication_says_who_and_leaves_what_was_not_seen() {
+        let test = Test::new();
+        let [mut mine, mut bob] = [Identity::Here, Identity::Account(test.bob)].map(|identity| test.window(identity));
+        mine.edit("Land", paint(1));
+        mine.settle();
+        assert_eq!(mine.styles.other_writers(), "");
+        bob.until(|bob| bob.styles.style().land == Colour::exact([1; 3]) && bob.styles.other_writers() == "mvan");
+        bob.edit("Rule", |style| style.rules_mut()[3].hidden = true);
+        bob.settle();
+        mine.until(|mine| mine.styles.style().rules()[3].hidden && mine.styles.other_writers() == "bob");
+        // each takes back what they did only, and a change that nobody asked to publish waits
+        mine.styles.step_back(&mut mine.live, false);
+        assert!(mine.styles.style().rules()[3].hidden && mine.styles.style().land == Style::atlas().land);
+        mine.styles.publish(&mine.session, &mut mine.live, true);
+        assert!(mine.styles.writes.is_empty());
+        mine.settle();
+        bob.until(|bob| bob.styles.style().land == Style::atlas().land);
+
+        // bob goes on, and this window has not heard of it when it publishes
+        bob.edit("Land", paint(2));
+        bob.settle();
+        mine.publish();
+        mine.settle();
+        mine.until(|mine| mine.styles.style().land == Colour::exact([2; 3]) && mine.styles.other_writers() == "bob");
+        let read = styles_of(&*test.world.read().unwrap()).unwrap().all.swap_remove(0);
+        let (published, draft) = (read.published.unwrap(), read.draft.unwrap());
+        assert!(published.rules()[3].hidden && published.land == Style::atlas().land && draft.land == Colour::exact([2; 3]));
+        mine.publish();
+        mine.settle();
+        bob.until(|bob| bob.styles.shown().draft.is_none() && bob.styles.other_writers().is_empty());
+
+        // one that leaves while somebody else has it open
+        mine.styles.add(&mine.session, Style::night());
+        mine.settle();
+        bob.until(|bob| bob.styles.all().len() == 4);
+        bob.choose("night-2");
+        bob.settle();
+        bob.edit("Land", paint(9));
+        bob.frame(false, false);
+        mine.discard();
+        mine.settle();
+        let since = Instant::now();
+        while bob.frame(false, false).is_none() {
+            assert!(since.elapsed() < Duration::from_secs(20), "nobody told them");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        bob.settle();
+        assert_eq!((bob.styles.all().len(), bob.styles.shown().word.as_str()), (3, "atlas"));
+        assert!(bob.live.take_unsent().is_empty(), "that it left is enough");
+        let mut publishing = bob.session.change(PublishStyle { word: "night-2".into(), style: Some(Style::night()), is_direct: false });
+        let refused = loop {
+            if let Some(answer) = publishing.finished() {
+                break answer;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        };
+        assert_eq!(refused, Err(session::Refusal::Gone), "one that was removed does not come back");
+    }
+
+    #[test]
+    fn nothing_of_others_is_published_in_silence_while_the_file_is_busy() {
+        let test = Test::new();
+        let [mut mine, mut bob] = [Identity::Here, Identity::Account(test.bob)].map(|identity| test.window(identity));
+        // no name can be written, nor read
+        let busy = test.world.write().unwrap();
+        // a change that is taken back at once: the file will never tell of it
+        bob.edit("Rule", |style| style.rules_mut()[3].hidden = true);
+        bob.frame(false, false);
+        mine.until(|mine| mine.styles.style().rules()[3].hidden);
+        bob.styles.step_back(&mut bob.live, false);
+        bob.frame(false, false);
+        mine.until(|mine| mine.styles.shown().draft.is_none());
+        mine.edit("Land", paint(3));
+        assert_eq!(mine.styles.other_writers(), "");
+        mine.styles.step_back(&mut mine.live, false);
+        assert!(mine.styles.shown().draft.is_none());
+
+        bob.edit("Rule", |style| style.rules_mut()[3].hidden = true);
+        bob.frame(false, false);
+        mine.until(|mine| mine.styles.style().rules()[3].hidden);
+        assert_eq!(mine.styles.other_writers(), "somebody else");
+        mine.edit("Land", paint(1));
+        mine.frame(false, true);
+        assert!(mine.styles.writes.is_empty() && !mine.styles.other_writers().is_empty());
+        drop(busy);
+        mine.until(|mine| mine.styles.other_writers() == "bob");
+        mine.settle();
+        mine.publish();
+        mine.settle();
+        assert!(mine.styles.shown().draft.is_none() && mine.styles.other_writers().is_empty());
+        // what one does alone is one's own again
+        mine.edit("Land", paint(2));
+        mine.settle();
+        mine.styles.step_back(&mut mine.live, false);
+        assert_eq!(mine.styles.other_writers(), "");
+    }
+
+    #[test]
+    fn a_draft_shows_elsewhere_while_it_changes() {
+        let test = Test::new();
+        let mut window = test.window(Identity::Here);
+        let (told, news) = std::sync::mpsc::channel();
+        let far = test.tiles.viewer(move || told.send(()).unwrap_or_default());
+        let look = map::MapLook { style: "atlas".into(), is_draft: true, at: None };
+        assert!(far.want(1, &look, 1, &[(map::TileId { zoom: 3, x: 4, y: 3 }, None)]).unwrap());
+        let next_version = || loop {
+            match far.next() {
+                Some(tile) if tile.is_current => return tile.version,
+                Some(_) => {}
+                None => news.recv_timeout(Duration::from_secs(20)).unwrap(),
+            }
+        };
+        let first = next_version();
+        // the rule for the ground covers `Style::land`: a change that nobody can see is not told
+        window.edit("Palette", |style| style.palette.iter_mut().find(|swatch| swatch.name == "land").unwrap().rgb = [3; 3]);
+        window.frame(false, false);
+        assert_ne!(next_version(), first);
+    }
+
+    /// The same numbers at each run.
+    struct Dice(u64);
+
+    impl Dice {
+        fn roll(&mut self, sides: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 % sides as u64) as usize
+        }
+    }
+
+    fn change(style: &mut Style, dice: &mut Dice, step: usize) {
+        let (at, to, colour) = (dice.roll(style.rules().len()), dice.roll(style.rules().len()), dice.roll(style.palette.len()));
+        match dice.roll(9) {
+            0 => style.rules_mut()[at].name = format!("Rule {step}"),
+            1 => style.rules_mut()[at].hidden ^= true,
+            2 => {
+                let rule = style.rules_mut().remove(at);
+                style.rules_mut().insert(to, rule);
+            }
+            3 => {
+                let copy = map::Rule { id: format!("copy-{step}"), ..style.rules()[at].clone() };
+                style.rules_mut().insert(to, copy);
+            }
+            4 if style.rules().len() > 20 => drop(style.rules_mut().remove(at)),
+            5 => style.palette[colour].rgb = [step as u8; 3],
+            6 => {
+                let (old, new) = (style.palette[colour].name.clone(), format!("colour-{step}"));
+                style.palette[colour].name = new.clone();
+                style.repaint(&Paint::Named(old), &Paint::Named(new));
+            }
+            7 => style.palette.insert(colour, Swatch { name: format!("new-{step}"), rgb: [7; 3], comments: vec!["new".into()] }),
+            _ => style.ocean = Colour { opacity: (step % 100) as u8, ..Colour::exact([step as u8; 3]) },
+        }
+    }
+
+    #[test]
+    fn two_people_on_one_style_end_with_the_same() {
+        let mut dice = Dice(20_261_223);
+        for round in 0..3 {
+            let test = Test::new();
+            let mut windows = [Identity::Here, Identity::Account(test.bob)].map(|identity| test.window(identity));
+            for step in 0..250 {
+                let window = &mut windows[dice.roll(2)];
+                match dice.roll(8) {
+                    // what others did is seen late, and what is done here leaves late
+                    0..3 => drop(window.frame(dice.roll(2) == 0, false)),
+                    3 => window.styles.step_back(&mut window.live, dice.roll(3) == 0),
+                    _ => window.edit(["Rule", "Palette"][dice.roll(2)], |style| change(style, &mut dice, step)),
+                }
+            }
+            windows.iter_mut().for_each(Window::settle);
+            // what was told before it was written
+            windows.iter_mut().for_each(Window::settle);
+            let style = windows[0].styles.style().clone();
+            assert!(windows[1].styles.style() == &style, "round {round}");
+            for window in &mut windows {
+                let document = window.styles.shown().document();
+                assert!(Style::from_entries(window.live.copy(&document).unwrap().entries()) == style, "round {round}");
+                assert!(window.live.take_unsent().is_empty());
+            }
+            drop(windows);
+            let Test { world, host, tiles, path, directory, .. } = test;
+            drop((host, tiles, world));
+            let read = styles_of(&*World::open(&path).unwrap().read().unwrap()).unwrap().all.swap_remove(0);
+            assert!(read.draft.or(read.published) == Some(style), "round {round}");
+            assert_eq!(read.writers, ["mvan", "bob"]);
+            drop(directory);
+        }
     }
 }

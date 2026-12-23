@@ -41,6 +41,8 @@ pub struct Open {
     pub is_large: bool,
     /// Its live copy is not there yet.
     is_waiting: bool,
+    /// It was being written when the line to the host was cut: it will be again.
+    was_written: bool,
     /// The text takes the keyboard as soon as it shows.
     takes_keys: bool,
     reader: Reader,
@@ -79,6 +81,7 @@ impl Open {
             view: View::Read,
             is_large: false,
             is_waiting: true,
+            was_written: false,
             takes_keys: false,
             reader: Reader::default(),
             writer: Writer::default(),
@@ -450,8 +453,14 @@ impl App {
         let key = DocumentKey::Text(open.id);
         self.undo_in_text(ui, open.id);
         open.is_waiting = false;
-        if open.view == View::Write && self.lore_refusal().is_some() {
+        let refusal = self.lore_refusal();
+        if open.view == View::Write && refusal.is_some() {
             open.view = View::Read;
+            open.was_written = self.line_refusal().is_some();
+        } else if refusal.is_none() && std::mem::take(&mut open.was_written) && open.view == View::Read {
+            open.view = View::Write;
+            // where the cursor was, unless something else is being typed
+            open.takes_keys = ui.memory(|memory| memory.focused().is_none());
         }
         if let Some(refusal) = self.live.failure(&key) {
             message(ui, &refusal.to_string());

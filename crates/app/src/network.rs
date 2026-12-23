@@ -106,7 +106,7 @@ fn reach_switch(ui: &mut Ui, reach: &mut Reach) -> bool {
 impl App {
     /// Who may reach the open world, as it was last chosen, and whether they can read it without logging in.
     pub fn chosen_reach(&self) -> (Reach, bool) {
-        self.world.as_ref().map_or((Reach::ThisComputer, false), |world| self.tools.serving.network.of(world.world.id()))
+        self.world.as_ref().map_or((Reach::ThisComputer, false), |world| self.tools.serving.network.of(&world.id))
     }
 
     /// Others can come in now.
@@ -116,9 +116,9 @@ impl App {
 
     /// Asks for a password first if an owner has none.
     pub fn choose_reach(&mut self, ctx: &Context, reach: Reach, open_reading: bool) {
-        let Some(world) = &self.world else { return };
+        let Some((world, here)) = self.world.as_ref().and_then(|world| Some((world, world.here.as_ref()?))) else { return };
         if reach.is_open() {
-            match world.world.read().and_then(|snapshot| snapshot.users()) {
+            match here.world.read().and_then(|snapshot| snapshot.users()) {
                 Ok(users) => self.tools.serving.network.lacking = without_password(&users).cloned().map(|user| (user, reach)),
                 Err(e) => {
                     self.status = Some((e.to_string(), true));
@@ -130,9 +130,16 @@ impl App {
             }
         }
         let network = &mut self.tools.serving.network;
-        network.has_moved |= network.of(world.world.id()).0 != reach;
-        network.set(world.world.id(), reach, open_reading);
-        self.restart_server(ctx);
+        let before = network.of(&world.id).0;
+        network.has_moved |= before != reach;
+        network.set(&world.id, reach, open_reading);
+        if before.is_open() && !reach.is_open() && self.tools.serving.is_on() {
+            // the guests cannot come back: they are told
+            self.tools.serving.stop();
+            self.start_server(ctx);
+        } else {
+            self.restart_server(ctx);
+        }
     }
 
     /// Rows of the Server dialog.
@@ -204,7 +211,7 @@ impl App {
             && let Some(reach) = self.tools.serving.network.waiting.take()
         {
             // unless it was given up
-            let users = self.world.as_ref().and_then(|world| world.world.read().and_then(|snapshot| snapshot.users()).ok());
+            let users = self.world.as_ref().and_then(|world| world.here.as_ref()?.world.read().and_then(|snapshot| snapshot.users()).ok());
             if users.is_some_and(|users| without_password(&users).is_none()) {
                 self.choose_reach(ctx, reach, false);
             }

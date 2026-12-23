@@ -1,8 +1,10 @@
 use crate::keeper::Keeper;
-use crate::live::{Myself, News, Present, Say, Shared};
+use crate::live::{Applying, DocumentKey, LongWork, Myself, News, Present, Say, Shared};
 use crate::local::Local;
 use crate::password::Passwords;
+use crate::problems::Checked;
 use crate::right::{may, Refusal};
+use crate::search::Names;
 use crate::windows::Windows;
 use crate::lock;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -20,6 +22,14 @@ pub trait Question: Send + 'static {
 
     /// May take its time: never on the thread of a window. Only the session calls it, once the right was checked.
     fn answer(self, host: &Host) -> Result<Self::Answer, Refusal>;
+
+    /// The same, for one that takes long and can stop by itself: when `is_wanted` answers false, nobody waits for the answer any more.
+    fn answer_while(self, host: &Host, _is_wanted: &(dyn Fn() -> bool + Sync)) -> Result<Self::Answer, Refusal>
+    where
+        Self: Sized,
+    {
+        self.answer(host)
+    }
 }
 
 /// Made by a window.
@@ -31,6 +41,14 @@ pub trait Change: Send + 'static {
 
     /// Only the session calls it, once the right was checked. An error leaves the world as it was.
     fn make(self, edit: &mut Edit, by: &User) -> Result<Self::Done, Refusal>;
+
+    /// The same, for one that takes long: `host` to say how far it is, see `Host::tell`.
+    fn make_telling(self, _host: &Host, edit: &mut Edit, by: &User) -> Result<Self::Done, Refusal>
+    where
+        Self: Sized,
+    {
+        self.make(edit, by)
+    }
 
     /// Once it is in the file: to tell the other windows, see `Host::tell`.
     fn committed(_host: &Host, _done: &Self::Done) {}
@@ -166,6 +184,30 @@ impl Accounts {
     }
 }
 
+/// Tells all windows of something long, for `Change::make_telling`; then that it is over, whatever happened.
+pub(crate) struct Telling<'h> {
+    host: &'h Host,
+    by: &'h str,
+}
+
+impl<'h> Telling<'h> {
+    pub fn start(host: &'h Host, by: &'h User, what: LongWork) -> Telling<'h> {
+        let telling = Telling { host, by: &by.name };
+        telling.tell(what);
+        telling
+    }
+
+    pub fn tell(&self, what: LongWork) {
+        self.host.tell(News::Applying(Some(Applying { by: self.by.into(), what })));
+    }
+}
+
+impl Drop for Telling<'_> {
+    fn drop(&mut self) {
+        self.host.tell(News::Applying(None));
+    }
+}
+
 /// The session of an open world.
 pub struct Host {
     pub(crate) world: Arc<World>,
@@ -175,8 +217,12 @@ pub struct Host {
     accounts: Arc<Accounts>,
     windows: Arc<Windows>,
     next_window: AtomicU64,
-    keeper: Keeper,
+    pub(crate) keeper: Keeper,
     pub(crate) passwords: Passwords,
+    /// Of the objects, read at the first search.
+    pub(crate) names: Mutex<Names>,
+    /// None: never checked.
+    pub(crate) problems: Mutex<Option<Checked>>,
 }
 
 impl Host {
@@ -187,7 +233,18 @@ impl Host {
         let windows = Arc::new(Windows::default());
         let accounts = Arc::new(Accounts { users, reading: Mutex::default(), looked_at: Mutex::new(Instant::now()), windows: windows.clone() });
         let keeper = Keeper::new(world.clone(), accounts.clone(), windows.clone());
-        Ok(Arc::new(Host { world, base, tiles: OnceLock::new(), accounts, windows, next_window: AtomicU64::new(1), keeper, passwords: Passwords::new() }))
+        Ok(Arc::new(Host {
+            world,
+            base,
+            tiles: OnceLock::new(),
+            accounts,
+            windows,
+            next_window: AtomicU64::new(1),
+            keeper,
+            passwords: Passwords::new(),
+            names: Mutex::default(),
+            problems: Mutex::default(),
+        }))
     }
 
     /// `wake`: called from another thread each time an answer or news are there. It must not wait.
@@ -232,21 +289,30 @@ impl Host {
         self.windows.tell_all(news);
     }
 
+    /// It is no longer in the world: it closes in every window. Never waits.
+    pub(crate) fn forget(&self, document: DocumentKey) {
+        self.keeper.forget(document);
+    }
+
     pub(crate) fn check(&self, person: &Person, right: Right) -> Result<(), Refusal> {
         self.accounts.check(person, Some(right), false)
     }
 
-    pub(crate) fn answer<Q: Question>(&self, person: &Person, question: Q) -> Result<Q::Answer, Refusal> {
+    /// `is_wanted`: false once nobody waits for the answer any more.
+    pub(crate) fn answer<Q: Question>(&self, person: &Person, question: Q, is_wanted: &(dyn Fn() -> bool + Sync)) -> Result<Q::Answer, Refusal> {
         self.follow_accounts();
         self.accounts.check(person, Q::RIGHT, Q::IS_FOR_HOST)?;
-        question.answer(self)
+        question.answer_while(self, is_wanted)
     }
 
     pub(crate) fn change<C: Change>(&self, person: &Person, change: C) -> Result<C::Done, Refusal> {
+        // first without the file: whoever may not would make uploads wait
+        self.follow_accounts();
+        self.accounts.check(person, Some(C::RIGHT), C::IS_FOR_HOST)?;
         let mut edit = self.world.write()?;
         // as they are now: the wait for the file can be long, and nothing can change them before the end
         let by = person.check(&edit.users()?, Some(C::RIGHT), C::IS_FOR_HOST)?;
-        let done = change.make(&mut edit, &by)?;
+        let done = change.make_telling(self, &mut edit, &by)?;
         edit.commit()?;
         C::committed(self, &done);
         Ok(done)

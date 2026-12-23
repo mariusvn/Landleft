@@ -14,6 +14,7 @@ use crate::{measure, timeline};
 use egui::{pos2, vec2, PointerButton, Response, Sense, Stroke, Ui};
 use i18n::tr;
 use session::{Asked, Extent, FindNear, NearShape, ObjectDetails, ReadObject, VersionMade};
+use std::time::{Duration, Instant};
 use store::{Kind, Revision};
 use ui::dialog::{self, ButtonKind};
 use ui::icons::{self, icon};
@@ -39,6 +40,9 @@ pub const TOOL: Tool = Tool {
     ..Tool::NONE
 };
 
+/// How long the pointer of a guest must stay where it is before the name there is asked for.
+const REST: Duration = Duration::from_millis(150);
+
 #[derive(Default)]
 pub struct State {
     pub selected: Option<(Kind, i64)>,
@@ -56,6 +60,8 @@ pub struct State {
     pub pointed_name: String,
     name_reading: Asked<Vec<NearShape>>,
     name_read_at: Option<(Spot, Option<Revision>)>,
+    /// Where the pointer of a guest is, and since when.
+    rests_since: Option<((Spot, Option<Revision>), Instant)>,
 }
 
 impl App {
@@ -78,8 +84,26 @@ impl App {
         }
     }
 
-    fn ask_shapes_near(&self, view: &MapView, spot: Spot) -> Asked<Vec<NearShape>> {
-        self.world.as_ref().map(|world| world.session.ask(FindNear { spot, zoom: view.zoom, at: world.past })).unwrap_or_default()
+    fn ask_shapes_near(&self, view: &MapView, spot: Spot, is_for_name: bool) -> Asked<Vec<NearShape>> {
+        self.world.as_ref().map(|world| world.session.ask(FindNear { spot, zoom: view.zoom, at: world.past, is_for_name })).unwrap_or_default()
+    }
+
+    /// For a guest: a question at each move would fill the line of the host. The name that was there, or was asked for, is given up.
+    fn is_pointer_resting(&mut self, ctx: &egui::Context, pointed: (Spot, Option<Revision>)) -> bool {
+        let state = &mut self.tools.object_panel;
+        let since = match state.rests_since.filter(|rest| rest.0 == pointed) {
+            Some((_, since)) => since,
+            None => {
+                state.pointed_name.clear();
+                (state.name_reading, state.name_read_at) = (Asked::default(), None);
+                state.rests_since.insert((pointed, Instant::now())).1
+            }
+        };
+        let left = REST.saturating_sub(since.elapsed());
+        if !left.is_zero() {
+            ctx.request_repaint_after(left);
+        }
+        left.is_zero()
     }
 
     /// `near`: found for the view of a frame or two ago, which makes no difference.
@@ -94,16 +118,22 @@ fn on_map(app: &mut App, ui: &mut Ui, response: &Response, view: &MapView) {
     let is_wanted = app.layout != Layout::Lore || app.layouts[app.layout as usize].state(Panel::Object as usize).open;
     if is_wanted && app.mode == Action::ModeInspect && response.clicked_by(PointerButton::Primary) && let Some(spot) = app.pointed {
         app.tools.object_panel.goes_below = ui.input(|input| input.modifiers.alt);
-        app.tools.object_panel.picking = app.ask_shapes_near(view, spot);
+        app.tools.object_panel.picking = app.ask_shapes_near(view, spot, false);
     }
     let past = app.world.as_ref().and_then(|world| world.past);
     let pointed = app.pointed.map(|spot| (spot, past));
-    if pointed.is_none() {
+    if let Some(place) = pointed {
+        let is_afar = app.is_guest();
+        if app.tools.object_panel.name_read_at != pointed && !response.dragged() {
+            let may_ask = if is_afar { app.is_pointer_resting(ui.ctx(), place) } else { !app.tools.object_panel.name_reading.is_running() };
+            if may_ask {
+                app.tools.object_panel.name_reading = app.ask_shapes_near(view, place.0, is_afar);
+                app.tools.object_panel.name_read_at = pointed;
+            }
+        }
+    } else {
         app.tools.object_panel.pointed_name.clear();
         app.tools.object_panel.name_read_at = None;
-    } else if app.tools.object_panel.name_read_at != pointed && !app.tools.object_panel.name_reading.is_running() && !response.dragged() {
-        app.tools.object_panel.name_reading = app.ask_shapes_near(view, pointed.unwrap_or_default().0);
-        app.tools.object_panel.name_read_at = pointed;
     }
     if let Some(details) = &app.tools.object_panel.details {
         details.outline.draw(&ui.painter_at(view.rect), view, crate::outline::SELECTED);
@@ -112,7 +142,9 @@ fn on_map(app: &mut App, ui: &mut Ui, response: &Response, view: &MapView) {
 
 fn frame(app: &mut App) {
     if let Some(near) = app.tools.object_panel.name_reading.finished() {
-        let name = near.ok().and_then(|near| app.objects_among(&near).into_iter().find_map(|found| found.name)).unwrap_or_default();
+        // at each move of the pointer: the rules are only tried on what can answer
+        let named: Vec<NearShape> = near.unwrap_or_default().into_iter().filter(|near| near.shape.tag("name").is_some()).collect();
+        let name = app.objects_among(&named).into_iter().find_map(|found| found.name).unwrap_or_default();
         let state = &mut app.tools.object_panel;
         state.pointed_name = if state.name_read_at.is_some() { name } else { String::new() };
     }

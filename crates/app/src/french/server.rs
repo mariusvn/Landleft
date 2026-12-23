@@ -22,10 +22,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Logging in…", "Connexion…"),
     ("This page needs JavaScript, so that your password is never sent as it is.", "Cette page a besoin de JavaScript, pour que votre mot de passe ne soit jamais envoyé tel quel."),
     ("Log in to {world}", "Se connecter à {world}"),
-    (
-        "{program} will be able to read this world and to change it in your name, as far as your role allows.",
-        "{program} pourra lire ce monde et le modifier en votre nom, dans la limite de votre rôle.",
-    ),
+    ("{program} will be able to read this world and to change it in your name, as far as your rights allow.", "{program} pourra lire ce monde et le modifier en votre nom, dans la limite de vos droits."),
     ("Continue as {name}", "Continuer en tant que {name}"),
     ("Name", "Nom"),
     ("Password", "Mot de passe"),

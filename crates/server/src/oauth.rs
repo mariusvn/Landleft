@@ -238,7 +238,7 @@ fn login_page(shared: &Shared, call: &Call, asked: Asked, name: &str, error: Opt
     let db = shared.world.read()?;
     let program = &asked.client.name;
     let title = tr!("Log in to {world}", world = db.settings()?.name);
-    let purpose = tr!("{program} will be able to read this world and to change it in your name, as far as your role allows.", program = program);
+    let purpose = tr!("{program} will be able to read this world and to change it in your name, as far as your rights allow.", program = program);
     let error = match error {
         Some(LoginError::Password(WrongPassword::Wait(seconds))) => tr!("Too many wrong passwords. Try again in {seconds} seconds.", seconds = seconds),
         Some(_) => tr!("Wrong name or password.").to_string(),

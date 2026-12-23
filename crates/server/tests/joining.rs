@@ -5,7 +5,7 @@ mod common;
 use common::*;
 use server::{Extras, Options, Server};
 use session::line::Reason;
-use session::{AboutWorld, Address, Asked, Connection, Guests, Host, KeepSavedViews, Login, LoginFailure, Over, ReadSavedViews, Refused, Remote};
+use session::{AboutWorld, Address, Asked, ChangeSavedViews, Connection, Guests, Host, Login, LoginFailure, Over, ReadSavedViews, Refused, Remote, SavedViewChange};
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::sync::atomic::AtomicBool;
@@ -93,9 +93,9 @@ fn a_guest_works_through_the_server_and_is_told_when_it_stops() {
     let remote = Remote::join(address, Some(test.world.id().to_string()), token, || ());
     until("joined", || matches!(remote.connection(), Connection::Connected(_)));
     // long enough to take the other line too
-    let views = vec![SavedView { name: "Le Bourg".repeat(20), zoom: 14.0, lat: 43.6, lon: 3.87 }; 2_000];
-    assert_eq!(answer(remote.change(KeepSavedViews { views: views.clone() })), Ok(()));
-    assert_eq!(answer(remote.ask(ReadSavedViews)), Ok(Some(views)));
+    let view = SavedView { name: "Le Bourg".repeat(20), zoom: 14.0, lat: 43.6, lon: 3.87 };
+    assert_eq!(answer(remote.change(ChangeSavedViews { suggested: vec![view.clone(); 1_999], change: SavedViewChange::Add(view.clone()) })), Ok(()));
+    assert_eq!(answer(remote.ask(ReadSavedViews)), Ok(Some(vec![view; 2_000])));
     assert!(test.server.visitors().iter().any(|visitor| visitor.program == "landleft"));
 
     let start = Instant::now();

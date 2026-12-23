@@ -291,10 +291,10 @@ impl Server {
         self.shared.activity.requests()
     }
 
-    /// Serves until Ctrl+C, then stops.
+    /// Serves until Ctrl+C, or until the system asks this program to end, then stops.
     pub fn run_until_interrupted(self) -> std::io::Result<()> {
         match &self.runtime {
-            Some(runtime) => runtime.block_on(tokio::signal::ctrl_c()),
+            Some(runtime) => runtime.block_on(asked_to_end()),
             None => Ok(()),
         }
     }
@@ -337,6 +337,10 @@ impl Server {
         };
         let _ = runtime.block_on(async { tokio::time::timeout(STOP_TIME, end).await });
         runtime.shutdown_timeout(STOP_TIME);
+        if let Some(guests) = self.shared.guests.as_ref().filter(|_| !self.comes_back) {
+            // what the last ones asked for is on its way to the world file
+            guests.wait_for_ends(STOP_TIME);
+        }
     }
 }
 
@@ -344,6 +348,20 @@ impl Drop for Server {
     fn drop(&mut self) {
         self.shut_down();
     }
+}
+
+async fn asked_to_end() -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        // `kill`, systemd and Docker
+        let mut ended = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+        tokio::select! {
+            interrupted = tokio::signal::ctrl_c() => interrupted,
+            _ = ended.recv() => Ok(()),
+        }
+    }
+    #[cfg(not(unix))]
+    tokio::signal::ctrl_c().await
 }
 
 /// Of the network card that leads outside.

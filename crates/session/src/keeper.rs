@@ -10,11 +10,13 @@ use crate::right::Refusal;
 use crate::shape::{Content, Shape};
 use crate::windows::Windows;
 use i18n::tr;
+use map::Tiles;
 use std::collections::BTreeMap;
+use std::convert::Infallible;
 use std::hash::{BuildHasher, RandomState};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use store::{LoreNote, World};
@@ -38,8 +40,20 @@ enum Order {
     Say(Person, Say),
     /// This window is gone.
     Left(u64),
+    /// This document is no longer in the world.
+    Forget(DocumentKey),
     Written,
+    /// At once. What it holds is dropped once this is done.
+    Write(Sender<Infallible>),
     Stop,
+}
+
+/// Bytes that wait to be read, for each window.
+type Unread = Arc<Mutex<BTreeMap<u64, usize>>>;
+
+fn weight(say: &Say) -> usize {
+    let content = if let Say::Change { update, .. } = say { update.len() } else { 0 };
+    content + size_of::<Order>()
 }
 
 struct Running {
@@ -52,12 +66,20 @@ pub(crate) struct Keeper {
     world: Arc<World>,
     accounts: Arc<Accounts>,
     windows: Arc<Windows>,
+    /// Those of the window and of the server, once they are known.
+    tiles: Arc<OnceLock<Weak<Tiles>>>,
+    unread: Unread,
     running: Mutex<Option<Running>>,
 }
 
 impl Keeper {
     pub fn new(world: Arc<World>, accounts: Arc<Accounts>, windows: Arc<Windows>) -> Keeper {
-        Keeper { world, accounts, windows, running: Mutex::default() }
+        Keeper { world, accounts, windows, tiles: Arc::default(), unread: Arc::default(), running: Mutex::default() }
+    }
+
+    /// From now on these show the drafts as they change, to those who look at them from elsewhere.
+    pub fn follow(&self, tiles: &Arc<Tiles>) {
+        let _ = self.tiles.set(Arc::downgrade(tiles));
     }
 
     pub fn say(&self, person: Person, say: Say) {
@@ -68,6 +90,8 @@ impl Keeper {
                 world: self.world.clone(),
                 accounts: self.accounts.clone(),
                 windows: self.windows.clone(),
+                tiles: self.tiles.clone(),
+                unread: self.unread.clone(),
                 orders: orders.clone(),
                 live: BTreeMap::new(),
                 writing: None,
@@ -76,12 +100,34 @@ impl Keeper {
             };
             Running { orders, thread: std::thread::spawn(move || desk.run(coming)) }
         });
+        *lock(&self.unread).entry(person.window).or_default() += weight(&say);
         let _ = running.orders.send(Order::Say(person, say));
     }
 
+    /// Bytes of what this window said and that was not read yet.
+    pub fn unread(&self, window: u64) -> usize {
+        lock(&self.unread).get(&window).copied().unwrap_or_default()
+    }
+
+    /// Writes all that was said until now, and tells it. Waits for it, but no longer than this.
+    pub fn write_now(&self, patience: Duration) {
+        let (working, is_over) = channel();
+        self.tell(Order::Write(working));
+        let _ = is_over.recv_timeout(patience);
+    }
+
     pub fn left(&self, window: u64) {
+        self.tell(Order::Left(window));
+    }
+
+    pub fn forget(&self, document: DocumentKey) {
+        self.tell(Order::Forget(document));
+    }
+
+    /// Nothing is open as long as it does not run.
+    fn tell(&self, order: Order) {
         if let Some(running) = &*lock(&self.running) {
-            let _ = running.orders.send(Order::Left(window));
+            let _ = running.orders.send(order);
         }
     }
 }
@@ -100,6 +146,8 @@ struct Author {
     user: i64,
     /// Where it is still open.
     window: Option<u64>,
+    /// They closed it, with nothing left to undo or to send. Those who are only gone may come back, and go on.
+    is_done: bool,
     /// How many of their changes were taken, and how many are in the world file.
     changes: u64,
     safe: u64,
@@ -244,13 +292,16 @@ struct Writing {
     turns: Vec<Turn>,
     /// For each author, the changes that are in it.
     changes: Vec<(u64, u64)>,
-    result: Result<(), String>,
+    /// Whether everybody must read `Shared::Styles` again.
+    result: Result<bool, String>,
 }
 
 struct Desk {
     world: Arc<World>,
     accounts: Arc<Accounts>,
     windows: Arc<Windows>,
+    tiles: Arc<OnceLock<Weak<Tiles>>>,
+    unread: Unread,
     orders: Sender<Order>,
     live: BTreeMap<DocumentKey, LiveDocument>,
     /// One at a time.
@@ -273,13 +324,27 @@ impl Desk {
                 Ok(Order::Stop) | Err(RecvTimeoutError::Disconnected) => break,
                 Err(RecvTimeoutError::Timeout) => self.begin_writing(),
                 Ok(Order::Written) => self.end_writing(),
+                Ok(Order::Write(_until_done)) => {
+                    self.end_writing();
+                    self.begin_writing();
+                    self.end_writing();
+                }
                 Ok(order) => {
+                    let read = if let Order::Say(person, say) = &order { Some((person.window, weight(say))) } else { None };
                     // one document must not take the others with it; what happened is in the log
                     let _ = catch_unwind(AssertUnwindSafe(|| match order {
                         Order::Say(person, say) => self.hear(person, say),
-                        Order::Left(window) => self.live.keys().cloned().collect::<Vec<_>>().iter().for_each(|document| self.close(window, document)),
-                        Order::Written | Order::Stop => {}
+                        Order::Left(window) => self.live.keys().cloned().collect::<Vec<_>>().iter().for_each(|document| self.close(window, document, false)),
+                        Order::Forget(document) => self.forget(&document),
+                        Order::Written | Order::Write(_) | Order::Stop => {}
                     }));
+                    if let Some((window, weight)) = read {
+                        let mut unread = lock(&self.unread);
+                        let left = unread.remove(&window).unwrap_or_default().saturating_sub(weight);
+                        if left > 0 {
+                            unread.insert(window, left);
+                        }
+                    }
                 }
             }
         }
@@ -303,7 +368,10 @@ impl Desk {
                     self.windows.tell(person.window, News::Safe { document, number, author, changes });
                 }
             }
-            Say::Close { document } => self.close(person.window, &document),
+            Say::Close { document } => {
+                self.close(person.window, &document, true);
+                self.put_away();
+            }
             Say::Change { document, number, change, update, is_apart } => self.change(person, &document, number, change, &update, is_apart),
             Say::Cursor { document, number, spot } => self.move_cursor(person, &document, number, spot),
             Say::Hurry => {
@@ -317,7 +385,7 @@ impl Desk {
     fn open(&mut self, person: Person, key: &DocumentKey, again: Option<Again>) -> Result<Opened, Refusal> {
         let user = self.accounts.of(&person).ok_or(Refusal::NoAccount)?.id;
         if !self.live.contains_key(key) {
-            let (content, note) = content::read(&*self.world.read()?, key)?.ok_or_else(|| Refusal::Failed(tr!("this is no longer in the world").into()))?;
+            let (content, note) = content::read(&*self.world.read()?, key)?.ok_or(Refusal::Gone)?;
             self.live.insert(key.clone(), LiveDocument::new(key, content, note));
         }
         let document = self.live.get_mut(key).ok_or(Refusal::NoAccount)?;
@@ -332,10 +400,10 @@ impl Desk {
         if let Some((other, author)) = document.author_in(person.window)
             && other != number
         {
-            author.window = None;
+            (author.window, author.is_done) = (None, true);
         }
-        let author = document.authors.entry(number).or_insert(Author { user, window: None, changes: 0, safe: 0, is_refused: false });
-        author.window = Some(person.window);
+        let author = document.authors.entry(number).or_insert(Author { user, window: None, is_done: false, changes: 0, safe: 0, is_refused: false });
+        (author.window, author.is_done) = (Some(person.window), false);
         let changes = author.changes;
         if !document.since.is_empty() {
             document.renew_state();
@@ -343,14 +411,37 @@ impl Desk {
         Ok(Opened { number: document.number, author: number, changes, state: document.state.clone() })
     }
 
-    fn close(&mut self, window: u64, key: &DocumentKey) {
+    fn close(&mut self, window: u64, key: &DocumentKey, is_done: bool) {
         let Some(document) = self.live.get_mut(key) else { return };
         let Some((_, author)) = document.author_in(window) else { return };
-        author.window = None;
+        (author.window, author.is_done) = (None, is_done);
         let (number, others) = (document.number, document.others(window));
         for other in others {
             self.windows.tell(other, News::Cursor { document: key.clone(), number, cursor: Cursor { window, name: String::new(), spot: None } });
         }
+    }
+
+    /// Lets go of the documents that everybody has closed, once they are in the world file: they are made again from it.
+    fn put_away(&mut self) {
+        // what is being written may have to be written again
+        if self.writing.is_none() {
+            self.live.retain(|_, document| !document.turns.is_empty() || document.authors.values().any(|author| !author.is_done));
+        }
+    }
+
+    fn forget(&mut self, key: &DocumentKey) {
+        let document = self.live.remove(key);
+        for window in document.iter().flat_map(|document| document.authors.values()).filter_map(|author| author.window) {
+            self.windows.tell(window, News::Opened { document: key.clone(), opened: Err(Refusal::Gone) });
+        }
+        self.show_draft(key);
+    }
+
+    /// Costs nothing while nobody looks at it from elsewhere: the window of the host draws its own.
+    fn show_draft(&self, key: &DocumentKey) {
+        let DocumentKey::Draft(word) = key else { return };
+        let Some(tiles) = self.tiles.get().and_then(Weak::upgrade).filter(|tiles| tiles.wants_draft(word)) else { return };
+        tiles.show_draft(word, self.live.get(key).map(|document| document.shape.content().entries));
     }
 
     fn change(&mut self, person: Person, key: &DocumentKey, number: u64, change: u64, update: &Arc<[u8]>, is_apart: bool) {
@@ -383,6 +474,7 @@ impl Desk {
                 self.tell_note(key, Some(person.window));
             }
         }
+        self.show_draft(key);
         self.next_writing.get_or_insert_with(|| Instant::now() + PAUSE);
     }
 
@@ -415,7 +507,7 @@ impl Desk {
                 last.content.get_or_insert(now);
             }
             let changes = document.authors.iter().map(|(&number, author)| (number, author.changes)).collect();
-            writings.push(Writing { key: document.key.clone(), before: std::mem::take(&mut document.written), turns, changes, result: Ok(()) });
+            writings.push(Writing { key: document.key.clone(), before: std::mem::take(&mut document.written), turns, changes, result: Ok(false) });
         }
         if writings.is_empty() {
             return;
@@ -439,6 +531,7 @@ impl Desk {
         let mut failure = None;
         for Writing { key, before, mut turns, changes, result } in writings {
             let Some(document) = self.live.get_mut(&key) else { continue };
+            let must_read_styles = result.as_ref().is_ok_and(|must_read| *must_read);
             if let Err(e) = result {
                 failure = Some(e);
                 document.written = before;
@@ -478,6 +571,17 @@ impl Desk {
                         self.windows.tell_all(News::ReadAgain(Shared::LoreDocuments(document.note)));
                     }
                 }
+                DocumentKey::Draft(_) => {
+                    for Person { window, .. } in self.windows.people() {
+                        if must_read_styles || document.author_in(window).is_none() {
+                            self.windows.tell(window, News::ReadAgain(Shared::Styles));
+                        }
+                    }
+                    // somebody may have asked for it since it changed, and read what was in the file before
+                    self.show_draft(&key);
+                }
+                // nothing follows it until it is applied
+                DocumentKey::Dictionary => {}
             }
         }
         if failure.is_some() || self.is_failing {
@@ -488,6 +592,7 @@ impl Desk {
         if self.live.values().any(|document| !document.turns.is_empty()) {
             self.next_writing.get_or_insert_with(|| Instant::now() + PAUSE);
         }
+        self.put_away();
     }
 }
 
@@ -496,14 +601,14 @@ fn write(world: &World, writings: &mut [Writing]) {
     let write_all = |writings: &mut [Writing]| -> store::Result<()> {
         let mut edit = world.write()?;
         for writing in writings {
-            let write_one = || -> store::Result<()> {
-                let mut before = &writing.before;
+            let write_one = || -> store::Result<bool> {
+                let (mut before, mut must_read_styles) = (&writing.before, false);
                 for turn in &writing.turns {
                     let Some(now) = &turn.content else { continue };
-                    content::write(&mut edit, &writing.key, turn.user, before, now, turn.is_apart)?;
+                    must_read_styles |= content::write(&mut edit, &writing.key, turn.user, before, now, turn.is_apart)?;
                     before = now;
                 }
-                Ok(())
+                Ok(must_read_styles)
             };
             writing.result = catch_unwind(AssertUnwindSafe(write_one)).unwrap_or_else(|_| Err(store::Error::Damaged(format!("{:?}", writing.key)))).map_err(|e| e.to_string());
         }

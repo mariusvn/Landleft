@@ -8,6 +8,16 @@
 //!   window has it checked once a second.
 //! - What the server gives is read in the world file, where only publications of styles are. The window may show another style,
 //!   such as a draft (`show_style`): its pictures are apart, and never on the disk.
+//! - Others see a draft at its own address, or from another computer (`drafts`, `viewer`). Those who are far away have pictures too, taken one
+//!   by one: a slow line slows nobody else.
+
+mod drafts;
+mod viewer;
+
+pub use viewer::{MapLook, TileId, TileNews, Viewer};
+
+use drafts::Draft;
+use viewer::Viewed;
 
 use crate::disk::{self, Disk, Moment};
 use crate::view::{blocks_touched, MAX_MARGIN};
@@ -90,6 +100,8 @@ struct Look {
     /// Its word in the address of a tile.
     address: String,
     style: Arc<Style>,
+    /// Goes up when a draft changes; 0 for the others.
+    version: u64,
     /// How the disk knows it. None: it does not.
     kept: Option<Arc<disk::Look>>,
 }
@@ -109,11 +121,11 @@ struct Key {
     look: u32,
     block: Block,
     scale: u32,
-    /// The world as it was at this revision; None: as it is now. Only for the window.
+    /// The world as it was at this revision; None: as it is now. Only for the window and for viewers.
     at: Option<Revision>,
 }
 
-/// The date the window shows, if it is not today.
+/// The date the window or a viewer shows, if it is not today.
 struct Past {
     revision: Revision,
     /// What changed since. Everywhere else the present pictures are right.
@@ -135,6 +147,8 @@ struct Waiter {
     rank: usize,
     /// The world must be shown as it was at this revision, or later.
     since: Revision,
+    /// And a draft, as this version of it, or later.
+    version: u64,
     call: Box<dyn FnOnce(Png) + Send>,
 }
 
@@ -142,6 +156,8 @@ struct State {
     /// Those that are served, the usual one first.
     looks: Vec<Look>,
     last_look: u32,
+    /// Those that somebody asks for.
+    drafts: Vec<Draft>,
     published: Published,
     /// The style the window asked for; None: the usual one.
     own: Option<Look>,
@@ -159,10 +175,15 @@ struct State {
     /// Of the window, the most urgent first.
     wanted: Vec<Key>,
     past: Option<Past>,
+    /// Those who look from another computer.
+    viewers: Vec<Viewed>,
     failed: HashMap<Key, Instant>,
     /// Why the last block that was tried could not be drawn.
     failure: Option<Arc<store::Error>>,
-    was_for_window: bool,
+    /// Blocks drawn for the window since the last one for somebody else.
+    window_turns: usize,
+    /// Which of the others had the last one: 0 for the server, then the viewers.
+    turn: usize,
     looked_at: Instant,
     must_look: bool,
     /// Counts pictures, waiters and uses.
@@ -188,7 +209,10 @@ impl State {
 
     /// None: nobody can see it any more.
     fn look(&self, number: u32) -> Option<&Look> {
-        if number == OWN { self.own.as_ref().filter(|_| self.window_look == OWN) } else { self.looks.iter().find(|look| look.number == number) }
+        if number == OWN {
+            return self.own.as_ref().filter(|_| self.window_look == OWN);
+        }
+        self.looks.iter().chain(self.drafts.iter().filter_map(|draft| draft.look.as_ref())).find(|look| look.number == number)
     }
 
     /// Replaces the styles that are served, by their word in addresses. Gives back the pictures nobody can see any more.
@@ -209,12 +233,13 @@ impl State {
                 |known| known.number,
             );
             self.pictures.iter_mut().filter(|(key, _)| key.look == number).for_each(|(_, drawn)| drawn.picture.is_current = false);
+            self.make_due(|key| key.look == number);
             let kept = kept(style.to_string(), signature, self.base);
-            self.looks.push(Look { number, address, style: Arc::new(style), kept });
+            self.looks.push(Look { number, address, style: Arc::new(style), version: 0, kept });
         }
         // whoever waits for a style that is no longer there gets the usual one
         let usual = self.looks[0].number;
-        let served: HashSet<u32> = self.looks.iter().map(|look| look.number).collect();
+        let served: HashSet<u32> = self.looks.iter().map(|look| look.number).chain(self.drafts.iter().map(|draft| draft.number)).collect();
         self.waiters.iter_mut().filter(|waiter| !served.contains(&waiter.key.look)).for_each(|waiter| waiter.key.look = usual);
         self.settle_window()
     }
@@ -228,13 +253,21 @@ impl State {
             Some(own) => self.looks.iter().find(|look| look.style == own.style).map_or(OWN, |look| look.number),
             None => self.looks[0].number,
         };
-        let visible: HashSet<u32> = self.looks.iter().map(|look| look.number).chain([self.window_look]).collect();
-        let gone: Vec<Drawn> = self.pictures.extract_if(|key, _| !visible.contains(&key.look)).map(|(_, drawn)| drawn).collect();
-        self.bytes -= gone.iter().map(|drawn| drawn.picture.image.rgba.len() as u64).sum::<u64>();
+        let visible: HashSet<u32> = self.looks.iter().map(|look| look.number).chain(self.drafts.iter().map(|draft| draft.number)).chain([self.window_look]).collect();
+        let gone = self.let_go(|key| !visible.contains(&key.look));
         self.failed.clear();
         // another style may reach further
         let past = self.past.take().map(|past| (past.revision, past.areas));
         self.set_past(past);
+        self.settle_drafts();
+        gone
+    }
+
+    /// Takes pictures out. They are given back: letting so much memory go takes time, and the window must not wait for the lock.
+    #[must_use]
+    fn let_go(&mut self, is_gone: impl Fn(&Key) -> bool) -> Vec<Drawn> {
+        let gone: Vec<Drawn> = self.pictures.extract_if(|key, _| is_gone(key)).map(|(_, drawn)| drawn).collect();
+        self.bytes -= gone.iter().map(|drawn| drawn.picture.image.rgba.len() as u64).sum::<u64>();
         gone
     }
 
@@ -264,27 +297,46 @@ impl State {
         self.wanted.iter().find(may_be_drawn).copied()
     }
 
-    /// Each in turn when both the server and the window want something.
+    fn next_for_viewers(&self) -> Option<Key> {
+        self.viewers.iter().find_map(|viewed| self.next_for_viewer(viewed))
+    }
+
+    /// The window and the server in turn. Once somebody looks from another computer, the window has two turns out of three, since what is made
+    /// of its style is drawn for them too, and the others have the rest, one after the other.
     fn next(&mut self) -> Option<Key> {
-        let (server, window) = (self.next_for_server(), self.next_for_window());
-        let is_for_window = window.is_some() && (server.is_none() || !self.was_for_window);
-        self.was_for_window = is_for_window;
-        if is_for_window { window } else { server }
+        let most_in_a_row = if self.viewers.is_empty() { 1 } else { 2 };
+        let of_window = self.next_for_window();
+        if of_window.is_some() && self.window_turns < most_in_a_row {
+            self.window_turns += 1;
+            return of_window;
+        }
+        let others = 1 + self.viewers.len();
+        let of_turn = |turn: usize| if turn == 0 { self.next_for_server() } else { self.next_for_viewer(&self.viewers[turn - 1]) };
+        let next = (1..=others).map(|step| (self.turn + step) % others).find_map(|turn| Some((turn, of_turn(turn)?)));
+        if let Some((turn, key)) = next {
+            (self.turn, self.window_turns) = (turn, 0);
+            return Some(key);
+        }
+        if of_window.is_none() {
+            // the window comes first after a rest
+            self.window_turns = 0;
+        }
+        of_window
     }
 
     fn look_of(&self, address: &str) -> Option<&Look> {
         self.looks.iter().find(|look| look.address == address)
     }
 
-    /// Takes out the pictures that were not used for the longest time. They are given back: letting so much memory go takes
-    /// time, and the window must not wait for the lock.
+    /// Takes out the pictures that were not used for the longest time, see `let_go`.
     #[must_use]
     fn make_room(&mut self, limit: u64) -> Vec<Drawn> {
         let mut gone = Vec::new();
         if self.bytes <= limit {
             return gone;
         }
-        let on_screen: HashSet<Key> = self.wanted.iter().copied().collect();
+        // a viewer keeps what it was given: only what it still waits for must stay
+        let on_screen: HashSet<Key> = self.wanted.iter().copied().chain(self.viewers.iter().flat_map(|viewed| viewed.due())).collect();
         let mut leaving: Vec<(u64, Key)> = self.pictures.iter().filter(|(key, _)| !on_screen.contains(key)).map(|(key, drawn)| (drawn.used, *key)).collect();
         leaving.sort_unstable_by_key(|entry| entry.0);
         for (_, key) in leaving {
@@ -422,6 +474,7 @@ impl Tiles {
         let mut state = State {
             looks: Vec::new(),
             last_look: OWN,
+            drafts: Vec::new(),
             published,
             own: None,
             window_look: OWN,
@@ -434,9 +487,11 @@ impl Tiles {
             waiters: VecDeque::new(),
             wanted: Vec::new(),
             past: None,
+            viewers: Vec::new(),
             failed: HashMap::new(),
             failure: None,
-            was_for_window: false,
+            window_turns: 0,
+            turn: 0,
             looked_at: Instant::now(),
             must_look: false,
             last_number: 0,
@@ -519,10 +574,10 @@ impl Tiles {
             call(Ok(Arc::new(image.tile_png(TILE * scale, rank, Compression::Fast))));
             return there(None);
         }
-        let (number, since) = (state.number(), state.moment.revision);
+        let (number, since, version) = (state.number(), state.moment.revision, state.version_of(look));
         // the style may have left since we looked
         let key = Key { look: state.look(look).map_or(state.looks[0].number, |look| look.number), ..key };
-        state.waiters.push_back(Waiter { number, key, rank, since, call: Box::new(call) });
+        state.waiters.push_back(Waiter { number, key, rank, since, version, call: Box::new(call) });
         shared.wake(&mut state);
         Asked { shared: Arc::downgrade(shared), number: Some(number) }
     }
@@ -605,7 +660,7 @@ impl Tiles {
         if state.own.as_ref().map(|own| &*own.style) == style.as_ref() {
             return;
         }
-        state.own = style.map(|style| Look { number: OWN, address: String::new(), style: Arc::new(style), kept: None });
+        state.own = style.map(|style| Look { number: OWN, address: String::new(), style: Arc::new(style), version: 0, kept: None });
         self.shared.show_again(state);
     }
 
@@ -671,7 +726,7 @@ impl Shared {
     /// Threads come as they are needed and leave when they are not: each one keeps a canvas and the letters it has drawn, a
     /// hundred megabytes in a dense town.
     fn wake(self: &Arc<Self>, state: &mut State) {
-        let has_work = state.must_look || state.next_for_server().is_some() || state.next_for_window().is_some();
+        let has_work = state.must_look || state.has_draft_news() || state.next_for_server().is_some() || state.next_for_window().is_some() || state.next_for_viewers().is_some();
         if has_work && state.idle == 0 && state.threads < self.limits.cores.max(1) && !state.is_closing {
             let shared = self.clone();
             match std::thread::Builder::new().name("drawing".into()).spawn(move || shared.work()) {
@@ -728,8 +783,8 @@ impl Shared {
         }
         let is_everywhere = is_other_base || styles.is_some();
         let gone = styles.map(|styles| state.serve(styles, self.signature));
-        let State { looks, own, pictures, drawing, .. } = &mut *state;
-        let style_of = |number: u32| looks.iter().chain(&*own).find(|look| look.number == number).map(|look| &look.style);
+        let State { looks, own, drafts, viewers, pictures, drawing, .. } = &mut *state;
+        let style_of = |number: u32| looks.iter().chain(&*own).chain(drafts.iter().filter_map(|draft| draft.look.as_ref())).find(|look| look.number == number).map(|look| &look.style);
         // the past does not change, but for the base, which was always what it is now
         let is_touched = |key: &Key| is_other_base || key.at.is_none() && style_of(key.look).is_some_and(|style| touches(&areas, key.block, style));
         for (key, drawn) in pictures.iter_mut() {
@@ -740,6 +795,9 @@ impl Shared {
                 *changed = (*changed).max(if is_other_base { Revision::MAX } else { now.revision });
             }
         }
+        for place in viewers.iter_mut().flat_map(|viewed| &mut viewed.blocks) {
+            place.is_due |= place.key.as_ref().is_some_and(|key| is_touched(key));
+        }
         // another thread may have seen a later upload meanwhile
         if now.revision > state.moment.revision {
             state.moment = now;
@@ -749,10 +807,16 @@ impl Shared {
         if let Some(past) = state.past.take() {
             state.set_past(Some((past.revision, [past.areas, areas.clone()].concat())));
         }
+        for past in state.viewers.iter_mut().filter_map(|viewed| viewed.past.as_mut()) {
+            past.areas.extend(&areas);
+        }
+        state.settle_viewers();
         state.failed.clear();
         self.wake(&mut state);
+        let woken = state.viewers_to_wake();
         drop(state);
         drop(gone);
+        woken.into_iter().for_each(|wake| wake());
         // after the pictures: a block being kept is not, or is taken out here
         if let Some(disk) = &self.disk {
             disk.catch_up(&self.world)?;
@@ -772,6 +836,18 @@ impl Shared {
                 state = lock(&self.state);
                 continue;
             }
+            if let Some((number, version, entries)) = state.take_draft_news() {
+                drop(state);
+                let style = Style::from_entries(&entries);
+                state = lock(&self.state);
+                state.set_draft(number, version, style);
+                // it may be what is published again, whose pictures are there
+                let woken = state.viewers_to_wake();
+                drop(state);
+                woken.into_iter().for_each(|wake| wake());
+                state = lock(&self.state);
+                continue;
+            }
             let Some(key) = state.next() else {
                 // one stays, for what failed and must be tried again without being asked
                 if has_waited && state.threads > 1 {
@@ -786,17 +862,19 @@ impl Shared {
             };
             has_waited = false;
             // alone: the other cores would do nothing
-            let is_alone = state.drawing.is_empty() && !state.waiters.iter().map(|waiter| &waiter.key).chain(&state.wanted).any(|other| *other != key && !state.is_current(other));
+            let is_alone = state.drawing.is_empty()
+                && !state.waiters.iter().map(|waiter| &waiter.key).chain(&state.wanted).any(|other| *other != key && !state.is_current(other))
+                && state.viewers.iter().all(|viewed| state.next_for_viewer(viewed).is_none_or(|other| other == key));
             let cores = if is_alone { self.limits.cores.clamp(1, MOST_CORES_FOR_ONE) } else { 1 };
             let look = state.look(key.look).cloned().expect("what is asked for follows the looks that are there");
             state.drawing.insert(key, 0);
             let (moment, base) = (state.moment.clone(), state.base);
-            let is_for_window = state.wanted.contains(&key);
+            let is_on_screen = state.wanted.contains(&key) || state.viewers.iter().any(|viewed| viewed.due().any(|due| due == key));
             let engine = state.engine.clone().filter(|_| key.look == OWN);
             // someone else can start on what remains
             self.wake(&mut state);
             drop(state);
-            let made = catch_unwind(AssertUnwindSafe(|| self.make(&mut painter, &look, key, moment, base, cores, is_for_window, engine.as_deref()))).unwrap_or_else(|_| {
+            let made = catch_unwind(AssertUnwindSafe(|| self.make(&mut painter, &look, key, moment, base, cores, is_on_screen, engine.as_deref()))).unwrap_or_else(|_| {
                 // whatever it was doing is unfinished
                 painter = Painter::new(&self.fonts, &self.icons);
                 Err(store::Error::Damaged(format!("{key:?} cannot be drawn")))
@@ -820,9 +898,9 @@ impl Shared {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn make(&self, painter: &mut Painter, look: &Look, key: Key, moment: Moment, base: Base, cores: usize, is_for_window: bool, engine: Option<&Engine>) -> store::Result<Made> {
+    fn make(&self, painter: &mut Painter, look: &Look, key: Key, moment: Moment, base: Base, cores: usize, is_on_screen: bool, engine: Option<&Engine>) -> store::Result<Made> {
         // the server has looked there already
-        if let (Some(disk), Some(kept), true, None) = (&self.disk, &look.kept, is_for_window, key.at) {
+        if let (Some(disk), Some(kept), true, None) = (&self.disk, &look.kept, is_on_screen, key.at) {
             let place = disk::Place { look: kept, block: key.block, scale: key.scale };
             let found = disk.find(place, &moment, None).unwrap_or_else(|e| {
                 log::warn!("tiles kept on the disk: {e}");
@@ -860,16 +938,18 @@ impl Shared {
                 state.failed.insert(key, Instant::now());
                 state.failure = Some(failure.clone());
                 let refused = take_waiters(&mut state, |waiter| waiter.key == key);
+                let waiting = state.viewers_waiting_for(key);
                 drop(state);
                 self.tell_window();
+                waiting.into_iter().for_each(|wake| wake());
                 refused.into_iter().for_each(|waiter| (waiter.call)(Err(failure.clone())));
                 return;
             }
         };
         state.drawn += made.is_drawn as u64;
-        // the style was replaced meanwhile: those who wait have it drawn again, but the window shows how it goes on changing
+        // the style was replaced meanwhile: those who wait have it drawn again, but a draft shows how it goes on changing
         let is_same_look = look_now.as_ref().is_some_and(|now| Arc::ptr_eq(now, &look.style));
-        if !is_same_look && (key.look != OWN || look_now.is_none()) {
+        if !is_same_look && (key.look != OWN && !state.is_draft(key.look) || look_now.is_none()) {
             self.wake(&mut state);
             return;
         }
@@ -885,11 +965,13 @@ impl Shared {
             state.bytes -= before.picture.image.rgba.len() as u64;
         }
         let gone = state.make_room(self.limits.memory);
-        let served = take_waiters(&mut state, |waiter| is_same_look && waiter.key == key && waiter.since <= revision);
+        let served = take_waiters(&mut state, |waiter| (is_same_look || look.version >= waiter.version) && waiter.key == key && waiter.since <= revision);
+        let woken = state.viewers_to_wake();
         self.wake(&mut state);
         drop(state);
         drop((before, gone));
         self.tell_window();
+        woken.into_iter().for_each(|wake| wake());
         for waiter in served {
             (waiter.call)(Ok(Arc::new(image.tile_png(TILE * key.scale, waiter.rank, Compression::Fast))));
         }

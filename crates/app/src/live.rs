@@ -24,6 +24,7 @@ impl App {
             }
             tool::ALL.iter().for_each(|tool| (tool.on_news)(self, &news));
         }
+        self.hear_styles();
     }
 
     /// At its end, once everything was drawn and typed.
@@ -39,6 +40,7 @@ impl App {
     /// Before the world closes: nothing that was typed is left behind.
     pub fn close_documents(&mut self) {
         self.keep_lore_property();
+        self.send_styles();
         self.say_changes();
         self.live = Documents::default();
     }

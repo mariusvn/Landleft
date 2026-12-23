@@ -1,62 +1,104 @@
-//! The Tag Dictionary: the world's own tags and OpenStreetMap's, in a wide window. What changes there is written in the world a
-//! moment later, by a thread: some objects may have to be prepared again for the map.
+//! The Tag Dictionary: the world's own tags and OpenStreetMap's, in a wide window. What is typed is a live document, that others see and
+//! that the world keeps; **Apply** makes it the dictionary that the map and the editors follow.
 
 mod entry;
 mod window;
 
 use crate::action::Action;
 use crate::app::App;
-use crate::open_world::in_words;
 use crate::tool::Tool;
 use egui::Context;
 use i18n::tr;
-use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicU8, Ordering};
-use std::sync::Arc;
-use std::thread::JoinHandle;
+use session::{read_tag, tag_text, Applying, Asked, DictionaryReport, DocumentKey, LiveCopy, LongWork, News, ReadDictionary, Shared};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::{Duration, Instant};
-use store::{DictionaryEntry, Refusal, Tag, World, KNOWN_TAGS};
+use store::{DictionaryEntry, Tag, KNOWN_TAGS};
 
 pub const TOOL: Tool = Tool {
     actions: &[Action::TagDictionary],
-    run: |app, ctx, _| {
-        app.tools.dictionary.is_open = true;
-        app.start_dictionary_work(ctx, Order::Load);
+    run: |app, _, _| {
+        let state = &mut app.tools.dictionary;
+        // uploads may have changed what is used
+        (state.is_open, state.is_old) = (true, true);
     },
     frame: |app, ctx| {
-        app.follow_dictionary_work(ctx);
+        app.follow_dictionary();
+        app.say_long_work(ctx);
         app.dictionary_window(ctx);
     },
-    on_world: |app, _| app.tools.dictionary = State::default(),
+    // a change that has begun ends by itself, and what was typed is in the world
+    on_world: |app, ctx| {
+        app.tools.dictionary.applied_by = None;
+        app.say_long_work(ctx);
+        app.tools.dictionary = State::default();
+    },
+    on_news: |app, news| {
+        let state = &mut app.tools.dictionary;
+        match news {
+            News::Applying(applying) => {
+                state.applied_since = applying.as_ref().map(|_| state.applied_since.unwrap_or_else(Instant::now));
+                state.applied_by.clone_from(applying);
+            }
+            News::ReadAgain(Shared::Dictionary) => state.is_old = true,
+            News::StartAgain => (state.is_old, state.applied_by, state.applied_since) = (true, None, None),
+            _ => {}
+        }
+    },
     is_busy: |app| {
         let state = &app.tools.dictionary;
-        state.work.is_some() || state.unsaved_since.is_some()
+        let is_coming = state.is_old || state.reading.is_running() || !state.has_document && state.error.is_none();
+        state.is_open && is_coming || state.applying.is_running() || state.correcting.is_running()
     },
     ..Tool::NONE
 };
 
-/// Between the last change and its writing: a word is typed in several.
-const PAUSE: Duration = Duration::from_millis(800);
-const MOST_STEPS: usize = 200;
+/// What takes less is not told in the status bar: nobody could read it.
+const LONG: Duration = Duration::from_secs(1);
 
 #[derive(Default)]
 pub struct State {
     is_open: bool,
+    /// The live document is there. It is only open while the window is, but what it said stays shown until it is there again.
+    has_document: bool,
+    /// What it held when `entries` was read.
+    seen: BTreeMap<String, String>,
+    /// By tag.
     entries: Vec<DictionaryEntry>,
+    /// The window changed `entries`, and the document does not know yet.
+    is_changed: bool,
+    /// This change is a step of undo by itself.
+    is_apart: bool,
+    /// Asked for by the window: to undo, or to redo.
+    step: Option<bool>,
+
+    reading: Asked<DictionaryReport>,
+    /// What the world has is to be read again.
+    is_old: bool,
+    /// The tags of `entries` when it was asked for.
+    asked_tags: Vec<Tag>,
+    /// What the world has; None: never read. See `unknown`.
+    report: Option<DictionaryReport>,
     uses: HashMap<Tag, u64>,
+    /// The first tags that nobody knows, not even `entries`, and how many there are.
     unknown: Vec<(Tag, u64)>,
-    /// None until the world was read.
-    selected: Option<Tag>,
-    unsaved_since: Option<Instant>,
-    work: Option<Work>,
+    unknown_count: usize,
+
+    applying: Asked<()>,
+    /// What it makes the dictionary of the world.
+    sent: Vec<DictionaryEntry>,
+    /// Somebody applies it, in this window or in another, or changes much of the map at once.
+    applied_by: Option<Applying>,
+    applied_since: Option<Instant>,
+    /// The sentence of the status bar about it: it goes away once it is no longer true.
+    said: Option<String>,
+    correcting: Asked<u64>,
     /// What went wrong, until the next change.
     error: Option<String>,
-    undo: Vec<Vec<DictionaryEntry>>,
-    redo: Vec<Vec<DictionaryEntry>>,
-    /// What the last change was about: changing it again is the same step.
-    last_step: Option<(Tag, &'static str)>,
+
+    /// None until one is chosen.
+    selected: Option<Tag>,
     filter: String,
-    /// One of `window::FILTERS`.
+    /// One of `window::filters`.
     shown: usize,
     folded: HashSet<&'static str>,
     new_tag: Option<NewTag>,
@@ -69,92 +111,6 @@ struct NewTag {
     tag: String,
     name: String,
     similar_to: String,
-}
-
-enum Order {
-    Load,
-    Save(Vec<DictionaryEntry>),
-    Replace(Tag, Tag),
-}
-
-struct Loaded {
-    entries: Vec<DictionaryEntry>,
-    uses: HashMap<Tag, u64>,
-    unknown: Vec<(Tag, u64)>,
-    message: Option<String>,
-}
-
-struct Work {
-    thread: Option<JoinHandle<Result<Loaded, String>>>,
-    /// Percent of the objects to prepare again.
-    progress: Arc<AtomicU8>,
-}
-
-/// What was typed is written before the program ends.
-impl Drop for Work {
-    fn drop(&mut self) {
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
-    }
-}
-
-fn load(world: &World, message: Option<String>) -> store::Result<Loaded> {
-    let snapshot = world.read()?;
-    let entries = snapshot.dictionary()?;
-    let known = KNOWN_TAGS.iter().flat_map(|group| group.1).map(|known| (known.key.to_string(), known.value.to_string()));
-    let uses = known.chain(entries.iter().map(|entry| entry.tag.clone())).map(|tag| Ok((tag.clone(), snapshot.tag_uses(&tag.0, &tag.1)?))).collect::<store::Result<_>>()?;
-    Ok(Loaded { uses, unknown: snapshot.unknown_tags()?, entries, message })
-}
-
-/// The one who made the world: the window speaks for them.
-fn owner(world: &World) -> store::Result<i64> {
-    Ok(world.read()?.users()?.first().map_or(1, |user| user.id))
-}
-
-fn run(world: &World, tiles: &map::Tiles, order: Order, progress: &AtomicU8) -> Result<Loaded, String> {
-    let explain = |e: store::Error| in_words(e, world.path());
-    let mut message = None;
-    match order {
-        Order::Load => {}
-        Order::Save(entries) => {
-            let save = || {
-                let owner = owner(world)?;
-                let mut edit = world.write()?;
-                edit.set_dictionary(owner, &entries, &mut |done| {
-                    progress.store((done * 100.0) as u8, Ordering::Relaxed);
-                    true
-                })?;
-                edit.commit()?;
-                tiles.world_changed()
-            };
-            save().map_err(explain)?;
-        }
-        Order::Replace(from, to) => {
-            let owner = owner(world).map_err(explain)?;
-            let mut edit = world.write().map_err(explain)?;
-            let count = edit.replace_tag(owner, &from, &to).map_err(|refusal| match refusal {
-                Refusal::Store(e) => explain(e),
-                Refusal::TooManyNodes { way, .. } => tr!("way {id} has too many nodes to be changed: nothing was", id = way),
-                other => format!("{other:?}"),
-            })?;
-            edit.commit().and_then(|_| tiles.world_changed()).map_err(explain)?;
-            message = Some(tr!("{count} objects changed", count = i18n::group_digits(count as i64)));
-        }
-    }
-    load(world, message).map_err(explain)
-}
-
-/// "highway=canal_street"; None: not a tag.
-fn read_tag(text: &str) -> Option<Tag> {
-    let (key, value) = text.split_once('=')?;
-    let (key, value) = (key.trim(), value.trim());
-    let is_right = |part: &str| !part.is_empty() && part.chars().count() <= store::MAX_TEXT && !part.chars().any(char::is_control);
-    (is_right(key) && is_right(value)).then(|| (key.into(), value.into()))
-}
-
-fn tag_text(tag: &Tag) -> String {
-    format!("{}={}", tag.0, tag.1)
 }
 
 /// Letters to add, remove or change to go from a word to another.
@@ -182,93 +138,166 @@ impl State {
     }
 
     fn entry(&self, tag: &Tag) -> Option<&DictionaryEntry> {
-        self.entries.iter().find(|entry| entry.tag == *tag)
+        self.entries.binary_search_by(|entry| entry.tag.cmp(tag)).ok().map(|at| &self.entries[at])
     }
 
-    /// Changes the entries as one step of undo, or as part of the last one if it was about the same thing.
-    fn change(&mut self, step: Option<(Tag, &'static str)>, change: impl FnOnce(&mut Vec<DictionaryEntry>)) {
-        if step.is_none() || step != self.last_step {
-            self.undo.push(self.entries.clone());
-            if self.undo.len() > MOST_STEPS {
-                self.undo.remove(0);
-            }
-        }
-        self.redo.clear();
-        self.last_step = step;
+    /// Shown at once; the document takes it at the end of the frame.
+    fn change(&mut self, change: impl FnOnce(&mut Vec<DictionaryEntry>)) {
         change(&mut self.entries);
         self.entries.sort_by(|a, b| a.tag.cmp(&b.tag));
-        self.has_changed();
+        (self.is_changed, self.error) = (true, None);
     }
 
-    fn has_changed(&mut self) {
-        self.unsaved_since = Some(Instant::now());
-        self.error = None;
+    /// What is written is not what the map and the editors follow.
+    fn is_to_apply(&self) -> bool {
+        self.has_document && self.report.as_ref().is_some_and(|report| report.applied != self.entries)
     }
 
-    fn step_back(&mut self, is_redo: bool) {
-        let (from, to) = if is_redo { (&mut self.redo, &mut self.undo) } else { (&mut self.undo, &mut self.redo) };
-        if let Some(entries) = from.pop() {
-            to.push(std::mem::replace(&mut self.entries, entries));
-            self.last_step = None;
-            self.has_changed();
+    fn is_working(&self) -> bool {
+        self.applying.is_running() || self.correcting.is_running() || self.applied_by.is_some()
+    }
+
+    /// What somebody is doing, for those who wait.
+    fn told(&self, Applying { by, what }: &Applying) -> String {
+        match *what {
+            LongWork::Dictionary { percent } if self.applying.is_running() => tr!("Preparing the map again: {percent} %. Uploads wait until it is done.", percent = percent),
+            LongWork::Dictionary { percent } => tr!("{name} is applying the dictionary: {percent} %. Uploads wait until it is done.", name = by, percent = percent),
+            LongWork::Tag => tr!("{name} is correcting a tag everywhere. Uploads wait until it is done.", name = by),
+            LongWork::Undo => tr!("{name} is undoing changes. Uploads wait until it is done.", name = by),
         }
+    }
+
+    /// Takes what the document holds now.
+    fn follow(&mut self, document: &LiveCopy) {
+        self.has_document = true;
+        self.seen.clone_from(document.entries());
+        self.entries = document.dictionary();
+        self.sort_out();
+        // nobody has counted a new one
+        self.is_old |= !self.entries.iter().map(|entry| &entry.tag).eq(&self.asked_tags);
+    }
+
+    fn receive(&mut self, report: DictionaryReport) {
+        self.uses = report.uses.iter().chain(&report.unknown).cloned().collect();
+        self.report = Some(report);
+        self.sort_out();
+    }
+
+    /// A tag that is being added is no longer unknown.
+    fn sort_out(&mut self) {
+        let Some(report) = &self.report else { return };
+        let unknown: Vec<(Tag, u64)> = report.unknown.iter().filter(|unknown| self.entry(&unknown.0).is_none()).cloned().collect();
+        self.unknown_count = (report.unknown_count as usize + unknown.len()).saturating_sub(report.unknown.len());
+        self.unknown = unknown;
     }
 }
 
 impl App {
-    fn start_dictionary_work(&mut self, ctx: &Context, order: Order) {
-        let (Some(world), state) = (&self.world, &mut self.tools.dictionary) else { return };
-        if state.work.is_some() {
+    /// Before the window is drawn: what others typed, and the answers of the host.
+    fn follow_dictionary(&mut self) {
+        let Some(world) = &self.world else { return };
+        let state = &mut self.tools.dictionary;
+        match state.applying.finished() {
+            Some(Ok(())) => {
+                // until it is read again
+                if let Some(report) = &mut state.report {
+                    report.applied = std::mem::take(&mut state.sent);
+                }
+                self.status = Some((tr!("The dictionary is applied: the map and the editors follow it").into(), false));
+            }
+            Some(Err(e)) => state.error = Some(e.to_string()),
+            None => {}
+        }
+        match state.correcting.finished() {
+            Some(Ok(count)) => self.status = Some((tr!("{count} objects changed", count = i18n::group_digits(count as i64)), false)),
+            Some(Err(e)) => state.error = Some(e.to_string()),
+            None => {}
+        }
+        match state.reading.finished() {
+            Some(Ok(report)) => state.receive(report),
+            Some(Err(e)) => state.error = Some(e.to_string()),
+            None => {}
+        }
+        if let Some(e) = &state.error
+            && !state.is_open
+        {
+            self.status = Some((e.clone(), true));
+            state.error = None;
+        }
+        if !state.is_open {
+            state.has_document = false;
             return;
         }
-        let (world, tiles, ctx, progress) = (world.world.clone(), world.tiles.clone(), ctx.clone(), Arc::new(AtomicU8::new(0)));
-        let thread = std::thread::spawn({
-            let progress = progress.clone();
-            move || {
-                let done = run(&world, &tiles, order, &progress);
-                ctx.request_repaint();
-                done
+        match self.live.open(&DocumentKey::Dictionary) {
+            Some(document) if !state.has_document || *document.entries() != state.seen => {
+                let has_entry = |state: &State| state.selected.as_ref().is_some_and(|tag| state.entry(tag).is_some());
+                let had_entry = has_entry(state);
+                state.follow(document);
+                // somebody else renamed or removed it: the next letter would bring it back
+                if had_entry && !has_entry(state) {
+                    state.selected = None;
+                }
             }
-        });
-        state.work = Some(Work { thread: Some(thread), progress });
+            Some(_) => {}
+            // it is being opened, or cannot be
+            None => {
+                state.has_document = false;
+                if let Some(refusal) = self.live.failure(&DocumentKey::Dictionary) {
+                    state.error = Some(refusal.to_string());
+                }
+            }
+        }
+        // with the tags that are being written; and one asked for before the end of a change would show the dictionary as it was
+        let is_ready = state.has_document || state.error.is_some();
+        if state.is_old && is_ready && !state.reading.is_running() && !state.applying.is_running() {
+            let tags: Vec<Tag> = state.entries.iter().map(|entry| entry.tag.clone()).collect();
+            (state.is_old, state.asked_tags) = (false, tags.clone());
+            state.reading = world.session.ask(ReadDictionary { tags });
+        }
     }
 
-    fn follow_dictionary_work(&mut self, ctx: &Context) {
+    /// In the status bar, for whoever does not have the window open: why uploads wait, and changes do not come.
+    fn say_long_work(&mut self, ctx: &Context) {
         let state = &mut self.tools.dictionary;
-        if state.work.as_ref().and_then(|work| work.thread.as_ref()).is_some_and(|thread| !thread.is_finished()) {
-            // for the percentage, and in case it ends just after its call
-            ctx.request_repaint_after(Duration::from_millis(50));
+        let mut sentence = None;
+        if let (Some(applying), Some(since), false) = (&state.applied_by, state.applied_since, state.is_open) {
+            let wait = LONG.saturating_sub(since.elapsed());
+            if wait.is_zero() { sentence = Some(state.told(applying)) } else { ctx.request_repaint_after(wait) }
+        }
+        if sentence == state.said {
             return;
         }
-        if let Some(thread) = state.work.take().and_then(|mut work| work.thread.take()) {
-            match thread.join().unwrap_or_else(|_| Err(tr!("an unexpected error").into())) {
-                Ok(Loaded { entries, uses, unknown, message }) => {
-                    (state.uses, state.unknown) = (uses, unknown);
-                    if state.unsaved_since.is_none() && state.entries != entries {
-                        // another program wrote them
-                        state.entries = entries;
-                        (state.undo, state.redo, state.last_step) = Default::default();
-                    }
-                    self.check_tags_again();
-                    if let Some(message) = message {
-                        self.status = Some((message, false));
-                    }
-                }
-                Err(e) => {
-                    self.status = Some((e.clone(), true));
-                    state.error = Some(e);
-                }
+        let before = std::mem::replace(&mut state.said, sentence.clone());
+        // what was said by others since then stays
+        if before.is_none() || self.status.as_ref().map(|status| &status.0) == before.as_ref() {
+            self.status = sentence.map(|sentence| (sentence, false));
+        }
+    }
+
+    /// Once the window was drawn: what was typed in it goes to the document.
+    fn say_dictionary(&mut self) {
+        let state = &mut self.tools.dictionary;
+        let (is_changed, is_apart, step) = (std::mem::take(&mut state.is_changed), std::mem::take(&mut state.is_apart), state.step.take());
+        if !is_changed && step.is_none() {
+            return;
+        }
+        if is_changed && let Some(document) = self.live.open(&DocumentKey::Dictionary) {
+            if is_apart {
+                document.end_step();
+            }
+            document.set_dictionary(&state.entries);
+            if is_apart {
+                document.end_step();
             }
         }
-        let state = &mut self.tools.dictionary;
-        if let Some(since) = state.unsaved_since {
-            if since.elapsed() >= PAUSE || !state.is_open {
-                state.unsaved_since = None;
-                let entries = state.entries.clone();
-                self.start_dictionary_work(ctx, Order::Save(entries));
-            } else {
-                ctx.request_repaint_after(PAUSE - since.elapsed());
-            }
+        match step {
+            Some(false) => drop(self.live.undo(Some(&DocumentKey::Dictionary))),
+            Some(true) => drop(self.live.redo(Some(&DocumentKey::Dictionary))),
+            None => {}
+        }
+        // also when it did not take it
+        if let Some(document) = self.live.open(&DocumentKey::Dictionary) {
+            state.follow(document);
         }
     }
 }
@@ -279,9 +308,7 @@ mod tests {
     use store::Geometry;
 
     #[test]
-    fn reads_tags_and_finds_what_was_meant() {
-        assert_eq!(read_tag(" highway = canal_street ").map(|tag| tag_text(&tag)).as_deref(), Some("highway=canal_street"));
-        assert!(["", "highway", "=x", "highway=", "a\nb=c"].iter().all(|text| read_tag(text).is_none()));
+    fn finds_what_was_meant() {
         assert_eq!([distance("steet", "street"), distance("", "abc"), distance("abc", "abc"), distance("abcd", "xbcd")], [1, 3, 0, 1]);
         let state = State { entries: vec![DictionaryEntry::new(read_tag("highway=canal_street").unwrap(), Geometry::Line)], ..Default::default() };
         let meant = |text: &str| state.meant(&read_tag(text).unwrap()).map(|tag| tag_text(&tag));
@@ -297,19 +324,13 @@ mod tests {
     }
 
     #[test]
-    fn typing_a_name_is_one_step() {
-        let tag = read_tag("a=b").unwrap();
-        let mut state = State::default();
-        state.change(None, |entries| entries.push(DictionaryEntry::new(read_tag("a=b").unwrap(), Geometry::Line)));
-        for text in ["N", "Na", "Nam"] {
-            state.change(Some((tag.clone(), "description")), |entries| entries[0].description = text.into());
-        }
-        state.change(Some((tag.clone(), "hidden")), |entries| entries[0].is_hidden = true);
-        state.step_back(false);
-        assert_eq!((state.entries[0].description.as_str(), state.entries[0].is_hidden), ("Nam", false));
-        state.step_back(false);
-        assert_eq!(state.entries[0].description, "");
-        state.step_back(true);
-        assert_eq!((state.entries[0].description.as_str(), state.undo.len(), state.redo.len()), ("Nam", 2, 1));
+    fn a_tag_that_is_being_added_is_no_longer_unknown() {
+        let [street, quay] = ["highway=canal_street", "place=quay"].map(|text| read_tag(text).unwrap());
+        let mut state = State { has_document: true, ..Default::default() };
+        state.receive(DictionaryReport { unknown: vec![(street.clone(), 12), (quay.clone(), 3)], unknown_count: 900, ..Default::default() });
+        assert!((state.unknown.len(), state.unknown_count) == (2, 900) && !state.is_to_apply());
+        state.change(|entries| entries.push(DictionaryEntry::new(street.clone(), Geometry::Line)));
+        state.sort_out();
+        assert!((&state.unknown, state.unknown_count, state.uses[&street]) == (&vec![(quay, 3)], 899, 12) && state.is_to_apply());
     }
 }

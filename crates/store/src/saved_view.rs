@@ -117,6 +117,33 @@ impl Edit<'_> {
         }
         Ok(())
     }
+
+    /// After the others.
+    pub fn add_saved_view(&mut self, view: &SavedView) -> Result<()> {
+        self.0.execute("INSERT OR REPLACE INTO setting VALUES('views_kept', 1)", [])?;
+        self.0.execute("INSERT INTO saved_view(name, zoom, lat, lon) VALUES(?, ?, ?, ?)", (&view.name, view.zoom, view.lat, view.lon))?;
+        Ok(())
+    }
+
+    /// The one at this place, whatever its name is now; if there are several there, the one with this name.
+    fn rank_of(&self, view: &SavedView) -> Result<Option<i64>> {
+        self.first("SELECT rank FROM saved_view WHERE zoom=? AND lat=? AND lon=? ORDER BY name<>?, rank LIMIT 1", (view.zoom, view.lat, view.lon, &view.name), |row| Ok(row.get(0)?))
+    }
+
+    /// False: it is no longer there.
+    pub fn rename_saved_view(&mut self, view: &SavedView, name: &str) -> Result<bool> {
+        let Some(rank) = self.rank_of(view)? else { return Ok(false) };
+        self.0.execute("UPDATE saved_view SET name=? WHERE rank=?", (name, rank))?;
+        Ok(true)
+    }
+
+    /// Nothing happens if it is no longer there.
+    pub fn remove_saved_view(&mut self, view: &SavedView) -> Result<()> {
+        if let Some(rank) = self.rank_of(view)? {
+            self.0.execute("DELETE FROM saved_view WHERE rank=?", [rank])?;
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]

@@ -6,9 +6,9 @@ mod order;
 use crate::action::Action;
 use crate::app::App;
 use crate::french::rule_name;
-use crate::outline::Outline;
+use crate::outline;
 use crate::panels::Panel;
-use crate::reading::Reading;
+use crate::styling::allowed;
 use crate::tool::Tool;
 use crate::view::MapView;
 use egui::{pos2, vec2, Color32, Id, PointerButton, Rect, Response, Sense, Stroke, Ui};
@@ -16,7 +16,8 @@ use i18n::tr;
 use map::format::write_conditions;
 use map::style::{Colour, Zooms, LAST_ZOOM};
 use map::{Group, Rule, Style};
-use on_screen::{Moment, Picked};
+use on_screen::{Moment, Picked, Selectors};
+use session::{Asked, FindRuleOutline, FindRulesUsed, FindUnder, Under};
 use std::collections::HashSet;
 use ui::dialog::{self, ButtonKind};
 use ui::icons::{self, icon};
@@ -43,7 +44,10 @@ pub const TOOL: Tool = Tool {
         let closed_groups = std::mem::take(&mut app.tools.style_panel.closed_groups);
         app.tools.style_panel = State { closed_groups, ..Default::default() };
     },
-    is_busy: |app| app.tools.style_panel.reading_used.is_running() || app.tools.style_panel.reading_outline.is_running() || app.tools.style_panel.picking.is_running(),
+    is_busy: |app| {
+        let state = &app.tools.style_panel;
+        state.asked_used.is_running() || state.asked_outline.is_running() || state.picking.as_ref().is_some_and(|picking| picking.under.is_running())
+    },
     ..Tool::NONE
 };
 
@@ -53,19 +57,30 @@ pub struct State {
     closed_groups: HashSet<Group>,
     /// The rules edited together; the Rule panel shows one of them.
     selected: Vec<String>,
+    selectors: Option<Selectors>,
     /// Those that draw something in the window.
-    used: Option<(Moment, HashSet<String>)>,
-    reading_used: Reading<(Moment, store::Result<HashSet<String>>)>,
+    used: Option<HashSet<String>>,
+    asked_used: Asked<Vec<String>>,
+    /// When it was last asked.
+    used_at: Option<Moment>,
     /// The row under the pointer, for this frame only.
     hovered: Option<String>,
     /// What a rule draws in the window.
-    outline: Option<((String, Moment), Outline)>,
-    reading_outline: Reading<((String, Moment), store::Result<Outline>)>,
-    picking: Reading<store::Result<Picked>>,
+    outline: Option<(String, outline::Outline)>,
+    asked_outline: Asked<session::Outline>,
+    /// Of which rule and when it was last asked.
+    outline_of: Option<(String, Moment)>,
+    picking: Option<Picking>,
     /// The row being moved.
     dragged: Option<String>,
     /// The rules the program came with, of the style with this word.
     original: Option<(String, Option<Style>)>,
+}
+
+/// What a click with the style picker waits for.
+struct Picking {
+    view: MapView,
+    under: Asked<Under>,
 }
 
 impl Default for State {
@@ -75,12 +90,15 @@ impl Default for State {
             is_only_on_screen: true,
             closed_groups: HashSet::new(),
             selected: vec![],
+            selectors: None,
             used: None,
-            reading_used: Reading::default(),
+            asked_used: Asked::default(),
+            used_at: None,
             hovered: None,
             outline: None,
-            reading_outline: Reading::default(),
-            picking: Reading::default(),
+            asked_outline: Asked::default(),
+            outline_of: None,
+            picking: None,
             dragged: None,
             original: None,
         }
@@ -102,7 +120,6 @@ fn matches(rule: &Rule, filter: &str) -> bool {
     let has = |text: &str| text.to_lowercase().contains(filter);
     has(rule_name(&rule.name)) || has(&rule.name) || has(&rule.id) || rule.any_of.iter().any(|conditions| has(&write_conditions(conditions)))
 }
-
 
 /// The colour one thinks of: that of the line, else of the inside.
 fn main_colour(rule: &mut Rule) -> Option<&mut Colour> {
@@ -129,7 +146,7 @@ impl App {
         let (style, published) = (world.styles.style(), world.styles.shown().published.as_ref());
         let state = &mut self.tools.style_panel;
         let filter = state.filter.trim().to_lowercase();
-        let used = state.used.as_ref().filter(|_| state.is_only_on_screen).map(|used| &used.1);
+        let used = state.used.as_ref().filter(|_| state.is_only_on_screen);
         let is_listed = |rule: &Rule| if filter.is_empty() { used.is_none_or(|used| used.contains(&rule.id)) || state.selected.contains(&rule.id) } else { matches(rule, &filter) };
         // the topmost first, as layers are
         let rows: Vec<Row> = style
@@ -202,9 +219,10 @@ impl App {
     }
 
     fn group_rows(&mut self, ui: &mut Ui, rows: &[&Row]) {
+        let refusal = self.style_refusal();
         let mut places = Vec::with_capacity(rows.len());
         for row in rows {
-            places.push(self.rule_row(ui, row, rows));
+            places.push(self.rule_row(ui, row, rows, refusal));
         }
         let Some(dragged) = self.tools.style_panel.dragged.clone().filter(|dragged| rows.iter().any(|row| row.id == *dragged)) else { return };
         // between which two rows of its own group it would land
@@ -220,8 +238,9 @@ impl App {
         }
     }
 
-    fn rule_row(&mut self, ui: &mut Ui, row: &Row, rows: &[&Row]) -> Rect {
-        let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_HEIGHT), Sense::click_and_drag());
+    /// `refusal`: why it cannot be changed.
+    fn rule_row(&mut self, ui: &mut Ui, row: &Row, rows: &[&Row], refusal: Option<&'static str>) -> Rect {
+        let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_HEIGHT), if refusal.is_none() { Sense::click_and_drag() } else { Sense::click() });
         let is_selected = self.tools.style_panel.selected.contains(&row.id);
         response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, is_selected, &row.name));
         if response.drag_started_by(PointerButton::Primary) {
@@ -248,7 +267,7 @@ impl App {
         };
         let eye = Rect::from_center_size(pos2(rect.right() - 16.0, rect.center().y), egui::Vec2::splat(20.0));
         let (eye_icon, tooltip) = if row.is_hidden { (icon!("eye-off"), tr!("Show")) } else { (icon!("eye"), tr!("Hide")) };
-        if icons::button_at(ui, eye, Id::new(("eye", &row.id)), eye_icon, tooltip, true, false).clicked() {
+        if icons::button_at(ui, eye, Id::new(("eye", &row.id)), eye_icon, refusal.unwrap_or(tooltip), refusal.is_none(), false).clicked() {
             let is_hidden = !row.is_hidden;
             let ids = if is_selected { self.tools.style_panel.selected.clone() } else { vec![row.id.clone()] };
             self.edit_rules("Eye", &ids, |rule| rule.hidden = is_hidden);
@@ -303,7 +322,8 @@ impl App {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
             ui.label(tr!("{count} rules, changed together", count = rules.len()));
-            egui::Grid::new("several_rules").num_columns(2).min_col_width(70.0).spacing([8.0, 6.0]).show(ui, |ui| {
+            let grid = egui::Grid::new("several_rules").num_columns(2).min_col_width(70.0).spacing([8.0, 6.0]);
+            allowed(ui, self.style_refusal(), |ui| _ = grid.show(ui, |ui| {
                 for (label, is_names, step) in [(tr!("Widths"), false, "Widths"), (tr!("Names, icons"), true, "Names, icons")] {
                     dialog::label(ui, label);
                     ui.horizontal(|ui| {
@@ -340,7 +360,7 @@ impl App {
                     }
                 });
                 ui.end_row();
-            });
+            }));
         });
     }
 
@@ -359,6 +379,8 @@ impl App {
     }
 
     fn style_panel_footer(&mut self, ui: &mut Ui) {
+        let refusal = self.style_refusal();
+        let (tooltip, can_change) = (|usual: &'static str| refusal.unwrap_or(usual), |is_possible: bool| is_possible && refusal.is_none());
         let selected = self.tools.style_panel.selected.clone();
         let known: Vec<(String, Group)> = self.style().map(|style| style.rules().iter().map(|rule| (rule.id.clone(), rule.group)).collect()).unwrap_or_default();
         let is_any = known.iter().any(|(id, _)| selected.contains(id));
@@ -368,12 +390,12 @@ impl App {
         let place = lone.and_then(|lone| in_group.iter().position(|id| **id == lone.0));
         let above = place.and_then(|place| in_group.get(place + 1));
         let below = place.and_then(|place| in_group.get(place.checked_sub(1)?));
-        for (icon, tooltip, anchor, is_above) in [(icon!("arrow-up"), tr!("Draw it over the one above"), above, true), (icon!("arrow-down"), tr!("Draw it under the one below"), below, false)] {
-            if icons::button(ui, 24.0, icon, tooltip, anchor.is_some(), false).clicked() && let (Some(lone), Some(anchor)) = (lone, anchor) {
+        for (icon, usual, anchor, is_above) in [(icon!("arrow-up"), tr!("Draw it over the one above"), above, true), (icon!("arrow-down"), tr!("Draw it under the one below"), below, false)] {
+            if icons::button(ui, 24.0, icon, tooltip(usual), can_change(anchor.is_some()), false).clicked() && let (Some(lone), Some(anchor)) = (lone, anchor) {
                 self.edit_style("Order of the rules", |style| order::move_beside(style.rules_mut(), &lone.0, anchor, is_above));
             }
         }
-        if icons::button(ui, 24.0, icon!("duplicate"), tr!("Duplicate"), is_any, false).clicked() {
+        if icons::button(ui, 24.0, icon!("duplicate"), tooltip(tr!("Duplicate")), can_change(is_any), false).clicked() {
             let mut copies = Vec::new();
             self.edit_style("Duplicate", |style| copies = order::duplicate(style.rules_mut(), &selected, |name| tr!("{name}, copy", name = name)));
             if let Some(copy) = copies.first().cloned() {
@@ -381,7 +403,7 @@ impl App {
                 self.select_rule(&copy);
             }
         }
-        if icons::button(ui, 24.0, icon!("refresh"), tr!("Reset to the original"), is_any, false).clicked() {
+        if icons::button(ui, 24.0, icon!("refresh"), tooltip(tr!("Reset to the original")), can_change(is_any), false).clicked() {
             let originals: Vec<Rule> = selected.iter().filter_map(|id| self.original_rule(id)).collect();
             self.edit_style("Reset", |style| {
                 for original in originals {
@@ -392,7 +414,7 @@ impl App {
             });
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if icons::button(ui, 24.0, icon!("delete"), tr!("Delete"), is_any, false).clicked() {
+            if icons::button(ui, 24.0, icon!("delete"), tooltip(tr!("Delete")), can_change(is_any), false).clicked() {
                 self.edit_style("Delete", |style| style.rules_mut().retain(|rule| !selected.contains(&rule.id)));
                 self.tools.style_panel.selected.clear();
             }
@@ -401,75 +423,81 @@ impl App {
 
     // ---------------- the map ----------------
 
-    fn moment(&self) -> Option<Moment> {
-        let world = self.world.as_ref()?;
-        Some(Moment { view: world.view?, style: world.styles.version, revision: world.content.uploads.last().map_or(0, |upload| upload.0), past: world.past })
+    fn moment(&mut self) -> Option<Moment> {
+        let (world, state) = (self.world.as_ref()?, &mut self.tools.style_panel);
+        let selectors = Selectors::follow(state.selectors.take(), world.styles.style(), world.styles.version);
+        let number = state.selectors.insert(selectors).number;
+        Some(Moment { view: world.view?, selectors: number, revision: world.content.uploads.last().map_or(0, |upload| upload.0), past: world.past })
     }
 
     fn follow_rules_on_screen(&mut self, ctx: &egui::Context) {
         let moment = self.moment();
         let state = &mut self.tools.style_panel;
-        if let Some((moment, used)) = state.reading_used.finished() {
-            match used {
-                Ok(used) => state.used = Some((moment, used)),
-                Err(e) => log::error!("rules on screen: {e}"),
-            }
+        match state.asked_used.finished() {
+            Some(Ok(used)) => state.used = Some(used.into_iter().collect()),
+            // the last ones stay, until something else is asked
+            Some(Err(e)) => log::error!("rules on screen: {e}"),
+            None => {}
         }
         // once the map stops
         let is_moving = ctx.input(|input| input.pointer.any_down());
-        let (Some(moment), Some(world)) = (moment, &self.world) else { return };
-        if !state.is_only_on_screen || is_moving || state.reading_used.is_running() || state.used.as_ref().is_some_and(|used| used.0 == moment) {
+        let (Some(moment), Some(world), Some(selectors)) = (moment, &self.world, &state.selectors) else { return };
+        if !state.is_only_on_screen || is_moving || state.asked_used.is_running() || state.used_at == Some(moment) {
             return;
         }
-        let (world, style) = (world.world.clone(), world.styles.style().clone());
-        state.reading_used = Reading::start(ctx, move || (moment, on_screen::rules_used(&world, &style, &moment)));
+        state.used_at = Some(moment);
+        state.asked_used = world.session.ask(FindRulesUsed { selectors: selectors.style.clone(), seen: moment.seen() });
     }
 
     /// What the rule under the pointer draws, or, while the pointer is on the map, the one chosen with the style picker: its
     /// outline would hide what is being changed in the Rule panel.
     fn outline_rule(&mut self, ui: &mut Ui, view: &MapView) {
-        let hovered = self.tools.style_panel.hovered.take();
+        let state = &mut self.tools.style_panel;
+        let hovered = state.hovered.take();
+        match state.asked_outline.finished() {
+            Some(Ok(outline)) => state.outline = state.outline_of.as_ref().map(|of| (of.0.clone(), outline.into())),
+            Some(Err(e)) => log::error!("what a rule draws: {e}"),
+            None => {}
+        }
         let wanted = hovered.or_else(|| self.selected_rule().filter(|_| self.mode == Action::ModeStylePicker && self.pointed.is_some()).map(|rule| rule.id.clone()));
+        let Some(rule) = wanted else { return };
         let moment = self.moment();
         let state = &mut self.tools.style_panel;
-        if let Some((key, outline)) = state.reading_outline.finished() {
-            match outline {
-                Ok(outline) => state.outline = Some((key, outline)),
-                Err(e) => log::error!("what a rule draws: {e}"),
-            }
-        }
-        let (Some(rule), Some(moment), Some(world)) = (wanted, moment, &self.world) else { return };
-        if let Some((_, outline)) = state.outline.as_ref().filter(|outline| outline.0.0 == rule) {
+        if let Some((_, outline)) = state.outline.as_ref().filter(|outline| outline.0 == rule) {
             outline.draw(&ui.painter_at(view.rect), view, OUTLINE);
         }
-        let key = (rule, moment);
-        if state.reading_outline.is_running() || state.outline.as_ref().is_some_and(|outline| outline.0 == key) || ui.input(|input| input.pointer.any_down()) {
+        let (Some(moment), Some(world), Some(selectors)) = (moment, &self.world, &state.selectors) else { return };
+        let wanted = Some((rule, moment));
+        if state.asked_outline.is_running() || state.outline_of == wanted || ui.input(|input| input.pointer.any_down()) {
             return;
         }
-        let (world, style) = (world.world.clone(), world.styles.style().clone());
-        state.reading_outline = Reading::start(ui.ctx(), move || {
-            let outline = on_screen::outline_of(&world, &style, &key.0, &key.1);
-            (key, outline)
-        });
+        state.outline_of = wanted;
+        if let Some((rule, moment)) = &state.outline_of {
+            state.asked_outline = world.session.ask(FindRuleOutline { selectors: selectors.style.clone(), rule: rule.clone(), seen: moment.seen(), most_places: world.most_places() });
+        }
     }
 
     fn pick_rule(&mut self, ui: &mut Ui, response: &Response, view: &MapView) {
         if response.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
         }
-        match self.tools.style_panel.picking.finished() {
-            Some(Ok(Picked::Rule(id))) => self.select_rule(&id),
-            Some(Ok(Picked::BuiltIn)) => self.status = Some((tr!("No rule of this style is about it: it has the look of what is unknown").into(), false)),
-            Some(Ok(Picked::Nothing)) => self.status = Some((tr!("Only the background of the style is there").into(), false)),
-            Some(Err(e)) => self.status = Some((e.to_string(), true)),
-            None => {}
+        if let Some(picking) = &mut self.tools.style_panel.picking
+            && let Some(answer) = picking.under.finished()
+        {
+            let clicked_view = picking.view;
+            self.tools.style_panel.picking = None;
+            match answer.map(|under| self.style().map_or(Picked::Nothing, |style| on_screen::rule_at(&under, style, &clicked_view))) {
+                Ok(Picked::Rule(id)) => self.select_rule(&id),
+                Ok(Picked::BuiltIn) => self.status = Some((tr!("No rule of this style is about it: it has the look of what is unknown").into(), false)),
+                Ok(Picked::Nothing) => self.status = Some((tr!("Only the background of the style is there").into(), false)),
+                Err(e) => self.status = Some((e.to_string(), true)),
+            }
         }
         let (Some(spot), Some(world), true) = (self.pointed, &self.world, response.clicked_by(PointerButton::Primary)) else { return };
-        if self.tools.style_panel.picking.is_running() {
-            return;
+        if self.tools.style_panel.picking.is_none() {
+            let under = world.session.ask(FindUnder { spot, zoom: view.zoom, at: world.past });
+            self.tools.style_panel.picking = Some(Picking { view: *view, under });
         }
-        let (world, style, past, view) = (world.world.clone(), world.styles.style().clone(), world.past, *view);
-        self.tools.style_panel.picking = Reading::start(ui.ctx(), move || on_screen::rule_at(&world, &style, &view, spot, past));
     }
 }
 

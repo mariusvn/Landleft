@@ -45,8 +45,8 @@ impl State {
 
 impl App {
     fn choose_engine(&mut self) {
-        if let Some(world) = &self.world {
-            world.tiles.draw_window_with(self.tools.card.engine());
+        if let Some(here) = self.world.as_ref().and_then(|world| world.here.as_ref()) {
+            here.tiles.draw_window_with(self.tools.card.engine());
         }
     }
 }

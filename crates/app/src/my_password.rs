@@ -2,6 +2,7 @@
 
 use crate::action::Action;
 use crate::app::App;
+use crate::logins::place_of;
 use crate::tool::Tool;
 use egui::{Context, Key, Response, Ui};
 use i18n::tr;
@@ -57,8 +58,9 @@ fn show(app: &mut App, ctx: &Context) {
     match form.change.finished() {
         Some(Ok(token)) => {
             // to join again with
-            if let Some((afar, token)) = app.world.as_ref().and_then(|world| world.afar.as_ref()).zip(token) {
-                app.tools.join.logins.replace_token(&afar.address.to_string(), token);
+            let place = app.world.as_ref().and_then(|world| Some(place_of(&world.afar.as_ref()?.address.to_string(), &world.id)));
+            if let Some((place, token)) = place.zip(token) {
+                app.tools.join.logins.replace_token(&place, token);
             }
             app.status = Some((tr!("Your password is changed").into(), false));
             return;

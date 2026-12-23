@@ -298,11 +298,11 @@ impl App {
     }
 
     fn open_export(&mut self) {
-        let Some(world) = &self.world else { return };
+        let Some(here) = self.world.as_ref().and_then(|world| world.here.as_ref()) else { return };
         let state = &mut self.tools.export;
         state.open = true;
-        if state.path.is_empty() || Path::new(&state.path).file_stem() != world.world.path().file_stem() {
-            let path = world.world.path();
+        if state.path.is_empty() || Path::new(&state.path).file_stem() != here.world.path().file_stem() {
+            let path = here.world.path();
             let folder = state.folder.as_deref().filter(|folder| folder.is_dir()).or(path.parent()).unwrap_or(Path::new(""));
             state.path = folder.join(path.file_stem().unwrap_or_default()).display().to_string();
             // the name of a folder has no ending: this adds that of a file
@@ -323,10 +323,11 @@ impl App {
             }
             Place::Drawn => Some(state.area?),
         };
-        let styles = world.tiles.styles();
-        let style = world.tiles.style(&styles.get(state.style).or(styles.first())?.0)?;
+        let here = world.here.as_ref()?;
+        let styles = here.tiles.styles();
+        let style = here.tiles.style(&styles.get(state.style).or(styles.first())?.0)?;
         let credit = Some(world.content.credit.clone()).filter(|credit| !credit.is_empty());
-        Some(Order { world: world.world.clone(), style, choices: state.choices.clone(), area: area.map(frame_of), credit })
+        Some(Order { world: here.world.clone(), style, choices: state.choices.clone(), area: area.map(frame_of), credit })
     }
 
     fn export_frame(&mut self, ctx: &Context) {

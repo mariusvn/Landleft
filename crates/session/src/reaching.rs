@@ -73,6 +73,8 @@ pub enum Refused {
     NotLoggedIn,
     /// Another world is served there now.
     OtherWorld,
+    /// The account has as many as the host lets in, and all of them are there.
+    TooManyWindows,
     /// No world that can be joined, or not a landleft: what it answered.
     NotThere(String),
 }
@@ -82,7 +84,7 @@ pub(crate) enum NotLetIn {
     /// Nobody answers for now.
     Unreachable(io::Error),
     Refused(Refused),
-    /// The sitting asked for is no longer there. Only said to Bulk.
+    /// The sitting asked for is no longer there, for Bulk; Live is only told so when the account has too many of them.
     Over,
 }
 

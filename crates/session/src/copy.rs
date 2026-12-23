@@ -2,9 +2,10 @@
 
 use crate::content::{LiveNote, LiveText};
 use crate::live::{Again, Cursor, DocumentKey, Opened, Say, Spot};
-use crate::shape::{value_text, Content, Shape};
+use crate::shape::{encoded, value_text, Content, Shape};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -35,10 +36,10 @@ impl Move {
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Unsent {
     pub document: DocumentKey,
-    /// Of the document, or the name of the note.
+    /// Of the document, or the name of the note or of the style.
     pub title: String,
     pub at: Millis,
-    /// The name of the value, as in `LiveCopy::entries`. None: words of the text.
+    /// The name of the value, as in `LiveCopy::entries`. None: words of the text, or all of a style as it was in this window.
     pub entry: Option<String>,
     pub words: String,
     /// The text as it was in this window, these words included. Empty for a value.
@@ -74,6 +75,8 @@ enum Step {
     /// Letters around this byte.
     Letters(usize, Instant),
     Entries(BTreeSet<String>),
+    /// The same, or only some of them.
+    Among(BTreeSet<String>),
 }
 
 pub struct LiveCopy {
@@ -83,7 +86,7 @@ pub struct LiveCopy {
     shape: Shape,
     undo: UndoManager<()>,
     heard: Rc<RefCell<Heard>>,
-    _listening: [Subscription; 3],
+    listening: Vec<Subscription>,
     /// What the document holds.
     text: String,
     entries: BTreeMap<String, String>,
@@ -96,6 +99,8 @@ pub struct LiveCopy {
     step: Option<Step>,
     /// The host takes nothing more: the document is being opened again.
     is_refused: bool,
+    /// Something changed in `entries` since `take_is_read_again`.
+    is_read_again: bool,
     /// The last time something was changed here, since `take_is_changed`.
     changed_at: Option<Instant>,
     cursor: Option<usize>,
@@ -157,10 +162,25 @@ pub(crate) struct ReadCopy {
 impl ReadCopy {
     /// None: what came cannot be read.
     pub fn new(opened: &Opened) -> Option<ReadCopy> {
-        let shape = Shape::new(opened.author);
-        let is_read = shape.apply(&opened.state);
-        is_read.then(|| ReadCopy { content: shape.content(), shape })
+        let read = || {
+            let shape = Shape::new(opened.author);
+            let is_read = shape.apply(&opened.state);
+            is_read.then(|| ReadCopy { content: shape.content(), shape })
+        };
+        // a host can send anything
+        catch_unwind(AssertUnwindSafe(read)).ok().flatten()
     }
+}
+
+/// Takes back what `author` does, and nothing else.
+fn undo_of(shape: &Shape, author: u64) -> UndoManager<()> {
+    // `begin_step` alone says where a step ends, whatever the clock
+    let options: yrs::undo::Options<()> = yrs::undo::Options { capture_timeout_millis: u64::MAX, timestamp: Arc::new(|| 1u64), ..Default::default() };
+    let mut undo = UndoManager::with_options(&shape.doc, options);
+    undo.expand_scope(&shape.text);
+    undo.expand_scope(&shape.entries);
+    undo.include_origin(author);
+    undo
 }
 
 impl LiveCopy {
@@ -189,14 +209,9 @@ impl LiveCopy {
                 });
                 of_entries.borrow_mut().entries.extend(changed);
             });
-            [updates, texts, values]
+            vec![updates, texts, values]
         };
-        // `begin_step` alone says where a step ends, whatever the clock
-        let options: yrs::undo::Options<()> = yrs::undo::Options { capture_timeout_millis: u64::MAX, timestamp: Arc::new(|| 1u64), ..Default::default() };
-        let mut undo = UndoManager::with_options(&shape.doc, options);
-        undo.expand_scope(&shape.text);
-        undo.expand_scope(&shape.entries);
-        undo.include_origin(opened.author);
+        let undo = undo_of(&shape, opened.author);
         Some(LiveCopy {
             document,
             number: opened.number,
@@ -204,7 +219,7 @@ impl LiveCopy {
             shape,
             undo,
             heard,
-            _listening: listening,
+            listening,
             field: text.clone(),
             text,
             entries,
@@ -214,6 +229,7 @@ impl LiveCopy {
             outgoing: Vec::new(),
             step: None,
             is_refused: false,
+            is_read_again: true,
             changed_at: None,
             cursor: None,
             sent_spot: None,
@@ -318,10 +334,41 @@ impl LiveCopy {
             return;
         }
         let words = names.iter().filter_map(|name| Some((Some(name.clone()), after.get(name)?.clone()))).collect();
-        let goes_on = matches!(&self.step, Some(Step::Entries(last)) if *last == names);
+        let goes_on = match &self.step {
+            Some(Step::Entries(last)) => *last == names,
+            Some(Step::Among(last)) => names.is_subset(last),
+            _ => false,
+        };
         self.begin_step(goes_on, Step::Entries(names));
         let before = self.entries.clone();
         self.change(false, words, |shape, transaction| put(shape, transaction, &before, after));
+    }
+
+    /// Changes some of them only; None takes one away. `goes_on`: in the same step of undo as the last change. False: nothing was
+    /// different.
+    pub fn change_entries(&mut self, mut changes: BTreeMap<String, Option<String>>, goes_on: bool) -> bool {
+        changes.retain(|name, value| self.entries.get(name) != value.as_ref());
+        if changes.is_empty() || self.is_refused {
+            return false;
+        }
+        self.begin_step(goes_on, Step::Entries(changes.keys().cloned().collect()));
+        let words = changes.iter().filter_map(|(name, value)| Some((Some(name.clone()), value.clone()?))).collect();
+        self.change(false, words, |shape, transaction| {
+            for (name, value) in &changes {
+                if let Some(value) = value {
+                    shape.entries.insert(transaction, name.as_str(), value.as_str());
+                } else {
+                    shape.entries.remove(transaction, name);
+                }
+            }
+        });
+        true
+    }
+
+    /// Whether others, or undo, changed names and values since the last call: whoever keeps something made of them makes it again. Also
+    /// true the first time.
+    pub fn take_is_read_again(&mut self) -> bool {
+        std::mem::take(&mut self.is_read_again)
     }
 
     /// What a `DocumentKey::Note` holds.
@@ -361,6 +408,13 @@ impl LiveCopy {
     /// What comes next is another step of undo: the mouse was released, the field was left.
     pub fn end_step(&mut self) {
         self.step = None;
+    }
+
+    /// A change to only some of the names of the last one goes on with it: a first letter also makes what it is written in.
+    pub(crate) fn widen_step(&mut self) {
+        if let Some(Step::Entries(names)) = self.step.take() {
+            self.step = Some(Step::Among(names));
+        }
     }
 
     fn begin_step(&mut self, goes_on: bool, step: Step) {
@@ -428,6 +482,7 @@ impl LiveCopy {
     /// Does to `text` and `entries` what was done to the document. `is_from_afar`: the cursor of the field does not know of it.
     fn hear(&mut self, is_from_afar: bool) {
         let Heard { update: _, text, entries } = std::mem::take(&mut *self.heard.borrow_mut());
+        self.is_read_again |= is_from_afar && !entries.is_empty();
         for (name, value) in entries {
             match value {
                 Some(value) => drop(self.entries.insert(name, value)),
@@ -459,11 +514,26 @@ impl LiveCopy {
 
     /// False: it cannot be read, and the document must be opened again.
     pub(crate) fn came(&mut self, update: &[u8]) -> bool {
-        let is_read = self.shape.apply(update);
-        // ours alone are sent
-        self.heard.borrow_mut().update.clear();
-        self.hear(true);
-        is_read
+        let come = || {
+            let is_read = self.shape.apply(update);
+            // ours alone are sent
+            self.heard.borrow_mut().update.clear();
+            self.hear(true);
+            is_read
+        };
+        catch_unwind(AssertUnwindSafe(come)).unwrap_or_else(|_| {
+            self.give_up();
+            false
+        })
+    }
+
+    /// After a panic of `yrs`, its document stays locked: to use it again, or only to drop it, would never end or panic again.
+    fn give_up(&mut self) {
+        self.is_refused = true;
+        self.outgoing.clear();
+        let shape = Shape::new(self.author);
+        let undo = undo_of(&shape, self.author);
+        std::mem::forget((std::mem::replace(&mut self.undo, undo), std::mem::replace(&mut self.shape, shape), std::mem::take(&mut self.listening)));
     }
 
     pub(crate) fn number(&self) -> u64 {
@@ -478,9 +548,18 @@ impl LiveCopy {
         (!self.is_refused).then_some(Again { number: self.number, author: self.author })
     }
 
-    /// After a cut. False: this copy cannot go on, the document was made again meanwhile.
-    pub(crate) fn go_on(&mut self, opened: &Opened) -> bool {
-        if self.is_refused || (self.number, self.author) != (opened.number, opened.author) || !self.came(&opened.state) {
+    /// What this copy holds, for `missing`. None: it cannot go on, the document was made again meanwhile.
+    pub(crate) fn known_of(&self, opened: &Opened) -> Option<Vec<u8>> {
+        self.is_of(opened).then(|| encoded(&self.shape.known()))
+    }
+
+    fn is_of(&self, opened: &Opened) -> bool {
+        !self.is_refused && (self.number, self.author) == (opened.number, opened.author)
+    }
+
+    /// After a cut. `missing`: what this copy lacks of the state, or all of it. False: it cannot go on.
+    pub(crate) fn go_on(&mut self, opened: &Opened, missing: &[u8]) -> bool {
+        if !self.is_of(opened) || !self.came(missing) {
             return false;
         }
         self.outgoing = self.waiting.iter().filter(|waiting| waiting.change > opened.changes).map(|waiting| self.say(waiting)).collect();
@@ -510,6 +589,14 @@ impl LiveCopy {
 
     /// What only this copy has, once it is given up.
     pub(crate) fn unsent(&self) -> Vec<Unsent> {
+        if let DocumentKey::Draft(_) = self.document {
+            // its values say nothing to whoever moved a slider
+            let of_style = |last: &Waiting| {
+                let style = map::Style::from_entries(&self.entries);
+                Unsent { document: self.document.clone(), title: style.name.clone(), at: last.at, entry: None, words: style.to_string(), whole: String::new() }
+            };
+            return self.waiting.back().map(of_style).into_iter().collect();
+        }
         let mut unsent: Vec<Unsent> = Vec::new();
         let title = if self.document.has_text() { self.about().title } else { self.note().name };
         for waiting in &self.waiting {

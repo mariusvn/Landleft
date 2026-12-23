@@ -1,12 +1,10 @@
-//! What a line typed in Search means, and what it finds.
+//! What a line typed in Search means, and how what was found is said.
 
-use crate::object::{name_of, title};
-use crate::view::{from_place, spot_of, Spot, LAST_ZOOM};
+use crate::object::title;
+use crate::view::{spot_of, Spot, LAST_ZOOM};
 use i18n::tr;
-use std::collections::HashSet;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
-use store::{fold, Db, Kind, Revision, Tags, World};
+use session::FoundObject;
+use store::{fold, Kind};
 
 #[derive(Clone, PartialEq, Debug)]
 pub enum Query {
@@ -84,152 +82,19 @@ pub enum Hit {
     Lore(store::LoreHit),
 }
 
-struct Name {
-    kind: Kind,
-    id: i64,
-    folded: Box<str>,
-    name: Box<str>,
-    /// The tag that says what it is.
-    what: Box<str>,
-}
-
-/// Every name of a world, kept while it is open: half a million of them in a region.
-#[derive(Default)]
-pub struct Names {
-    names: Vec<Name>,
-    /// What it holds; None before it is read.
-    revision: Option<Revision>,
-}
-
-/// What one shows of a tagged object beside its name.
-fn what_is(tags: &Tags) -> String {
-    let tells = |key: &str| !key.contains(':') && !["name", "ref", "type", "source", "note", "created_by", "operator", "wikidata", "wikipedia", "population", "alt_name", "old_name", "website"].contains(&key);
-    let told = ["place", "amenity", "shop", "highway", "railway", "waterway", "natural", "landuse", "leisure", "tourism", "boundary", "building"];
-    let known = told.iter().find_map(|key| tags.iter().find(|tag| tag.0 == *key));
-    known.or_else(|| tags.iter().find(|tag| tells(&tag.0))).map_or(String::new(), |(key, value)| format!("{key}={value}"))
-}
-
-impl Names {
-    fn add(&mut self, kind: Kind, id: i64, tags: &Tags) {
-        if let Some((_, name)) = tags.iter().find(|tag| tag.0 == "name") {
-            self.names.push(Name { kind, id, folded: fold(name).into(), name: name.as_str().into(), what: what_is(tags).into() });
-        }
-    }
-
-    /// Reads them all the first time, then what uploads changed.
-    pub fn follow(&mut self, world: &World, is_cancelled: &AtomicBool) -> store::Result<()> {
-        let db = world.read()?;
-        if let Some(known) = self.revision.filter(|&known| known <= db.revision) {
-            let mut changed = HashSet::new();
-            let mut is_import = false;
-            for revision in known + 1..=db.revision {
-                let changes = db.changes_in(revision)?;
-                is_import |= changes.is_empty();
-                changed.extend(changes.into_iter().map(|(kind, id, _)| (kind, id)));
-            }
-            if !is_import {
-                if !changed.is_empty() {
-                    self.names.retain(|name| !changed.contains(&(name.kind, name.id)));
-                }
-                for (kind, id) in changed {
-                    if let Some(object) = db.object(kind, id)?.filter(|object| object.visible) {
-                        self.add(kind, id, &object.tags);
-                    }
-                }
-                self.revision = Some(db.revision);
-                return Ok(());
-            }
-        }
-        let all = Mutex::new(Names::default());
-        world.tagged("name", None, &|kind, id, tags| {
-            all.lock().unwrap_or_else(std::sync::PoisonError::into_inner).add(kind, id, &tags);
-            !is_cancelled.load(Ordering::Relaxed)
-        })?;
-        if !is_cancelled.load(Ordering::Relaxed) {
-            // an upload that came meanwhile is read again
-            *self = Names { revision: Some(db.revision), ..all.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner) };
-        }
-        Ok(())
-    }
-
-    /// Those that hold a folded text, the closest to it first: the same, one that starts with it, a word that does.
-    fn holding(&self, text: &str) -> Vec<(u8, &Name)> {
-        let rank = |name: &str| {
-            let at = name.find(text)?;
-            Some(if name.len() == text.len() {
-                0
-            } else if at == 0 {
-                1
-            } else if name.match_indices(text).any(|(at, _)| !name[..at].ends_with(char::is_alphanumeric)) {
-                2
-            } else {
-                3
-            })
+impl Hit {
+    /// In words.
+    pub fn of(found: FoundObject) -> Hit {
+        let FoundObject { kind, id, name, what, metres, is_deleted } = found;
+        let what = if is_deleted {
+            tr!("deleted").to_string()
+        } else if what.is_empty() {
+            title(kind, id)
+        } else {
+            what
         };
-        let mut found: Vec<(u8, &Name)> = self.names.iter().filter_map(|name| Some((rank(&name.folded)?, name))).collect();
-        found.sort_by_key(|(rank, name)| (*rank, !name.what.starts_with("place="), name.folded.len(), name.kind, name.id));
-        found
-    }
-}
-
-/// Given at most.
-pub const MOST_HITS: usize = 300;
-/// Those with the same name are often many: the nearest are looked for among this many.
-const MOST_NEIGHBOURS: usize = 2000;
-
-/// The nearest to `centre` first among those that fit as well. Not for the window's thread.
-pub fn find(world: &World, names: &mut Names, query: &Query, centre: Spot, is_cancelled: &AtomicBool) -> store::Result<Vec<Hit>> {
-    let found: Vec<(u8, Kind, i64, String, String)> = match query {
-        Query::Place(spot, zoom) => return Ok(vec![Hit::Place(*spot, *zoom)]),
-        &Query::Object(kind, id) => {
-            let history = world.read()?.history(kind, id)?;
-            let last = history.iter().rfind(|version| version.visible);
-            let is_deleted = history.last().is_some_and(|version| !version.visible);
-            let note = if is_deleted { tr!("deleted").to_string() } else { title(kind, id) };
-            return Ok(last.map(|object| Hit::Object { kind, id, name: name_of(object), note }).into_iter().collect());
-        }
-        Query::Tag(key, value) => {
-            let found = Mutex::new(Vec::new());
-            world.tagged(key, value.as_deref(), &|kind, id, tags| {
-                let name = tags.iter().find(|tag| tag.0 == "name").map_or_else(|| title(kind, id), |tag| tag.1.clone());
-                let what = tags.iter().find(|tag| tag.0 == *key).map_or(String::new(), |tag| format!("{key}={}", tag.1));
-                let mut found = found.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                found.push((0, kind, id, name, what));
-                found.len() < MOST_HITS && !is_cancelled.load(Ordering::Relaxed)
-            })?;
-            found.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner)
-        }
-        Query::Name(text) => {
-            names.follow(world, is_cancelled)?;
-            names.holding(text).into_iter().take(MOST_NEIGHBOURS).map(|(rank, name)| (rank, name.kind, name.id, name.name.to_string(), name.what.to_string())).collect()
-        }
-    };
-    let db = world.read()?;
-    let mut far = Vec::with_capacity(found.len());
-    for (rank, kind, id, name, what) in found {
-        if is_cancelled.load(Ordering::Relaxed) {
-            return Ok(vec![]);
-        }
-        far.push((rank, distance_from(&db, kind, id, centre)?, Hit::Object { kind, id, name, note: what }));
-    }
-    far.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
-    far.truncate(MOST_HITS);
-    Ok(far.into_iter().map(|(_, metres, hit)| with_distance(hit, metres)).collect())
-}
-
-fn distance_from(db: &Db, kind: Kind, id: i64, centre: Spot) -> store::Result<f64> {
-    let shape = db.shape(kind, id, None)?;
-    let place = shape.and_then(|shape| shape.parts.first().and_then(|part| part.first()).copied());
-    Ok(place.map_or(f64::INFINITY, |place| crate::measure::distance(place.map(from_place), centre)))
-}
-
-fn with_distance(hit: Hit, metres: f64) -> Hit {
-    match hit {
-        Hit::Object { kind, id, name, note } if metres.is_finite() => {
-            let far = tr!("{value} km", value = i18n::format_decimal(metres / 1000.0, usize::from(metres < 10_000.0)));
-            Hit::Object { kind, id, name, note: format!("{note}, {far}") }
-        }
-        hit => hit,
+        let far = metres.map(|metres| tr!("{value} km", value = i18n::format_decimal(metres / 1000.0, usize::from(metres < 10_000.0))));
+        Hit::Object { kind, id, name: name.unwrap_or_else(|| title(kind, id)), note: far.map_or(what.clone(), |far| format!("{what}, {far}")) }
     }
 }
 
@@ -257,27 +122,13 @@ mod tests {
     }
 
     #[test]
-    fn names_follow_the_world() {
-        let directory = tempfile::tempdir().unwrap();
-        let world = World::create(&directory.path().join("w.landleft"), &store::NewWorld { name: "w", base: store::Base::Land, owner: "mvan" }).unwrap();
-        let send = |changes: &[(store::Action, i64, u32, &str, i32)]| {
-            let mut edit = world.write().unwrap();
-            let changeset = edit.open_changeset(1, &vec![]).unwrap();
-            let change = |&(action, id, version, name, lon): &(store::Action, i64, u32, &str, i32)| store::Change { action, id, version, tags: vec![("amenity".into(), "cafe".into()), ("name".into(), name.into())], data: store::Data::Node { lat: 0, lon } };
-            edit.upload(changeset, &changes.iter().map(change).collect::<Vec<_>>()).unwrap();
-            edit.commit().unwrap();
+    fn what_is_found_is_said_in_words() {
+        let found = |name: Option<&str>, what: &str, metres, is_deleted| {
+            let Hit::Object { name, note, .. } = Hit::of(FoundObject { kind: Kind::Node, id: 4, name: name.map(str::to_string), what: what.into(), metres, is_deleted }) else { panic!() };
+            (name, note)
         };
-        let mut names = Names::default();
-        let mut search = |text: &str| -> Vec<(i64, String)> {
-            let hits = find(&world, &mut names, &Query::parse(text).unwrap(), [0.5; 2], &AtomicBool::new(false)).unwrap();
-            hits.into_iter().map(|hit| if let Hit::Object { id, note, .. } = hit { (id, note) } else { unreachable!() }).collect()
-        };
-        use store::Action::*;
-        send(&[(Create, -1, 0, "Le Café du Port", 0), (Create, -2, 0, "Cafe", 1_000_000), (Create, -3, 0, "Décaféiné", 0), (Create, -4, 0, "CAFÉ", 500_000)]);
-        let ids = |found: Vec<(i64, String)>| found.into_iter().map(|hit| hit.0).collect::<Vec<i64>>();
-        assert_eq!(search("café"), [(4, "amenity=cafe, 5.6 km".into()), (2, "amenity=cafe, 11 km".into()), (1, "amenity=cafe, 0.0 km".into()), (3, "amenity=cafe, 0.0 km".into())]);
-        send(&[(Modify, 2, 1, "Bar", 0), (Delete { if_unused: false }, 4, 1, "", 0), (Create, -1, 0, "Café neuf", 0)]);
-        assert_eq!((ids(search("cafe")), ids(search("bar")), ids(search("amenity=cafe")).len(), ids(search("n4"))), (vec![5, 1, 3], vec![2], 4, vec![4]));
-        assert_eq!((search("n4")[0].1.as_str(), search("n99").len()), ("deleted", 0));
+        assert_eq!(found(Some("Café"), "amenity=cafe", Some(5_566.0), false), ("Café".into(), "amenity=cafe, 5.6 km".into()));
+        assert_eq!(found(Some("Cafe"), "amenity=cafe", Some(11_132.0), false).1, "amenity=cafe, 11 km");
+        assert_eq!((found(None, "", None, false), found(None, "", None, true).1), (("node 4".into(), "node 4".into()), "deleted".into()));
     }
 }

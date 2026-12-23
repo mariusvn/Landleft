@@ -8,11 +8,9 @@ use crate::tool::Tool;
 use egui::{vec2, Context, DragValue, Key, Rect, Sense, TextEdit, TextureHandle, TextureOptions, Ui};
 use i18n::tr;
 use map::{zooms, MapPicture, TileLimits, MOST_PIXELS};
+use session::{Asked, DrawMapPicture, DrawMapPreview, Session};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
-use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use ui::dialog::{self, ButtonKind, DialogHeader};
 use ui::icons::icon;
 use ui::theme;
@@ -30,7 +28,7 @@ pub const TOOL: Tool = Tool {
         let state = &mut app.tools.map_image;
         (state.is_open, state.title, state.zoom, state.preview) = (false, None, None, Preview::default());
     },
-    is_busy: |app| app.tools.map_image.is_open && app.tools.map_image.preview.drawing.is_some(),
+    is_busy: |app| app.tools.map_image.is_open && app.tools.map_image.preview.drawing.is_running(),
     ..Tool::NONE
 };
 
@@ -75,70 +73,42 @@ impl Default for State {
     }
 }
 
-/// The picture of the dialog, drawn again by a thread when something changes.
+/// The picture of the dialog, drawn again when something changes.
 #[derive(Default)]
 struct Preview {
-    /// What the last one was asked for with.
-    asked: Option<MapPicture>,
-    drawing: Option<Drawing>,
+    /// What the last one was asked for with, and when.
+    asked: Option<(DrawMapPreview, Instant)>,
+    drawing: Asked<map::Image>,
     texture: Option<TextureHandle>,
     failure: Option<String>,
 }
 
-struct Drawing {
-    thread: Option<JoinHandle<Result<egui::ColorImage, String>>>,
-    is_stopped: Arc<AtomicBool>,
-}
-
-impl Drop for Drawing {
-    fn drop(&mut self) {
-        self.is_stopped.store(true, Ordering::Relaxed);
-    }
-}
-
-fn is_same(a: &MapPicture, b: &MapPicture) -> bool {
-    let choices = |picture: &MapPicture| (picture.at, picture.area, picture.size, picture.zoom, picture.title.clone(), picture.credit.clone(), picture.has_scale_bar);
-    Arc::ptr_eq(&a.world, &b.world) && (Arc::ptr_eq(&a.style, &b.style) || a.style == b.style) && choices(a) == choices(b)
-}
+/// One that is out of date is given up after this long: each uses several cores until it notices.
+const GIVEN_UP_AFTER: Duration = Duration::from_millis(300);
 
 fn cores() -> usize {
     TileLimits::default().cores
 }
 
 impl Preview {
-    fn follow(&mut self, ctx: &Context, wanted: &MapPicture) {
-        if let Some(thread) = self.drawing.as_mut().and_then(|drawing| drawing.thread.take_if(|thread| thread.is_finished()))
-            && let Some(drawing) = self.drawing.take()
-        {
-            match thread.join() {
-                Ok(Ok(image)) => (self.texture, self.failure) = (Some(ctx.load_texture("map_image", image, TextureOptions::LINEAR)), None),
-                Ok(Err(e)) if !drawing.is_stopped.load(Ordering::Relaxed) => self.failure = Some(e),
-                _ => {}
+    fn follow(&mut self, ctx: &Context, session: &Session, wanted: &DrawMapPreview) {
+        match self.drawing.finished() {
+            Some(Ok(image)) => {
+                let image = egui::ColorImage::from_rgba_unmultiplied([image.width as usize, image.height as usize], &image.rgba);
+                (self.texture, self.failure) = (Some(ctx.load_texture("map_image", image, TextureOptions::LINEAR)), None);
             }
+            Some(Err(e)) => self.failure = Some(e.to_string()),
+            None => {}
         }
-        if !self.asked.as_ref().is_some_and(|asked| is_same(asked, wanted)) {
-            match &self.drawing {
-                // one at a time: each uses several cores until it notices
-                Some(drawing) => drawing.is_stopped.store(true, Ordering::Relaxed),
-                None => {
-                    self.asked = Some(wanted.clone());
-                    let is_stopped = Arc::new(AtomicBool::new(false));
-                    let room = PREVIEW.map(|side| (side * ctx.pixels_per_point()).round() as u32);
-                    let thread = std::thread::spawn({
-                        let (picture, is_stopped, ctx) = (wanted.clone(), is_stopped.clone(), ctx.clone());
-                        move || {
-                            let image = picture.preview(room, cores(), &mut || !is_stopped.load(Ordering::Relaxed)).map_err(|e| e.to_string());
-                            ctx.request_repaint();
-                            image.map(|image| egui::ColorImage::from_rgba_unmultiplied([image.width as usize, image.height as usize], &image.rgba))
-                        }
-                    });
-                    self.drawing = Some(Drawing { thread: Some(thread), is_stopped });
-                }
-            }
+        if self.asked.as_ref().is_some_and(|asked| asked.0 == *wanted) {
+            return;
         }
-        if self.drawing.is_some() {
-            ctx.request_repaint_after(Duration::from_millis(50));
+        if let Some(rest) = self.asked.as_ref().filter(|_| self.drawing.is_running()).and_then(|asked| GIVEN_UP_AFTER.checked_sub(asked.1.elapsed())) {
+            ctx.request_repaint_after(rest);
+            return;
         }
+        self.drawing = session.ask(wanted.clone());
+        self.asked = Some((wanted.clone(), Instant::now()));
     }
 }
 
@@ -151,7 +121,7 @@ impl App {
     }
 
     /// What the dialog asks for now. None: the place is not known.
-    fn wanted_picture(&self) -> Option<MapPicture> {
+    fn wanted_picture(&self) -> Option<DrawMapPicture> {
         let (world, state) = (self.world.as_ref()?, &self.tools.map_image);
         let corners = if state.is_drawn_area {
             self.drawn_area()?
@@ -165,9 +135,8 @@ impl App {
         }
         let area = frame_of(corners);
         let (first, usual, last) = zooms(area, size, resolution);
-        Some(MapPicture {
-            world: world.world.clone(),
-            style: Arc::new(self.style()?.clone()),
+        Some(DrawMapPicture {
+            style: self.style()?.clone(),
             at: world.past,
             area,
             size,
@@ -194,13 +163,14 @@ impl App {
         }
         if !self.tools.map_image.is_open {
             // a picture that nobody sees is not drawn
-            self.tools.map_image.preview.drawing = None;
+            self.tools.map_image.preview.drawing = Asked::default();
             self.tools.map_image.preview.asked = None;
             return;
         }
         let wanted = self.wanted_picture();
-        if let Some(wanted) = wanted.as_ref().filter(|_| self.tools.map_image.task.is_none()) {
-            self.tools.map_image.preview.follow(ctx, wanted);
+        if let (Some(wanted), Some(world), None) = (&wanted, &self.world, &self.tools.map_image.task) {
+            let room = PREVIEW.map(|side| (side * ctx.pixels_per_point()).round() as u32);
+            self.tools.map_image.preview.follow(ctx, &world.session, &DrawMapPreview { picture: wanted.clone(), room });
         }
         let header = DialogHeader::new(tr!("Save Map as Image")).icon(icon!("imagery"), dialog::ICON_BLUE);
         let (close, x_clicked) = dialog::modal(ctx, "map_image", 500.0, header, |ui| {
@@ -212,7 +182,7 @@ impl App {
         }
     }
 
-    fn map_image_choices(&mut self, ui: &mut Ui, wanted: Option<&MapPicture>) {
+    fn map_image_choices(&mut self, ui: &mut Ui, wanted: Option<&DrawMapPicture>) {
         let has_drawn = self.drawn_area().is_some();
         let Some(world) = &self.world else { return };
         let state = &mut self.tools.map_image;
@@ -286,7 +256,7 @@ impl App {
     }
 
     /// True: to be closed.
-    fn map_image_buttons(&mut self, ui: &mut Ui, wanted: Option<&MapPicture>) -> bool {
+    fn map_image_buttons(&mut self, ui: &mut Ui, wanted: Option<&DrawMapPicture>) -> bool {
         if let Some(task) = &self.tools.map_image.task {
             let close_clicked = dialog::button(ui, tr!("Close"), ButtonKind::Plain, true).clicked();
             if dialog::button(ui, tr!("Cancel the Export"), ButtonKind::Danger, !task.is_cancelled()).clicked() {
@@ -300,7 +270,10 @@ impl App {
             && let (Some(picture), Some(world)) = (wanted, &self.world)
             && let Some(path) = rfd::FileDialog::new().add_filter("PNG", &["png"]).set_file_name(format!("{}.png", file_name(&world.name))).save_file()
         {
-            self.tools.map_image.task = Some(start(picture.clone(), path, ui.ctx()));
+            self.tools.map_image.task = Some(match &world.here {
+                Some(here) => start(picture.clone().of(here.world.clone()), path, ui.ctx()),
+                None => start_from_afar(world.session.ask(picture.clone()), path, ui.ctx()),
+            });
         }
         close
     }
@@ -320,10 +293,26 @@ fn start(picture: MapPicture, path: PathBuf, ctx: &Context) -> Task {
     Task::start(path.clone(), ctx, move |progress| save(&picture, &path, progress))
 }
 
+/// The host draws it, and does not say how far it is.
+fn start_from_afar(mut asked: Asked<Vec<u8>>, path: PathBuf, ctx: &Context) -> Task {
+    Task::start(path.clone(), ctx, move |progress| {
+        let file = loop {
+            match asked.finished() {
+                Some(answer) => break answer.map_err(|e| e.to_string())?,
+                None if progress(0.0) => std::thread::sleep(Duration::from_millis(50)),
+                None => return Err(crate::export::in_words(store::Error::Cancelled)),
+            }
+        };
+        put_in_place(&path, |partial| std::fs::write(partial, &file).map_err(|e| format!("{}: {e}", partial.display())))?;
+        Ok(tr!("Image saved").into())
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::view::spot_of;
+    use std::sync::Arc;
 
     #[test]
     fn a_picture_is_saved_whole_or_not_at_all() {

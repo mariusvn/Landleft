@@ -134,7 +134,7 @@ impl App {
 
     fn open_new_world_dialog(&mut self, is_copy: bool) {
         let copied = self.world.as_ref().filter(|_| is_copy);
-        let folder = copied.and_then(|world| world.world.path().parent()).map_or_else(|| self.worlds_folder(), Path::to_path_buf);
+        let folder = copied.and_then(|world| world.here.as_ref()?.world.path().parent()).map_or_else(|| self.worlds_folder(), Path::to_path_buf);
         let copied_name = copied.map(|world| world.name.clone()).unwrap_or_default();
         self.tools.new_world.dialog = Some(Dialog {
             is_copy,
@@ -172,9 +172,9 @@ impl App {
         let name = dialog.name.trim().to_string();
         if !dialog.is_copy {
             self.start(ctx, Task::Create { name, base: if dialog.is_land { Base::Land } else { Base::Ocean } }, path);
-        } else if let Some(world) = &self.world {
+        } else if let Some((world, here)) = self.world.as_ref().and_then(|world| Some((world, world.here.as_ref()?))) {
             self.status = Some((tr!("Duplicating {world}…", world = world.name), false));
-            let (world, separate) = (world.world.clone(), dialog.is_separate.then_some(name));
+            let (world, separate) = (here.world.clone(), dialog.is_separate.then_some(name));
             self.tools.new_world.copying = Reading::start(ctx, move || world.duplicate(&path, separate.as_deref()).map(|_| path).map_err(|e| e.to_string()));
         }
     }

@@ -4,14 +4,14 @@ use crate::action::Action;
 use crate::app::App;
 use crate::claim::{self, Invitation};
 use crate::connection::{over_words, Words};
-use crate::logins::{KeptLogin, Logins};
+use crate::logins::{place_of, KeptLogin, Logins};
 use crate::open_world::OpenWorld;
 use crate::reading::Reading;
 use crate::serving::Leaving;
 use crate::tool::Tool;
 use egui::{Context, Key, Ui};
 use i18n::tr;
-use session::{About, AboutWorld, Address, Connection, Login, LoginFailure, Over, Refused, Remote};
+use session::{About, AboutWorld, Address, Asked, Connection, Login, LoginFailure, Over, ReadContent, ReadStyles, Refused, Remote, Styles, WorldContent};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -21,8 +21,8 @@ use ui::dialog::{self, ButtonKind, DialogHeader};
 use ui::icons::icon;
 
 const RELEASES: &str = "https://github.com/mariusvn/Landleft/releases";
-/// From the first word of the host to all that must be known of its world.
-const PATIENCE: Duration = Duration::from_secs(20);
+/// For all that must be known of a world before it shows: counting a large one takes a few seconds.
+const PATIENCE: Duration = Duration::from_secs(60);
 /// A world that is joined again is often there before a dialog could be read.
 const QUIET: Duration = Duration::from_millis(400);
 
@@ -75,12 +75,14 @@ pub struct Asking {
     is_cancelled: AtomicBool,
     /// To be opened in the browser.
     page: Mutex<Option<String>>,
+    /// The world that was wanted is not the one that is open there.
+    is_other_world: AtomicBool,
     ctx: Context,
 }
 
 impl Asking {
     fn new(ctx: &Context) -> Asking {
-        Asking { is_cancelled: AtomicBool::new(false), page: Mutex::default(), ctx: ctx.clone() }
+        Asking { is_cancelled: AtomicBool::new(false), page: Mutex::default(), is_other_world: AtomicBool::new(false), ctx: ctx.clone() }
     }
 }
 
@@ -119,6 +121,10 @@ impl<T: Send + 'static> Attempt<T> {
     pub fn page(&self) -> Option<String> {
         self.asking.page.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
+
+    fn is_other_world(&self) -> bool {
+        self.asking.is_other_world.load(Ordering::Relaxed)
+    }
 }
 
 impl<T> Drop for Attempt<T> {
@@ -142,19 +148,26 @@ pub fn log_in(address: &Address, asking: &Asking) -> Result<String, LoginFailure
     login.token(&asking.is_cancelled)
 }
 
-/// The world, and the token that let this window in. `kept`: the world that was there and the token that worked, the last time.
-fn enter(address: &Address, kept: Option<(String, String)>, asking: &Asking, mut may_log_in: bool) -> Result<(OpenWorld, String), NotJoined> {
-    let (mut world, mut token) = kept.map_or((None, String::new()), |(world, token)| (Some(world), token));
+/// The world, and the token that let this window in. `known`: the worlds that were there and the tokens that worked, the wanted one first.
+fn enter(address: &Address, known: Vec<(String, String)>, asking: &Asking, mut may_log_in: bool) -> Result<(OpenWorld, String), NotJoined> {
+    let mut known = known.into_iter();
+    let (mut world, mut token) = known.next().map_or((None, String::new()), |(world, token)| (Some(world), token));
     loop {
         let ctx = asking.ctx.clone();
         let remote = Remote::join(address.clone(), world.take(), token.clone(), move || ctx.request_repaint());
-        match about(&remote, asking) {
-            Ok(about) => {
-                let world = OpenWorld::joined(remote, address.clone(), about, &asking.ctx).map_err(NotJoined::Failed)?;
-                return Ok((world, token));
-            }
-            Err(NotJoined::Over(Over::Refused(Refused::NotLoggedIn | Refused::OtherWorld))) if may_log_in => {
-                may_log_in = false;
+        match read_world(&remote, asking) {
+            Ok((about, styles, content)) => return Ok((OpenWorld::joined(remote, address.clone(), about, styles, content, &asking.ctx), token)),
+            Err(NotJoined::Over(Over::Refused(why @ (Refused::NotLoggedIn | Refused::OtherWorld)))) => {
+                if why == Refused::OtherWorld {
+                    asking.is_other_world.store(true, Ordering::Relaxed);
+                    if let Some(other) = known.next() {
+                        (world, token) = (Some(other.0), other.1);
+                        continue;
+                    }
+                }
+                if !std::mem::take(&mut may_log_in) {
+                    return Err(NotJoined::Over(Over::Refused(why)));
+                }
                 token = log_in(address, asking).map_err(|e| if e == LoginFailure::Cancelled { NotJoined::Cancelled } else { NotJoined::Login(e) })?;
             }
             Err(e) => return Err(e),
@@ -162,8 +175,14 @@ fn enter(address: &Address, kept: Option<(String, String)>, asking: &Asking, mut
     }
 }
 
-fn about(remote: &Remote, asking: &Asking) -> Result<About, NotJoined> {
-    let (mut asked, start) = (remote.ask(AboutWorld), Instant::now());
+/// All that its window shows at once.
+fn read_world(remote: &Remote, asking: &Asking) -> Result<(About, Styles, WorldContent), NotJoined> {
+    let (about, styles, content) = (remote.ask(AboutWorld), remote.ask(ReadStyles), remote.ask(ReadContent { known: 0 }));
+    let start = Instant::now();
+    Ok((wait(remote, asking, start, about)?, wait(remote, asking, start, styles)?, wait(remote, asking, start, content)?))
+}
+
+fn wait<T>(remote: &Remote, asking: &Asking, start: Instant, mut asked: Asked<T>) -> Result<T, NotJoined> {
     loop {
         if asking.is_cancelled.load(Ordering::Relaxed) {
             return Err(NotJoined::Cancelled);
@@ -174,7 +193,7 @@ fn about(remote: &Remote, asking: &Asking) -> Result<About, NotJoined> {
             return Err(NotJoined::Over(over));
         }
         match answer {
-            Some(Ok(about)) => return Ok(about),
+            Some(Ok(answer)) => return Ok(answer),
             Some(Err(refusal)) => return Err(NotJoined::Failed(refusal.to_string())),
             None if start.elapsed() > PATIENCE => return Err(NotJoined::Over(Over::Unreachable(io::ErrorKind::TimedOut))),
             None => std::thread::sleep(Duration::from_millis(5)),
@@ -190,9 +209,10 @@ pub fn join_neighbour(path: &Path, ctx: &Context) -> Result<Option<OpenWorld>, S
     let unreachable = || tr!("This world is already open in another landleft on this computer. Start its server there to open it here too.").to_string();
     let Invitation { address, world, token } = claim::invitation(path).ok_or_else(unreachable)?;
     let address = Address::parse(&address).ok_or_else(unreachable)?;
-    match enter(&address, Some((world, token)), &Asking::new(ctx), false) {
+    match enter(&address, vec![(world, token)], &Asking::new(ctx), false) {
         Ok((world, _)) => Ok(Some(world)),
         Err(NotJoined::Over(over @ Over::Refused(Refused::OtherVersion(_)))) => Err(over_words(&over, None, "").text),
+        Err(NotJoined::Over(over @ Over::Refused(Refused::TooManyWindows))) => Err(over_words(&over, None, "").title),
         Err(_) => Err(unreachable()),
     }
 }
@@ -215,22 +235,28 @@ impl App {
         let is_mine = address.as_ref().is_some_and(|address| self.is_mine(address));
         let is_quiet = self.tools.join.dialog.is_none();
         let dialog = self.tools.join.dialog.get_or_insert_default();
-        (dialog.address, dialog.error) = (text.trim().into(), None);
-        let Some(address) = address else {
+        (dialog.address, dialog.error) = (text.split('#').next().unwrap_or_default().trim().into(), None);
+        if address.is_none() {
             dialog.error = Some(Words::new(tr!("This is not an address"), tr!("The host gives one like this: {example}", example = "http://192.168.1.7:8080")));
             return;
-        };
+        }
         if is_mine {
-            dialog.error = Some(Words::new(tr!("This world is already open"), tr!("This is the address of the world of this window, for the others.")));
+            dialog.error = Some(Words::new(tr!("This world is already open"), tr!("This is the address to give to the others, to join the world of this window.")));
             return;
         }
-        if self.may_leave(Leaving::Join(text.into())).is_err() {
-            return;
+        if self.may_leave(Leaving::Join(text.into())).is_ok() {
+            self.look_for_world(ctx, text, is_quiet);
         }
-        let kept = self.tools.join.logins.of(&address.to_string()).map(|login| (login.world.clone(), login.token.clone()));
+    }
+
+    /// Once nothing keeps this window from leaving its world. That one only closes, and its server with it, when the other one is there.
+    pub fn look_for_world(&mut self, ctx: &Context, text: &str, is_quiet: bool) {
+        let Some(address) = Address::parse(text) else { return };
+        let place = text.split_once('#').map_or(address.to_string(), |(_, world)| place_of(&address.to_string(), world.trim()));
+        let known = self.tools.join.logins.known(&place);
         let attempt = Attempt::start(ctx, {
             let address = address.clone();
-            move |asking| enter(&address, kept, asking, true)
+            move |asking| enter(&address, known, asking, true)
         });
         self.tools.join.dialog.get_or_insert_default().joining = Some(Joining { address, attempt, quiet_since: is_quiet.then(Instant::now) });
     }
@@ -246,9 +272,11 @@ impl App {
             match joining.attempt.follow(ctx) {
                 Some(Ok((world, token))) => {
                     let address = joining.address.to_string();
+                    let message = joining.attempt.is_other_world().then(|| tr!("Another world is open there now").to_string());
+                    let place = place_of(&address, &world.id);
                     let host = world.afar.as_ref().map(|afar| afar.host.clone()).unwrap_or_default();
-                    self.tools.join.logins.keep(KeptLogin { address: address.clone(), world: world.id.clone(), token, name: world.name.clone(), host });
-                    return self.show_world(ctx, world, &PathBuf::from(address), None);
+                    self.tools.join.logins.keep(KeptLogin { address, world: world.id.clone(), token, name: world.name.clone(), host });
+                    return self.show_world(ctx, world, &PathBuf::from(place), message);
                 }
                 Some(Err(why)) => (dialog.error, dialog.joining) = (why.words(), None),
                 None if !joining.attempt.is_running() => (dialog.error, dialog.joining) = (NotJoined::Failed(tr!("an unexpected error").into()).words(), None),
@@ -303,7 +331,12 @@ impl Dialog {
             });
             ui.add_space(4.0);
             match (self.joining.as_ref().map(|joining| joining.attempt.page()), &self.error) {
-                (Some(Some(page)), _) => waiting_for_browser(ui, page),
+                (Some(Some(page)), _) => {
+                    if self.joining.as_ref().is_some_and(|joining| joining.attempt.is_other_world()) {
+                        ui.label(tr!("Another world is open there now"));
+                    }
+                    waiting_for_browser(ui, page);
+                }
                 (Some(None), _) => drop(dialog::hint(ui, tr!("Looking for the world…"))),
                 (None, Some(error)) => drop(dialog::alert(ui, true, &error.title, |ui| ui.add(egui::Label::new(&error.text).wrap()))),
                 (None, None) => drop(dialog::hint(ui, tr!("Your browser opens so that you can log in, with the name and password the host gave you. This is asked once."))),

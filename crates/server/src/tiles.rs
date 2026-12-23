@@ -1,6 +1,8 @@
 //! The map as pictures: its tiles, for browsers and map programs, and what tells a page that some of them changed.
 //!
 //! - `/tiles/{style}/{zoom}/{x}/{y}.png`, or `{y}@2x.png` for fine screens; `/{zoom}/{x}/{y}.png` for the usual style.
+//! - `/tiles/{style}/draft/{zoom}/{x}/{y}.png`: what is being made of a style, for those who are logged in; what was published of it while
+//!   nothing is.
 //! - `/tiles/{zoom}/{x}/{y}.mvt`: the same place as a vector tile, for programs that draw by themselves; `/tiles.json` tells them so.
 //! - `/live`: server-sent events. The first one gives the revision of the world, `{"now": 5}`; the others each change,
 //!   `{"revision": 6, "areas": [[left, top, right, bottom, first zoom, last zoom]]}` in units of `store::Place`. `null` instead
@@ -10,7 +12,7 @@
 use crate::access::{self, Action};
 use crate::activity::Deed;
 use crate::api;
-use crate::request::{answer, Answer, Call, Refusal};
+use crate::request::{answer, decoded, Answer, Call, Refusal};
 use crate::{work, Shared};
 use axum::body::{Body, Bytes};
 use axum::http::{header, HeaderValue, Method, Response, StatusCode};
@@ -39,6 +41,7 @@ const BEAT: u64 = 15;
 pub struct Address {
     /// None: the usual one.
     style: Option<String>,
+    is_draft: bool,
     zoom: u8,
     x: u32,
     y: u32,
@@ -47,15 +50,16 @@ pub struct Address {
 
 /// None: not the address of a tile. Whether there is such a tile is for `Address::is_in_world`.
 pub fn address(path: &[String]) -> Option<Address> {
-    let (style, [zoom, x, file]) = match path {
-        [word, style, rest @ ..] if word == "tiles" => (Some(style.clone()), <&[String; 3]>::try_from(rest).ok()?),
-        path => (None, <&[String; 3]>::try_from(path).ok()?),
+    let (style, is_draft, [zoom, x, file]) = match path {
+        [word, style, draft, rest @ ..] if word == "tiles" && draft == "draft" => (Some(decoded(style)), true, <&[String; 3]>::try_from(rest).ok()?),
+        [word, style, rest @ ..] if word == "tiles" => (Some(decoded(style)), false, <&[String; 3]>::try_from(rest).ok()?),
+        path => (None, false, <&[String; 3]>::try_from(path).ok()?),
     };
     let file = file.strip_suffix(".png")?;
     let (y, scale) = file.strip_suffix("@2x").map_or((file, 1), |y| (y, 2));
     // "+1" and "01" are numbers for Rust: one tile, one address
     let number = |text: &str| text.parse::<u32>().ok().filter(|number| number.to_string() == text);
-    Some(Address { style, zoom: number(zoom)?.try_into().ok()?, x: number(x)?, y: number(y)?, scale })
+    Some(Address { style, is_draft, zoom: number(zoom)?.try_into().ok()?, x: number(x)?, y: number(y)?, scale })
 }
 
 impl Address {
@@ -66,9 +70,9 @@ impl Address {
 }
 
 /// The user, if they may look; the world as they will see it is the one of `snapshot`.
-fn reader(shared: &Shared, call: &Call, snapshot: &Snapshot) -> Result<Option<User>, Refusal> {
+fn reader(shared: &Shared, call: &Call, snapshot: &Snapshot, action: Action) -> Result<Option<User>, Refusal> {
     let user = access::identify(shared, call, snapshot)?;
-    access::check(shared, call, user.as_ref(), Action::Read)?;
+    access::check(shared, call, user.as_ref(), action)?;
     shared.activity.record(call, user.as_ref(), Deed::LookedAtMap);
     Ok(user)
 }
@@ -99,7 +103,7 @@ pub async fn tile(shared: Arc<Shared>, call: Call, address: Address) -> Response
             }
             let revision = {
                 let snapshot = shared.world.read()?;
-                reader(&shared, &call, &snapshot)?;
+                reader(&shared, &call, &snapshot, if address.is_draft { Action::LookAtDraft } else { Action::Read })?;
                 snapshot.revision
             };
             if !address.is_in_world() {
@@ -107,8 +111,11 @@ pub async fn tile(shared: Arc<Shared>, call: Call, address: Address) -> Response
             }
             follow(tiles, revision)?;
             let (tell, told) = oneshot::channel();
-            let style = address.style.unwrap_or_else(|| tiles.styles().swap_remove(0).0);
-            let asked = tiles.ask_png(&style, address.zoom, address.x, address.y, address.scale, move |png| drop(tell.send(png))).ok_or_else(nothing)?;
+            let Address { style, is_draft, zoom, x, y, scale } = address;
+            let style = style.unwrap_or_else(|| tiles.styles().swap_remove(0).0);
+            let give = move |png| drop(tell.send(png));
+            let asked = if is_draft { tiles.ask_draft_png(&style, zoom, x, y, scale, give)? } else { tiles.ask_png(&style, zoom, x, y, scale, give) };
+            let asked = asked.ok_or_else(nothing)?;
             Ok(Ok((asked, told, call.header(header::IF_NONE_MATCH).map(str::to_string))))
         }
     };
@@ -137,7 +144,7 @@ pub fn vector_tile(shared: &Shared, call: &Call) -> Result<Answer, Refusal> {
         return if call.method == Method::OPTIONS { Ok(api::preflight(call)) } else { Err(Refusal::new(StatusCode::METHOD_NOT_ALLOWED, "Tiles can only be read")) };
     }
     let snapshot = shared.world.read()?;
-    reader(shared, call, &snapshot)?;
+    reader(shared, call, &snapshot, Action::Read)?;
     let Address { zoom, x, y, .. } = vector_address(&call.path).ok_or_else(|| Refusal::not_found("There is no such tile"))?;
     let tile = map::vector_tile(&snapshot, zoom, x, y)?;
     let is_packed = call.accepts_gzip() && !tile.is_empty();
@@ -153,7 +160,7 @@ pub fn vector_tile(shared: &Shared, call: &Call) -> Result<Answer, Refusal> {
 /// TileJSON: where the vector tiles are, and what they hold.
 pub fn description(shared: &Shared, call: &Call) -> Result<Answer, Refusal> {
     let snapshot = shared.world.read()?;
-    reader(shared, call, &snapshot)?;
+    reader(shared, call, &snapshot, Action::Read)?;
     let host = call.host().ok_or_else(|| Refusal::bad_request("The Host header is required"))?;
     let key = call.key.as_ref().map_or(String::new(), |key| format!("/k/{key}"));
     let description = json!({
@@ -230,7 +237,7 @@ pub async fn live(shared: Arc<Shared>, call: Call) -> Response<Body> {
                 return Err(Refusal::new(StatusCode::METHOD_NOT_ALLOWED, "Changes can only be read"));
             }
             let snapshot = shared.world.read()?;
-            reader(&shared, &call, &snapshot)?;
+            reader(&shared, &call, &snapshot, Action::Read)?;
             follow(tiles, snapshot.revision)?;
             let (mut events, body) = Channel::new(LATE);
             let mut pages = shared.live.pages();
@@ -277,10 +284,15 @@ mod tests {
     #[test]
     fn addresses_of_tiles() {
         let read = |path: &str| address(&path.split('/').map(str::to_string).collect::<Vec<_>>());
-        let tile = |style: Option<&str>, zoom, x, y, scale| Some(Address { style: style.map(str::to_string), zoom, x, y, scale });
+        let tile = |style: Option<&str>, zoom, x, y, scale| Some(Address { style: style.map(str::to_string), is_draft: false, zoom, x, y, scale });
         assert_eq!(read("tiles/atlas/3/7/0.png"), tile(Some("atlas"), 3, 7, 0, 1));
+        assert_eq!(read("tiles/atlas/draft/3/7/0.png"), tile(Some("atlas"), 3, 7, 0, 1).map(|address| Address { is_draft: true, ..address }));
+        // programs encode what is not ASCII; what makes no sense is a style that does not exist
+        for (written, style) in [("%C3%AEle-d-ys", "île-d-ys"), ("%c3%aele-d-ys", "île-d-ys"), ("île-d-ys", "île-d-ys"), ("%C3", "%C3"), ("a%2", "a%2"), ("%+1", "%+1"), ("%", "%")] {
+            assert_eq!(read(&format!("tiles/{written}/3/7/0.png")), tile(Some(style), 3, 7, 0, 1), "{written}");
+        }
         assert_eq!(read("20/1048575/5@2x.png"), tile(None, 20, 1048575, 5, 2));
-        for none in ["", "tiles", "tiles/atlas/3/7", "tiles/atlas/3/7/0", "3/7/0.jpg", "3/7/x.png", "3/7/01.png", "3/-7/1.png", "3/+7/1.png", "300/7/1.png", "a/3/7/1.png", "3/7/1@3x.png"] {
+        for none in ["", "tiles", "tiles/atlas/3/7", "tiles/atlas/3/7/0", "tiles/draft/3/7/0.png/x", "tiles/atlas/other/3/7/0.png", "3/7/0.jpg", "3/7/x.png", "3/7/01.png", "3/-7/1.png", "3/+7/1.png", "300/7/1.png", "a/3/7/1.png", "3/7/1@3x.png"] {
             assert_eq!(read(none), None, "{none}");
         }
         for (path, is_there) in [("0/0/0.png", true), ("0/1/0.png", false), ("3/7/8.png", false), ("20/0/0.png", true), ("21/0/0.png", false)] {

@@ -1,8 +1,8 @@
 //! Live documents: what is being written by several people at once. This file holds what travels between a window and its host; all of
 //! it is plain data that owns what it holds.
 //!
-//! - The **host** keeps one `yrs` document for each one that was opened, until its world closes (`keeper.rs`). It is made from the world
-//!   file, which only holds the text, and is written back to it shortly after each change.
+//! - The **host** keeps one `yrs` document for each one that is open somewhere (`keeper.rs`). It is made from the world file, which only
+//!   holds the text, and is written back to it shortly after each change.
 //! - A **window** has a copy of those it shows (`Documents`, `LiveCopy`). Its own changes show at once and are sent with `Say::Change`; those of
 //!   others come as `News::Changed`. All copies end the same, whatever the order in which each one received them.
 //! - A change is **safe** once it is in the world file, and `News::Safe` says so. Until then the window keeps it, to send it again after a
@@ -20,6 +20,10 @@ pub enum DocumentKey {
     Note(i64),
     /// A document of the lore: its text, title and date. `store::LoreDocument::id`.
     Text(i64),
+    /// What is being made of a style, by its word: `map::Style::entries`.
+    Draft(String),
+    /// The dictionary as it is being written, see `ApplyDictionary`.
+    Dictionary,
 }
 
 impl DocumentKey {
@@ -27,7 +31,13 @@ impl DocumentKey {
     pub fn right(&self) -> Right {
         match self {
             DocumentKey::Note(_) | DocumentKey::Text(_) => Right::Lore,
+            DocumentKey::Draft(_) | DocumentKey::Dictionary => Right::Styles,
         }
+    }
+
+    /// Those of the lore are undone together, in the order in which they were changed; the others only by themselves.
+    pub(crate) fn is_lore(&self) -> bool {
+        matches!(self, DocumentKey::Note(_) | DocumentKey::Text(_))
     }
 
     /// The others are only names with their values.
@@ -106,6 +116,8 @@ pub enum News {
     WorldChanged(WorldChange),
     /// Something that is not live changed in the world file.
     ReadAgain(Shared),
+    /// Somebody changes much at once, and uploads wait. None: no longer.
+    Applying(Option<Applying>),
     /// The account this window speaks for: when it joins, then each time it changes, its password included. Whoever logged in with a
     /// token must have it checked again.
     Account(Myself),
@@ -113,6 +125,24 @@ pub enum News {
     People(Vec<Present>),
     /// More was waiting than is kept: what is open must be opened again, and what was read, read again.
     StartAgain,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Applying {
+    /// Their name.
+    pub by: String,
+    pub what: LongWork,
+}
+
+/// What can keep uploads waiting for half a minute in a large world.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum LongWork {
+    /// Applying the dictionary. `percent`: of the objects to prepare again for the map.
+    Dictionary { percent: u8 },
+    /// Writing a tag instead of another one wherever it is.
+    Tag,
+    /// Undoing a changeset, or bringing the world back to a restore point.
+    Undo,
 }
 
 /// What windows read with a question, and keep.
@@ -127,6 +157,13 @@ pub enum Shared {
     SavedViews,
     Accounts,
     RestorePoints,
+    /// One was added, removed or published, its draft has another writer, or was changed by somebody while this window does not have
+    /// it open.
+    Styles,
+    /// It was applied, or a tag was corrected.
+    Dictionary,
+    /// Those of the world: its name, its credit…
+    Properties,
 }
 
 /// What a window may do.
@@ -161,6 +198,7 @@ pub enum Place {
     Cursor(DocumentKey, u64),
     Note(i64),
     ReadAgain(Shared),
+    Applying,
     Account,
     People,
 }
@@ -175,6 +213,7 @@ impl News {
             News::Cursor { document, cursor, .. } => Some(Place::Cursor(document.clone(), cursor.window)),
             News::Note(note) => Some(Place::Note(note.id)),
             News::ReadAgain(shared) => Some(Place::ReadAgain(shared.clone())),
+            News::Applying(_) => Some(Place::Applying),
             News::Account(_) => Some(Place::Account),
             News::People(_) => Some(Place::People),
         }

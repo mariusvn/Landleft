@@ -222,3 +222,11 @@ What comes next is what real use will ask for. Known to be missing or untried:
 - a change of the dictionary that touches many objects makes uploads wait (13 to 28 s on Languedoc) and cannot be cancelled;
 - on macOS, a double click on a world opens landleft but not the world: the window toolkit does not pass it on;
 - the real JOSM; PMTiles and vector tiles in other programs; the window on macOS and Linux.
+
+---
+
+## 7. Lore and several people on one world
+**Built** on 2026-12-23, in one branch by exception to section 5: the session, the lore, joining a world, and every tool for guests. The reasons are in
+PLAN.md, 3.9 and 3.10, the behaviour in UI.md, sections 15 and 16. Tried and approved by the owner.
+
+Known to be missing or untried: five people or more at once, and a host with a slow connection.

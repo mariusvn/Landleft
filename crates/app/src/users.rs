@@ -86,7 +86,7 @@ pub fn account_text(user: &User) -> String {
     }
 }
 
-fn what_it_allows(right: Right) -> &'static str {
+pub fn what_it_allows(right: Right) -> &'static str {
     match right {
         Right::Map => tr!("Uploading from rosm and JOSM"),
         Right::Lore => tr!("Writing notes and documents"),

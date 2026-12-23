@@ -3,15 +3,18 @@
 mod xyz;
 
 use crate::action::Action;
+use crate::afar_map::{self, AfarMap};
 use crate::app::App;
-use crate::map_ui::{self, Pictures};
+use crate::map_ui::{self, Near, Pictures, Wanted};
 use crate::open_world::OpenWorld;
 use crate::timeline::date_text;
 use crate::tool::Tool;
 use crate::view::MapView;
-use egui::{pos2, vec2, Align2, Color32, Context, Id, Rect, Sense, Stroke, StrokeKind, Ui};
+use crate::world_styles::WorldStyle;
+use egui::{pos2, vec2, Align2, Context, Id, Painter, Rect, Sense, Stroke, StrokeKind, Ui};
 use i18n::tr;
-use map::{Engine, Fonts, Icons, Style, TileLimits, Tiles};
+use map::{Engine, Fonts, Icons, MapLook, Style, TileLimits, Tiles};
+use session::News;
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use store::{Millis, Revision, World};
@@ -33,6 +36,15 @@ pub const TOOL: Tool = Tool {
     on_world: |app, _| {
         app.close_compare();
         app.tools.compare = State::default();
+    },
+    on_news: |app, news| {
+        if *news == News::StartAgain {
+            for map in app.tools.compare.sides.iter_mut().filter_map(|side| side.map.as_mut()) {
+                if let OtherSource::Afar(map) = &mut map.source {
+                    map.start_again();
+                }
+            }
+        }
     },
     is_busy: |app| app.mode == Action::ModeCompare && app.tools.compare.sides.iter().any(Side::is_busy),
     ..Tool::NONE
@@ -65,13 +77,22 @@ struct Side {
 
 /// Pictures of the same world, in another style or at another date.
 struct OtherMap {
+    source: OtherSource,
+    pictures: Pictures,
+    failure: Option<String>,
+}
+
+enum OtherSource {
+    Near(OtherTiles),
+    Afar(AfarMap),
+}
+
+struct OtherTiles {
     opening: Option<JoinHandle<store::Result<Tiles>>>,
     tiles: Option<Tiles>,
-    pictures: Pictures,
+    wanted: Wanted,
     /// What `tiles` was last told to show, and `WorldStyles::version` then.
     told: Option<(Shown, u64)>,
-    background: Color32,
-    failure: Option<String>,
 }
 
 pub struct State {
@@ -89,12 +110,47 @@ impl Default for State {
 
 impl Side {
     fn is_busy(&self) -> bool {
-        self.map.as_ref().is_some_and(|map| map.failure.is_none() && (map.told.is_none() || map.pictures.is_busy())) || self.xyz.as_ref().is_some_and(xyz::Layer::is_busy)
+        self.map.as_ref().is_some_and(|map| map.failure.is_none() && map.pictures.is_busy()) || self.xyz.as_ref().is_some_and(xyz::Layer::is_busy)
     }
 }
 
 impl OtherMap {
-    fn open(world: &Arc<World>, engine: Option<Arc<Engine>>, ctx: &Context) -> OtherMap {
+    /// `side`: 0 or 1.
+    fn open(side: usize, world: &OpenWorld, engine: Option<Arc<Engine>>, ctx: &Context) -> OtherMap {
+        let source = match &world.here {
+            Some(here) => OtherSource::Near(OtherTiles::open(&here.world, engine, ctx)),
+            // the first one is that of the window
+            None => OtherSource::Afar(AfarMap::new(side as u8 + 1, ctx)),
+        };
+        OtherMap { source, pictures: Pictures::default(), failure: None }
+    }
+
+    fn draw(&mut self, shown: &Shown, world: &OpenWorld, painter: &Painter, view: &MapView) {
+        let (style, is_published, at) = to_show(shown, world);
+        let look = MapLook { is_draft: style.draft.is_some() && !is_published, ..style.look(at) };
+        let style = style.published.as_ref().filter(|_| is_published).unwrap_or(style.style());
+        let background = world.background_of(style);
+        match &mut self.source {
+            OtherSource::Near(near) => match near.show(shown, style, at, world.styles.version) {
+                Ok(true) => {
+                    if let Some(tiles) = &near.tiles {
+                        self.pictures.draw(&mut Near::new(tiles, &mut near.wanted), painter, view, background);
+                    }
+                }
+                Ok(false) => {}
+                Err(e) => self.failure = Some(e),
+            },
+            OtherSource::Afar(map) => {
+                if let Some(remote) = world.session.afar() {
+                    self.pictures.draw(&mut afar_map::Shown { map, remote, look }, painter, view, background);
+                }
+            }
+        }
+    }
+}
+
+impl OtherTiles {
+    fn open(world: &Arc<World>, engine: Option<Arc<Engine>>, ctx: &Context) -> OtherTiles {
         let (world, ctx) = (world.clone(), ctx.clone());
         // fonts and files are read: not for the window's thread
         let opening = std::thread::spawn(move || {
@@ -110,43 +166,38 @@ impl OtherMap {
             ctx.request_repaint();
             tiles
         });
-        OtherMap { opening: Some(opening), tiles: None, pictures: Pictures::default(), told: None, background: theme::MAP_BG, failure: None }
+        OtherTiles { opening: Some(opening), tiles: None, wanted: Wanted::default(), told: None }
     }
 
-    /// Makes it show that, once it is open.
-    fn show(&mut self, shown: &Shown, world: &OpenWorld) {
+    /// Makes it show that. False: it is still being opened.
+    fn show(&mut self, shown: &Shown, style: &Style, at: Option<Revision>, version: u64) -> Result<bool, String> {
         if let Some(opening) = self.opening.take_if(|opening| opening.is_finished()) {
             match opening.join() {
-                Ok(Ok(tiles)) => self.tiles = Some(tiles),
-                Ok(Err(e)) => self.failure = Some(e.to_string()),
-                Err(_) => self.failure = Some(tr!("an unexpected error").into()),
+                Ok(tiles) => self.tiles = Some(tiles.map_err(|e| e.to_string())?),
+                Err(_) => return Err(tr!("an unexpected error").into()),
             }
         }
-        let Some(tiles) = &self.tiles else { return };
-        let told = (shown.clone(), world.styles.version);
-        if self.told.as_ref() == Some(&told) {
-            return;
+        let Some(tiles) = &self.tiles else { return Ok(false) };
+        let told = (shown.clone(), version);
+        if self.told.as_ref() != Some(&told) {
+            tiles.show_style(Some(style.clone()));
+            if self.told.as_ref().is_none_or(|before| before.0 != told.0) {
+                tiles.show_at(at).map_err(|e| e.to_string())?;
+            }
+            self.told = Some(told);
         }
-        let (style, date) = to_show(shown, world);
-        self.background = world.background_of(&style);
-        tiles.show_style(Some(style));
-        if self.told.as_ref().is_none_or(|before| before.0 != told.0)
-            && let Err(e) = tiles.show_at(date)
-        {
-            self.failure = Some(e.to_string());
-        }
-        self.told = Some(told);
+        Ok(true)
     }
 }
 
-/// The style and the date of a map of this world.
-fn to_show(shown: &Shown, world: &OpenWorld) -> (Style, Option<Revision>) {
+/// The style and the date of a map of this world; true: as others receive this style.
+fn to_show<'a>(shown: &Shown, world: &'a OpenWorld) -> (&'a WorldStyle, bool, Option<Revision>) {
     let window = world.styles.shown();
     match shown {
-        Shown::Published => (window.published.as_ref().unwrap_or(window.style()).clone(), world.past),
-        Shown::Style(word) => (world.styles.all().iter().find(|style| style.word == *word).unwrap_or(window).style().clone(), world.past),
-        Shown::Past(revision) => (window.style().clone(), Some(*revision)),
-        Shown::Window | Shown::Xyz => (window.style().clone(), world.past),
+        Shown::Published => (window, true, world.past),
+        Shown::Style(word) => (world.styles.all().iter().find(|style| style.word == *word).unwrap_or(window), false, world.past),
+        Shown::Past(revision) => (window, false, Some(*revision)),
+        Shown::Window | Shown::Xyz => (window, false, world.past),
     }
 }
 
@@ -185,7 +236,14 @@ impl App {
     }
 
     /// Closing a map waits for the pictures being drawn: not for the window's thread.
-    fn let_go(&mut self, maps: Vec<OtherMap>) {
+    fn let_go(&mut self, mut maps: Vec<OtherMap>) {
+        if let Some(remote) = self.world.as_ref().and_then(|world| world.session.afar()) {
+            for map in &mut maps {
+                if let OtherSource::Afar(map) = &mut map.source {
+                    map.close(remote);
+                }
+            }
+        }
         if !maps.is_empty() {
             self.closing.push(std::thread::spawn(move || drop(maps)));
         }
@@ -209,11 +267,11 @@ impl App {
         let halves = [Rect::from_min_max(view.rect.min, pos2(x, view.rect.bottom())), Rect::from_min_max(pos2(x, view.rect.top()), view.rect.max)];
         let ctx = ui.ctx().clone();
         let mut gone = Vec::new();
-        for (side, half) in state.sides.iter_mut().zip(halves) {
+        for (at, (side, half)) in state.sides.iter_mut().zip(halves).enumerate() {
             if matches!(side.shown, Shown::Window | Shown::Xyz) {
                 gone.extend(side.map.take());
             }
-            side.draw(&ctx, ui, world, self.tools.card.engine(), view, half);
+            side.draw(at, ui, world, self.tools.card.engine(), view, half);
         }
         map_ui::corners(&ui.painter_at(view.rect), world, view);
 
@@ -244,7 +302,9 @@ impl App {
 }
 
 impl Side {
-    fn draw(&mut self, ctx: &Context, ui: &Ui, world: &OpenWorld, engine: Option<Arc<Engine>>, view: &MapView, half: Rect) {
+    /// `at`: 0 on the left, 1 on the right.
+    fn draw(&mut self, at: usize, ui: &Ui, world: &OpenWorld, engine: Option<Arc<Engine>>, view: &MapView, half: Rect) {
+        let ctx = ui.ctx();
         let painter = ui.painter_at(half);
         // the map of the window is already there
         if self.shown == Shown::Xyz {
@@ -253,12 +313,8 @@ impl Side {
                 xyz.draw(ctx, &painter, view);
             }
         } else if self.shown != Shown::Window {
-            let map = self.map.get_or_insert_with(|| OtherMap::open(&world.world, engine, ctx));
-            map.show(&self.shown, world);
             painter.rect_filled(half, 0.0, theme::MAP_BG);
-            if let Some(tiles) = map.tiles.as_ref().filter(|_| map.told.is_some()) {
-                map.pictures.draw(tiles, &painter, view, map.background);
-            }
+            self.map.get_or_insert_with(|| OtherMap::open(at, world, engine, ctx)).draw(&self.shown, world, &painter, view);
         }
         if self.shown != Shown::Xyz {
             self.xyz = None;

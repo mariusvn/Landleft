@@ -1,5 +1,7 @@
 //! Pictures and their PNG files.
 
+use std::hash::{DefaultHasher, Hasher};
+
 /// How hard to work on the size of a PNG file.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Compression {
@@ -29,6 +31,19 @@ impl Image {
         self.part_png(0, 0, self.width, self.height, compression)
     }
 
+    /// What `png` made. None: it is something else, or one of its sides has more pixels than this.
+    pub fn from_png(file: &[u8], longest_side: u32) -> Option<Image> {
+        let mut reader = png::Decoder::new(std::io::Cursor::new(file)).read_info().ok()?;
+        let (width, height) = reader.info().size();
+        if width.max(height) > longest_side || reader.output_color_type() != (png::ColorType::Rgb, png::BitDepth::Eight) {
+            return None;
+        }
+        let mut rgb = vec![0; reader.output_buffer_size()?];
+        reader.next_frame(&mut rgb).ok()?;
+        let rgba = rgb.as_chunks::<3>().0.iter().flat_map(|&[red, green, blue]| [red, green, blue, 255]).collect();
+        Some(Image { width, height, rgba })
+    }
+
     /// The picture cut into square tiles of this side, in pixels: rows from the north, each from the west.
     pub fn tiles_png(&self, side: u32, compression: Compression) -> Vec<Vec<u8>> {
         let (columns, rows) = (self.width / side, self.height / side);
@@ -39,6 +54,18 @@ impl Image {
     pub fn tile_png(&self, side: u32, rank: usize, compression: Compression) -> Vec<u8> {
         let columns = self.width / side;
         self.part_png(rank as u32 % columns * side, rank as u32 / columns * side, side, side, compression)
+    }
+
+    /// The same number for the same picture, of one of the files of `tiles_png`.
+    pub(crate) fn tile_version(&self, side: u32, rank: usize) -> u64 {
+        let columns = self.width / side;
+        let (left, top) = (rank as u32 % columns * side, rank as u32 / columns * side);
+        let mut hasher = DefaultHasher::new();
+        for y in top..top + side {
+            let start = (y as usize * self.width as usize + left as usize) * 4;
+            hasher.write(&self.rgba[start..start + side as usize * 4]);
+        }
+        hasher.finish()
     }
 
     /// The square picture that was cut into these tiles; None if they are not such tiles.

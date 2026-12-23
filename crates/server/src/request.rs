@@ -40,6 +40,18 @@ fn pairs(encoded: &[u8]) -> Vec<(String, String)> {
     form_urlencoded::parse(encoded).into_owned().collect()
 }
 
+/// A part of an address as it was before it was encoded: `%C3%AEle` is `île`. One that makes no sense stays as it is.
+pub fn decoded(part: &str) -> String {
+    let digit = |at: usize| part.as_bytes().get(at).and_then(|&byte| (byte as char).to_digit(16)).map(|digit| digit as u8);
+    let (mut bytes, mut at) = (Vec::with_capacity(part.len()), 0);
+    while let Some(&byte) = part.as_bytes().get(at) {
+        let escaped = if byte == b'%' { digit(at + 1).zip(digit(at + 2)) } else { None };
+        bytes.push(escaped.map_or(byte, |(high, low)| high * 16 + low));
+        at += if escaped.is_some() { 3 } else { 1 };
+    }
+    String::from_utf8(bytes).unwrap_or_else(|_| part.to_string())
+}
+
 pub fn value<'a>(pairs: &'a [(String, String)], name: &str) -> Option<&'a str> {
     pairs.iter().find(|pair| pair.0 == name).map(|pair| pair.1.as_str())
 }

@@ -4,6 +4,7 @@
 mod action;
 mod activity_log;
 mod addresses;
+mod afar_map;
 mod app;
 mod card;
 mod claim;

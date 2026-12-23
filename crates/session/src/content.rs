@@ -1,12 +1,14 @@
 //! What the names of a live document mean, and how it is read from the world file and written back.
 
+use crate::dictionary;
 use crate::live::DocumentKey;
 use crate::lore::as_name;
 use crate::shape::Content;
+use crate::styles;
 use std::collections::{BTreeMap, BTreeSet};
 use store::{Db, Edit, LoreDate, LoreNote};
 
-type Entries = BTreeMap<String, String>;
+pub(crate) type Entries = BTreeMap<String, String>;
 
 const NAME: &str = "name";
 const KIND: &str = "kind";
@@ -149,11 +151,13 @@ pub(crate) fn read(db: &Db, document: &DocumentKey) -> store::Result<Option<(Con
             (Content { text: String::new(), entries: LiveNote { kind, name, lat, lon, properties }.entries() }, None)
         }),
         DocumentKey::Text(id) => db.lore_document(id)?.map(|(found, text)| (Content { text, entries: LiveText { title: found.title, date: found.date }.entries() }, found.note)),
+        DocumentKey::Draft(ref word) => styles::read_draft(db, word)?.map(|style| (Content { text: String::new(), entries: style.entries() }, None)),
+        DocumentKey::Dictionary => Some((Content { text: String::new(), entries: dictionary::read_draft(db)? }, None)),
     })
 }
 
-/// Writes what `user` changed since `before`.
-pub(crate) fn write(edit: &mut Edit, document: &DocumentKey, user: i64, before: &Content, now: &Content, is_apart: bool) -> store::Result<()> {
+/// Writes what `user` changed since `before`. True: `Shared::Styles` must be read again.
+pub(crate) fn write(edit: &mut Edit, document: &DocumentKey, user: i64, before: &Content, now: &Content, is_apart: bool) -> store::Result<bool> {
     match *document {
         DocumentKey::Note(id) => {
             let (was, is) = (LiveNote::of(&before.entries), LiveNote::of(&now.entries));
@@ -190,6 +194,8 @@ pub(crate) fn write(edit: &mut Edit, document: &DocumentKey, user: i64, before: 
             }
             edit.write_lore_version(user, id, &as_name(&is.title), &now.text, is_apart)?;
         }
+        DocumentKey::Draft(ref word) => return styles::write_draft(edit, word, user, &now.entries),
+        DocumentKey::Dictionary => dictionary::write_draft(edit, &now.entries)?,
     }
-    Ok(())
+    Ok(false)
 }

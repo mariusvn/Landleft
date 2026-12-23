@@ -23,6 +23,8 @@ const SLOW_ANSWER: Duration = Duration::from_millis(300);
 const LONG_WAIT: Duration = Duration::from_secs(1);
 /// A slow line is only worth a sentence after this long.
 const LASTING: Duration = Duration::from_secs(10);
+/// An interruption that lasts longer may not end by itself.
+const LONG_ABSENCE: Duration = Duration::from_secs(60);
 /// The host looks this often whether the others can still come in.
 const DOOR_WATCH: Duration = Duration::from_secs(5);
 
@@ -34,8 +36,10 @@ pub const TOOL: Tool = Tool {
     frame: |app, ctx| app.connection_frame(ctx),
     on_world: |app, _| app.tools.connection = State::default(),
     on_news: |app, news| {
-        if let News::People(people) = news {
-            app.meet(people);
+        match news {
+            News::People(people) => app.meet(people),
+            News::StartAgain => app.tools.connection.has_started_again = true,
+            _ => {}
         }
     },
     ..Tool::NONE
@@ -50,8 +54,12 @@ pub struct State {
     is_read_only: bool,
     /// The line is back, but not yet all that waited for it.
     is_catching_up: bool,
+    /// The host did not know this window any more: what waited may have been given back instead of sent.
+    has_started_again: bool,
     slow_since: Option<Instant>,
     is_slowness_said: bool,
+    /// The last sentence of the status bar about the line: it goes away once it is no longer true.
+    said: Option<String>,
     logging_in: Option<Attempt<Result<String, LoginFailure>>>,
     login_failure: Option<String>,
     door: DoorWatch,
@@ -158,18 +166,21 @@ pub fn over_words(over: &Over, host: Option<&str>, me: &str) -> Words {
         Over::Refused(Refused::OtherVersion(theirs)) => {
             let is_outdated = is_older(crate::VERSION, theirs);
             let title = if is_outdated { tr!("Update landleft on this computer first") } else { tr!("The host must update landleft first") };
-            let text = tr!("This world is open in landleft {theirs}, and this one is {ours}. Both must have the same version.", theirs = theirs, ours = crate::VERSION);
+            let text = tr!("This world is open in landleft {theirs}, and you have landleft {ours}. Both sides need the same version.", theirs = theirs, ours = crate::VERSION);
             Words { title: title.into(), text, is_outdated }
         }
         Over::Refused(Refused::RelayOnTheWay) => {
-            Words::new(tr!("Something on the way stops landleft"), tr!("This address only lets web pages through. Ask {host} for the direct address of the world.", host = host))
+            Words::new(tr!("Something on the way blocks landleft"), tr!("This address only lets web pages through. Ask {host} for the direct address of the world.", host = host))
         }
         Over::Refused(Refused::NotLoggedIn) | Over::Told(Reason::LoggedOut) => {
-            Words::new(tr!("You are logged out"), tr!("Your password has changed, or {host} took this login back. Log in again to go on.", host = host))
+            Words::new(tr!("You are logged out"), tr!("Your password has changed, or {host} ended this login. Log in again to go on.", host = host))
         }
         Over::Refused(Refused::OtherWorld) => Words::new(tr!("Another world is open there now"), tr!("Ask {host} to open this one again, then reconnect.", host = host)),
-        Over::Refused(Refused::NotThere(answer)) => {
-            Words::new(tr!("There is no world to join at this address"), tr!("What answers there does not know landleft, or serves a world that cannot be joined: {answer}", answer = answer))
+        Over::Refused(Refused::TooManyWindows) => {
+            Words::new(tr!("This account already has too many windows open"), tr!("Close this world where you no longer use it, then try again."))
+        }
+        Over::Refused(Refused::NotThere(_)) => {
+            Words::new(tr!("There is no world to join at this address"), tr!("What answers there is not landleft, or serves a world that cannot be joined."))
         }
         Over::Unreachable(_) => Words::new(tr!("Nobody answers at this address"), tr!("Look whether it is right, and ask {host} whether the world is open and its server started.", host = host)),
         Over::Told(Reason::Disabled) => Words::new(
@@ -180,7 +191,7 @@ pub fn over_words(over: &Over, host: Option<&str>, me: &str) -> Words {
             Words::new(tr!("{host} has closed this world", host = host), tr!("Ask {host} to open it again, then reconnect.", host = host))
         }
         Over::Told(Reason::TooFarBehind | Reason::Misunderstood) => {
-            Words::new(tr!("The two landleft no longer understood each other"), tr!("Reconnect to start again from what {host} has.", host = host))
+            Words::new(tr!("The two landleft no longer understood each other"), tr!("Reconnect to go on from the version of {host}.", host = host))
         }
     }
 }
@@ -276,7 +287,7 @@ impl App {
         self.line().is_some()
     }
 
-    fn host(&self) -> &str {
+    pub fn host(&self) -> &str {
         self.world.as_ref().and_then(|world| world.afar.as_ref()).map_or("", |afar| &afar.host)
     }
 
@@ -289,12 +300,12 @@ impl App {
         (self.is_guest() && self.tools.connection.light.is_lost()).then(|| tr!("The connection to the host is lost"))
     }
 
-    /// What was typed here and has not reached the host.
+    /// What was typed or done here and has not reached the host.
     fn unsent(&self) -> usize {
         match self.line().map(Remote::connection) {
             // on their way
             Some(Connection::Connected(health)) if health.waiting_for <= LONG_WAIT => 0,
-            _ => self.live.unsafe_changes(),
+            _ => self.live.unsafe_changes() + self.unanswered_changes(),
         }
     }
 
@@ -334,7 +345,7 @@ impl App {
 
     pub fn connection_light(&mut self, ui: &mut Ui) {
         let is_guest = self.is_guest();
-        if !is_guest && !self.is_open_to_network() {
+        if !is_guest && !self.is_open_to_network() && self.guest_names().is_empty() {
             return;
         }
         let light = self.tools.connection.light;
@@ -354,7 +365,7 @@ impl App {
         }
         icons::paint(ui, icon!("user"), pos2(rect.left() + 16.0, rect.center().y), 16.0, light.colour());
         ui.painter().galley(pos2(rect.left() + 30.0, rect.center().y - words.size().y / 2.0), words, light.colour());
-        let tooltip = if light == Light::Fine { tr!("Who else is there") } else { tr!("What happens to the connection") };
+        let tooltip = if light == Light::Fine { tr!("Who else is there") } else { tr!("How the connection is") };
         response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("{tooltip}: {text}")));
         popup.show(|ui| {
             ui.set_width(300.0);
@@ -410,7 +421,8 @@ impl App {
                 self.pending.push(Action::CloseWorld);
                 Popup::close_all(ui.ctx());
             }
-            if light != Light::Fine {
+            // a line that is only slow is there: another one would not be faster
+            if light.is_lost() {
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     if dialog::button(ui, tr!("Reconnect Now"), ButtonKind::Plain, true).clicked() {
                         self.reconnect();
@@ -425,14 +437,18 @@ impl App {
         ui.ctx().request_repaint_after(LONG_WAIT);
         section(ui, |ui| {
             let world = self.world.as_ref().map_or("", |world| &world.name);
-            let title = if self.chosen_reach().0 == Reach::Internet { tr!("{world} is open to the internet", world = world) } else { tr!("{world} is open to your network", world = world) };
+            let title = match self.chosen_reach().0 {
+                Reach::Internet => tr!("{world} is open to the internet", world = world),
+                Reach::Network => tr!("{world} is open to your network", world = world),
+                Reach::ThisComputer => tr!("{world} is open to this computer", world = world),
+            };
             ui.add(egui::Label::new(RichText::new(title).font(theme::semibold(12.0)).color(theme::SEL_TEXT)).wrap());
             let address = self.server_address().unwrap_or_else(|| "—".into());
             fact(ui, tr!("Address"), &address, theme::TEXT);
         });
         separator(ui);
         section(ui, |ui| {
-            let lines = self.world.as_ref().and_then(|world| world.guests.as_ref()).map(|guests| guests.lines()).unwrap_or_default();
+            let lines = self.world.as_ref().and_then(|world| world.here.as_ref()).map(|here| here.guests.lines()).unwrap_or_default();
             let guests = self.others();
             if guests.is_empty() {
                 dialog::hint(ui, tr!("Nobody else is there."));
@@ -475,11 +491,14 @@ impl App {
     pub fn follow_connection(&mut self, ctx: &Context) {
         let Some(connection) = self.line().map(Remote::connection) else { return self.follow_door(ctx) };
         let (light, now) = (Light::of(&connection), Instant::now());
-        let has_unsent = self.live.unsafe_changes() > 0 || matches!(&connection, Connection::Connected(health) if !health.waiting_for.is_zero());
+        let has_unsent = self.live.unsafe_changes() + self.unanswered_changes() > 0 || matches!(&connection, Connection::Connected(health) if !health.waiting_for.is_zero());
         let host = self.host().to_string();
         let state = &mut self.tools.connection;
         let before = std::mem::replace(&mut state.light, light);
-        if light.is_lost() && !before.is_lost() {
+        let mut sentence: Option<String> = None;
+        // what the status bar says of the line is no longer true
+        let mut is_past = light.is_lost() && !before.is_lost();
+        if is_past {
             state.is_catching_up = true;
             state.is_read_only = false;
             if ctx.input(|input| input.viewport().focused) == Some(false) {
@@ -493,15 +512,27 @@ impl App {
         }
         if state.is_catching_up && !light.is_lost() && !before.is_lost() && !has_unsent {
             state.is_catching_up = false;
-            self.status = Some((tr!("Connected again, everything was sent.").into(), false));
+            let has_started_again = std::mem::take(&mut state.has_started_again);
+            sentence = Some(if has_started_again { tr!("Connected again.") } else { tr!("Connected again, everything was sent.") }.into());
         }
         if light == Light::Slow {
             let since = *state.slow_since.get_or_insert(now);
             if now - since > LASTING && !std::mem::replace(&mut state.is_slowness_said, true) {
-                self.status = Some((tr!("The connection to {host} is slow. Changes may take a moment to reach the others.", host = host), false));
+                sentence = Some(tr!("The connection to {host} is slow. Changes may take a moment to reach the others.", host = host));
             }
         } else {
-            (state.slow_since, state.is_slowness_said) = (None, false);
+            state.slow_since = None;
+            is_past |= std::mem::take(&mut state.is_slowness_said);
+        }
+        if is_past
+            && let Some(said) = state.said.take()
+            && self.status.as_ref().is_some_and(|status| status.0 == said)
+        {
+            self.status = None;
+        }
+        if let Some(sentence) = sentence {
+            state.said = Some(sentence.clone());
+            self.status = Some((sentence, false));
         }
         // the seconds that are shown, and a line that becomes slow: nothing else wakes the window for them
         ctx.request_repaint_after(if light.is_lost() { LONG_WAIT / 4 } else { LONG_WAIT });
@@ -565,13 +596,13 @@ impl App {
         self.follow_login(ctx);
         let state = &self.tools.connection;
         // another dialog may be about leaving
-        if state.is_read_only || !state.light.is_lost() || self.tools.join.is_open() {
+        if state.is_read_only || !state.light.is_lost() || self.tools.join.is_open() || self.tools.unsent.is_leaving() {
             return;
         }
         match self.line().map(Remote::connection) {
             Some(Connection::Over(over)) => self.over_dialog(ctx, &over),
-            Some(Connection::Interrupted { next_try, .. }) => self.interruption_dialog(ctx, next_try),
-            Some(Connection::Joining) => self.interruption_dialog(ctx, Duration::ZERO),
+            Some(Connection::Interrupted { lasting, next_try }) => self.interruption_dialog(ctx, lasting, next_try),
+            Some(Connection::Joining) => self.interruption_dialog(ctx, Duration::ZERO, Duration::ZERO),
             Some(Connection::Connected(_)) | None => {}
         }
     }
@@ -585,8 +616,10 @@ impl App {
         self.tools.connection.logging_in = None;
         match result {
             Some(Ok(token)) => {
-                let address = self.world.as_ref().and_then(|world| world.afar.as_ref()).map(|afar| afar.address.to_string()).unwrap_or_default();
-                self.tools.join.logins.replace_token(&address, token.clone());
+                if let Some((world, afar)) = self.world.as_ref().and_then(|world| Some((world, world.afar.as_ref()?))) {
+                    let place = crate::logins::place_of(&afar.address.to_string(), &world.id);
+                    self.tools.join.logins.replace_token(&place, token.clone());
+                }
                 if let Some(remote) = self.line() {
                     remote.reconnect(Some(token));
                 }
@@ -597,7 +630,7 @@ impl App {
         }
     }
 
-    fn interruption_dialog(&mut self, ctx: &Context, next_try: Duration) {
+    fn interruption_dialog(&mut self, ctx: &Context, lasting: Duration, next_try: Duration) {
         let unsent = self.unsent();
         let title = tr!("Connection to {host} lost", host = self.host());
         let (answer, x_clicked) = dialog::modal(ctx, "interruption", 460.0, DialogHeader::new(&title).icon(icon!("warning"), theme::WARN), |ui| {
@@ -610,11 +643,14 @@ impl App {
                 ui.add(
                     egui::Label::new(match unsent {
                         0 => tr!("Nothing you wrote is lost.").into(),
-                        1 => tr!("Nothing you wrote is lost: 1 change will be sent as soon as the line is back.").into(),
-                        count => tr!("Nothing you wrote is lost: {count} changes will be sent as soon as the line is back.", count = count),
+                        1 => tr!("Nothing you wrote is lost: 1 change will be sent as soon as the connection is back.").into(),
+                        count => tr!("Nothing you wrote is lost: {count} changes will be sent as soon as the connection is back.", count = count),
                     })
                     .wrap(),
                 );
+                if lasting > LONG_ABSENCE {
+                    dialog::hint(ui, tr!("If {host} has a new address, leave and join there.", host = self.host()));
+                }
             });
             dialog::footer(ui, |ui| {
                 let again = dialog::button(ui, tr!("Reconnect Now"), ButtonKind::Primary, true).clicked().then_some(Answer::Again);
@@ -640,8 +676,8 @@ impl App {
                 ui.add(egui::Label::new(&words.text).wrap());
                 match unsent {
                     0 => {}
-                    1 => drop(dialog::hint(ui, tr!("1 change was not sent. Leaving shows it first."))),
-                    count => drop(dialog::hint(ui, tr!("{count} changes were not sent. Leaving shows them first.", count = count))),
+                    1 => drop(dialog::hint(ui, tr!("1 change was not sent. You will see it before you leave."))),
+                    count => drop(dialog::hint(ui, tr!("{count} changes were not sent. You will see them before you leave.", count = count))),
                 }
                 if let Some(Some(page)) = page.clone() {
                     waiting_for_browser(ui, page);
@@ -660,10 +696,13 @@ impl App {
                 } else {
                     dialog::button(ui, tr!("Try Again"), again_kind, true).clicked().then_some(Answer::Again)
                 };
+                // what was read stays there to be read, but not after the account was disabled
+                let can_read = !matches!(over, Over::Told(Reason::Disabled));
+                let read = (can_read && dialog::button(ui, tr!("Read Only"), ButtonKind::Plain, true).clicked()).then_some(Answer::Read);
                 if words.is_outdated {
                     release_notes(ui);
                 }
-                leave.or(again)
+                leave.or(again).or(read)
             })
         });
         self.answer(ctx, answer, x_clicked);
