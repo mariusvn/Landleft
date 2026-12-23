@@ -1,8 +1,8 @@
 # <img src="assets/landleft-128.png" alt="" width="40" align="top"> landleft
 
 **Invent a world, and give it a real map.** landleft is your own private OpenStreetMap, made for imaginary places. You draw it
-with [rosm](https://github.com/mariusvn/ROSM), its sister editor, alone or with friends: the map redraws itself, and nothing anyone
-ever drew is lost.
+with [rosm](https://github.com/mariusvn/ROSM), its sister editor, or JOSM, alone or with friends: the map redraws itself, and nothing
+anyone ever drew is lost.
 
 It is one program. You launch it, and you have the server, the map, the styles and the history. No Docker, no database to set up.
 
