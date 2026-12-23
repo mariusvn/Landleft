@@ -113,6 +113,10 @@ fn main() -> std::process::ExitCode {
     unsafe {
         windows_sys::Win32::System::Console::AttachConsole(windows_sys::Win32::System::Console::ATTACH_PARENT_PROCESS);
     }
+    // an AppImage starts its program from inside itself, and says where the user was
+    if let Some(directory) = std::env::var_os("OWD").filter(|_| std::env::var_os("APPIMAGE").is_some()) {
+        let _ = std::env::set_current_dir(directory);
+    }
     env_logger::init();
     osm::set_program(osm::Program { name: "landleft", version: VERSION, description: "Your own OpenStreetMap server" });
     i18n::add_french(french::CATALOGS);
