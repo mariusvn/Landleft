@@ -69,7 +69,7 @@ fn pages() -> [Page; 7] {
             title: tr!("With friends"),
             paragraphs: vec![
                 tr!("Give each one an account: editors upload, viewers only look. You need a password yourself first."),
-                tr!("Then open the server to your network, and give them its address. From outside your home, your router must let them in."),
+                tr!("Then choose who can reach the server: your network, or the internet. landleft asks your router to let them in and shows the address to give."),
                 tr!("The server stops with the window, unless you keep it in the notification area."),
             ],
             actions: &[Action::Users, Action::OpenToNetwork],

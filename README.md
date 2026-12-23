@@ -42,7 +42,8 @@ later, without a button to press. See something wrong on the map? Click it, pres
 editor, already selected.
 
 ## Share it, and take it with you
-- **With friends**: accounts for those who draw and those who only look, on your network.
+- **With friends**: accounts for those who draw and those who only look, on your network or over the internet, without a setting to
+  change in your router when it allows it.
 - **In a browser**: the server gives a map to look at, and tiles for any other program.
 - **As files**: tiles and vector tiles (folder, MBTiles, PMTiles), OSM data with its history, or a picture ready to print.
 

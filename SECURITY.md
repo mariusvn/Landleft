@@ -12,6 +12,7 @@ Never attach a world: it holds its users and their hashed passwords.
 Only the latest release gets corrections.
 
 ## What to expect of a server
-- By default it only answers the computer it runs on. Opening it to a network is a choice, refused while the owner has no password.
+- By default it only answers the computer it runs on. Opening it to a network or to the internet is a choice, refused while the owner
+  has no password. For the internet, landleft asks the router to open one port, and closes it when the server stops.
 - Without a certificate, passwords travel in clear on the network: use `--certificate` and `--key`, or a network you trust.
-- It is made for a group of friends, not for the open internet.
+- It is made for a group of friends: on the internet, give each account a password used nowhere else.

@@ -5,7 +5,6 @@ use crate::app::App;
 use crate::reading::Reading;
 use egui::{Context, Key, RichText, Ui};
 use i18n::tr;
-use server::Reach;
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::time::Duration;
@@ -173,10 +172,11 @@ pub fn show(app: &mut App, ctx: &Context) {
                 (connecting.waiting_since, connecting.arrived) = (None, None);
             }
             ui.add_space(4.0);
+            app.moved_notice(ui);
             // these two may be on another computer, once the server is open to the network
             let shared = app.server_address().unwrap_or(address.clone());
             match connecting.page {
-                0 => rosm_page(app, ui, &mut connecting, &address),
+                0 => rosm_page(app, ui, &mut connecting, &address, &shared),
                 1 => josm_page(app, ui, &mut connecting, &shared),
                 _ => other_page(app, ui, &mut connecting, &shared),
             }
@@ -189,6 +189,8 @@ pub fn show(app: &mut App, ctx: &Context) {
     let is_left = app.pending.contains(&Action::Users);
     if !(closes || x_clicked || is_left || ctx.input(|input| input.key_pressed(Key::Escape))) {
         app.tools.serving.connect = Some(connecting);
+    } else {
+        app.tools.serving.network.has_moved = false;
     }
 }
 
@@ -246,7 +248,7 @@ fn footer(ui: &mut Ui, connecting: &mut ConnectDialog, is_running: bool) -> bool
     closes
 }
 
-fn rosm_page(app: &App, ui: &mut Ui, connecting: &mut ConnectDialog, address: &str) {
+fn rosm_page(app: &App, ui: &mut Ui, connecting: &mut ConnectDialog, address: &str, shared: &str) {
     ui.label(tr!("rosm asks before it changes server, and its layers stay open."));
     let is_calling = connecting.contact.is_running();
     if dialog::button(ui, tr!("Connect rosm"), ButtonKind::Primary, !is_calling).clicked() {
@@ -256,6 +258,10 @@ fn rosm_page(app: &App, ui: &mut Ui, connecting: &mut ConnectDialog, address: &s
     }
     if is_calling {
         dialog::hint(ui, tr!("Calling rosm…"));
+    }
+    if app.chosen_reach().0.is_open() {
+        ui.label(tr!("For a rosm on another computer: Preferences, Connection, Private server, then this address."));
+        values(ui, "rosm_address", &[(tr!("Address"), shared.to_string())]);
     }
     let Some(answer) = connecting.rosm_answer.as_ref().filter(|_| connecting.arrived.is_none()) else { return };
     let (title, advice) = match answer {
@@ -318,12 +324,15 @@ fn josm_page(app: &mut App, ui: &mut Ui, connecting: &mut ConnectDialog, address
     step(ui, 1, tr!("In JOSM, open Preferences and tick Expert Mode, bottom left."));
     step(ui, 2, tr!("Under OSM Server, untick the default address and paste this one."));
     values(ui, "josm_address", &[(tr!("Address"), format!("{address}/api"))]);
+    if let Some(nearer) = app.nearer_addresses() {
+        ui.indent("josm_nearer", |ui| dialog::hint(ui, nearer));
+    }
     step(ui, 3, tr!("Just below, choose OAuth 2.0 and authorize JOSM: a page opens in your browser, where you say who you are. Or choose Basic Authentication, with your landleft name and password."));
     ui.indent("josm_port", |ui| dialog::hint(ui, tr!("OAuth needs rosm closed: both listen at the same port.")));
     step(ui, 4, tr!("Add the world's own tags under Tagging Presets, and its map under Imagery, as a TMS source."));
     // JOSM never logs in for these
     let readable = match app.chosen_reach() {
-        (Reach::Network, false) => {
+        (reach, false) if reach.is_open() => {
             ui.indent("josm_key", |ui| dialog::hint(ui, tr!("JOSM does not log in for these two: they need a personal address.")));
             personal_address(app, ui, connecting, address)
         }
@@ -338,6 +347,9 @@ fn josm_page(app: &mut App, ui: &mut Ui, connecting: &mut ConnectDialog, address
 fn other_page(app: &mut App, ui: &mut Ui, connecting: &mut ConnectDialog, address: &str) {
     ui.label(tr!("Editors log in with a landleft name and password:"));
     values(ui, "other_address", &[(tr!("Editors"), format!("{address}/api")), (tr!("Tiles"), format!("{address}/{{z}}/{{x}}/{{y}}.png")), (tr!("Presets"), format!("{address}/presets.xml")), (tr!("Browser"), format!("{address}/"))]);
+    if let Some(nearer) = app.nearer_addresses() {
+        dialog::hint(ui, nearer);
+    }
     ui.label(tr!("For programs that cannot log in, a personal address:"));
     if let Some(personal) = personal_address(app, ui, connecting, address) {
         values(ui, "personal_address", &[(tr!("Editors"), format!("{personal}/api")), (tr!("Tiles"), format!("{personal}/{{z}}/{{x}}/{{y}}.png"))]);

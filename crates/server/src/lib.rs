@@ -13,6 +13,7 @@ mod activity;
 mod api;
 mod changesets;
 mod document;
+mod door;
 mod guarded;
 mod login;
 mod oauth;
@@ -26,6 +27,7 @@ mod upload;
 
 pub use access::Reach;
 pub use activity::{Deed, Logged, Visitor, MOST_REQUESTS};
+pub use door::{Door, ShutBecause};
 pub use changesets::{closed_at, MAX_CHANGES};
 pub use secure::Certificate;
 pub use upload::Uploaded;
@@ -35,12 +37,13 @@ use axum::body::{to_bytes, Body};
 use axum::extract::{ConnectInfo, Request, State};
 use axum::http::{header, HeaderName, HeaderValue, Response, StatusCode};
 use axum::serve::ListenerExt;
+use door::Doorman;
 use guarded::{Guarded, LONGEST_SILENCE, MOST_CONNECTIONS};
 use http_body_util::BodyExt;
 use i18n::tr;
 use request::{Answer, Call, Refusal, MAX_UPLOAD};
 use secure::SecureListener;
-use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::sync::Arc;
 use std::time::Duration;
 use store::World;
@@ -85,7 +88,7 @@ pub struct Options {
     /// 0: any free one, see `Server::port`.
     pub port: u16,
     pub reach: Reach,
-    /// With `Reach::Network`: whoever reaches the server may read the world without logging in.
+    /// Once open to others: whoever reaches the server may read the world without logging in.
     pub open_reading: bool,
     pub limits: Limits,
 }
@@ -142,6 +145,8 @@ pub struct Extras {
     pub certificate: Option<Certificate>,
     /// For tests: the rules of `Reach::Network`, but only this computer is heard, so that no firewall asks the user.
     pub is_kept_local: bool,
+    /// For tests: the only router `Reach::Internet` asks. Without it, a server kept local asks none.
+    pub router: Option<SocketAddr>,
 }
 
 impl Shared {
@@ -168,6 +173,8 @@ impl Shared {
 /// A running server. Stops when dropped.
 pub struct Server {
     port: u16,
+    /// With `Reach::Internet`.
+    doorman: Option<Doorman>,
     shared: Arc<Shared>,
     /// All three are taken by `stop`.
     ask_to_stop: Option<oneshot::Sender<()>>,
@@ -191,7 +198,7 @@ impl Server {
             .enable_all()
             .build()
             .map_err(StartError::Io)?;
-        let certificate = extras.certificate.clone();
+        let (certificate, router, is_kept_local) = (extras.certificate.clone(), extras.router, extras.is_kept_local);
         let shared = Arc::new(Shared::new(world, options, extras));
         if let Some(tiles) = &shared.tiles {
             let shared = Arc::downgrade(&shared);
@@ -224,7 +231,9 @@ impl Server {
                 runtime.spawn(async move { axum::serve(listener, service).with_graceful_shutdown(stop).await })
             }
         };
-        Ok(Server { port, shared, ask_to_stop: Some(ask_to_stop), serving: Some(serving), runtime: Some(runtime) })
+        let asks_router = options.reach == Reach::Internet && (!is_kept_local || router.is_some());
+        let doorman = asks_router.then(|| Doorman::new(local_ip().map(|ip| SocketAddr::new(ip, port)), router));
+        Ok(Server { port, doorman, shared, ask_to_stop: Some(ask_to_stop), serving: Some(serving), runtime: Some(runtime) })
     }
 
     pub fn port(&self) -> u16 {
@@ -238,13 +247,23 @@ impl Server {
 
     /// For the other computers; None when they cannot reach it, or when this one has no network.
     pub fn network_address(&self) -> Option<String> {
-        if self.shared.options.reach != Reach::Network {
+        if !self.shared.options.reach.is_open() {
             return None;
         }
-        // chooses the network card that leads outside; "connecting" UDP sends nothing
-        let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
-        socket.connect((Ipv4Addr::new(192, 0, 2, 1), 9)).ok()?;
-        Some(format!("{}://{}:{}", self.shared.scheme(), socket.local_addr().ok()?.ip(), self.port))
+        Some(format!("{}://{}:{}", self.shared.scheme(), local_ip()?, self.port))
+    }
+
+    /// Whether the router lets the internet in; None when it was not asked to.
+    pub fn door(&self) -> Option<Door> {
+        self.doorman.as_ref().map(Doorman::door)
+    }
+
+    /// For anybody, anywhere; None while the router does not let them in.
+    pub fn internet_address(&self) -> Option<String> {
+        match self.door()? {
+            Door::Open(address) => Some(format!("{}://{address}", self.shared.scheme())),
+            _ => None,
+        }
     }
 
     /// Who used the server since it started, the latest first.
@@ -272,6 +291,7 @@ impl Server {
 
     fn shut_down(&mut self) {
         let Some(runtime) = self.runtime.take() else { return };
+        self.doorman = None;
         if let Some(ask) = self.ask_to_stop.take() {
             let _ = ask.send(());
         }
@@ -290,6 +310,14 @@ impl Drop for Server {
     }
 }
 
+/// Of the network card that leads outside.
+fn local_ip() -> Option<IpAddr> {
+    // "connecting" UDP sends nothing
+    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
+    socket.connect((Ipv4Addr::new(192, 0, 2, 1), 9)).ok()?;
+    Some(socket.local_addr().ok()?.ip())
+}
+
 /// The first free port after the one of `options`, for whoever finds that one used.
 pub fn next_free_port(options: Options) -> Option<u16> {
     (options.port.saturating_add(1)..=u16::MAX).take(100).find(|&port| listen(Options { port, ..options }, false).is_ok())
@@ -305,7 +333,7 @@ fn listen(options: Options, is_kept_local: bool) -> Result<TcpListener, StartErr
         return Err(StartError::PortInUse(port));
     }
     let interface = match options.reach {
-        Reach::Network if !is_kept_local => Ipv4Addr::UNSPECIFIED,
+        reach if reach.is_open() && !is_kept_local => Ipv4Addr::UNSPECIFIED,
         _ => Ipv4Addr::LOCALHOST,
     };
     let listener = TcpListener::bind((interface, port)).map_err(|e| match e.kind() {

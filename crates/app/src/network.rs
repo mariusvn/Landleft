@@ -1,9 +1,9 @@
-//! Open to My Network: which worlds other computers may reach, and what must hold before they can.
+//! Who can reach a world: this computer, my network, or the internet; what must hold before they can, and the address of each.
 
 use crate::app::App;
-use egui::{Context, Key, Ui};
+use egui::{Context, Key, RichText, Ui};
 use i18n::tr;
-use server::Reach;
+use server::{Door, Reach, ShutBecause};
 use store::User;
 use ui::dialog::{self, ButtonKind, DialogHeader};
 use ui::theme;
@@ -11,23 +11,25 @@ use ui::theme;
 /// The worlds that were opened to the network, by `World::id`: opening one says nothing of the others.
 #[derive(Default)]
 pub struct Network {
-    /// With whether they can be read without logging in.
-    opened: Vec<(String, bool)>,
-    /// To be opened, but this owner has no password.
-    lacking: Option<User>,
+    /// With how far, and whether they can be read without logging in.
+    opened: Vec<(String, Reach, bool)>,
+    /// To be opened this far, but this owner has no password.
+    lacking: Option<(User, Reach)>,
     /// Once that password is set.
-    is_waiting: bool,
+    waiting: Option<Reach>,
+    /// Since the address to give changed, until it was seen.
+    pub has_moved: bool,
 }
 
 impl Network {
     pub fn of(&self, world: &str) -> (Reach, bool) {
-        self.opened.iter().find(|opened| opened.0 == world).map_or((Reach::ThisComputer, false), |opened| (Reach::Network, opened.1))
+        self.opened.iter().find(|opened| opened.0 == world).map_or((Reach::ThisComputer, false), |opened| (opened.1, opened.2))
     }
 
     fn set(&mut self, world: &str, reach: Reach, open_reading: bool) {
         self.opened.retain(|opened| opened.0 != world);
-        if reach == Reach::Network {
-            self.opened.push((world.into(), open_reading));
+        if reach.is_open() {
+            self.opened.push((world.into(), reach, open_reading));
         }
     }
 
@@ -37,17 +39,21 @@ impl Network {
 
     /// Nothing of the last world is asked any more.
     pub fn forget_questions(&mut self) {
-        (self.lacking, self.is_waiting) = (None, false);
+        (self.lacking, self.waiting, self.has_moved) = (None, None, false);
     }
 
     pub fn to_setting(&self) -> String {
-        self.opened.iter().map(|(world, open_reading)| format!("{world} {}", if *open_reading { "open" } else { "login" })).collect::<Vec<_>>().join("\n")
+        let line = |(world, reach, open_reading): &(String, Reach, bool)| {
+            format!("{world} {}{}", if *open_reading { "open" } else { "login" }, if *reach == Reach::Internet { " internet" } else { "" })
+        };
+        self.opened.iter().map(line).collect::<Vec<_>>().join("\n")
     }
 
     pub fn from_setting(setting: &str) -> Network {
         let read = |line: &str| {
-            let (world, reading) = line.split_once(' ')?;
-            matches!(reading, "open" | "login").then(|| (world.to_string(), reading == "open"))
+            let (world, how) = line.split_once(' ')?;
+            let (reading, reach) = how.strip_suffix(" internet").map_or((how, Reach::Network), |reading| (reading, Reach::Internet));
+            matches!(reading, "open" | "login").then(|| (world.to_string(), reach, reading == "open"))
         };
         Network { opened: setting.lines().filter_map(read).collect(), ..Default::default() }
     }
@@ -58,18 +64,40 @@ pub fn without_password(users: &[User]) -> Option<&User> {
     users.iter().find(|user| server::needs_no_password(user))
 }
 
-/// The two answers, amber when others can come in.
+fn shut_text(because: &ShutBecause) -> String {
+    match because {
+        ShutBecause::NoNetwork => tr!("This computer has no network: nobody else can reach it").into(),
+        ShutBecause::NoRouter => tr!("The router does not answer").into(),
+        ShutBecause::NoPublicAddress => tr!("Your operator shares one internet address between several customers: nobody can come in that way. Some give you your own on request.").into(),
+        ShutBecause::Refused(words) => tr!("The router refused: {answer}", answer = words),
+    }
+}
+
+const REACHES: [Reach; 3] = [Reach::ThisComputer, Reach::Network, Reach::Internet];
+
+fn reach_label(reach: Reach) -> &'static str {
+    match reach {
+        Reach::ThisComputer => tr!("This computer"),
+        Reach::Network => tr!("My network"),
+        Reach::Internet => tr!("The internet"),
+    }
+}
+
+/// The three answers, the one chosen amber when others can come in.
 fn reach_switch(ui: &mut Ui, reach: &mut Reach) -> bool {
-    let mut is_open = *reach == Reach::Network;
-    let label = tr!("My network");
-    let shown = ui.scope(|ui| dialog::segmented_switch(ui, &mut is_open, [tr!("This computer"), label]));
-    *reach = if is_open { Reach::Network } else { Reach::ThisComputer };
-    if is_open {
-        let text = ui.painter().layout_no_wrap(label.into(), egui::FontId::proportional(12.0), theme::WARN);
-        let mut rect = shown.response.rect;
-        rect.set_left(rect.right() - text.size().x - 24.0);
-        ui.painter().rect_filled(rect.shrink(1.0), 0.0, theme::FIELD);
-        ui.painter().rect_filled(rect.shrink(1.0), 0.0, theme::WARN.gamma_multiply(0.25));
+    let mut chosen = *reach as usize;
+    let labels = REACHES.map(reach_label);
+    let shown = ui.scope(|ui| dialog::segmented(ui, &mut chosen, &labels));
+    *reach = REACHES[chosen];
+    if reach.is_open() {
+        let text = |label: &str| ui.painter().layout_no_wrap(label.into(), egui::FontId::proportional(12.0), theme::WARN);
+        // as `segmented` sets them out
+        let width = |label: &str| text(label).size().x + 24.0;
+        let left = shown.response.rect.left() + labels[..chosen].iter().map(|label| width(label)).sum::<f32>();
+        let rect = egui::Rect::from_x_y_ranges(left..=left + width(labels[chosen]), shown.response.rect.y_range()).shrink(1.0);
+        ui.painter().rect_filled(rect, 0.0, theme::FIELD);
+        ui.painter().rect_filled(rect, 0.0, theme::WARN.gamma_multiply(0.25));
+        let text = text(labels[chosen]);
         ui.painter().galley(rect.center() - text.size() / 2.0, text, theme::WARN);
     }
     shown.inner
@@ -83,15 +111,15 @@ impl App {
 
     /// Others can come in now.
     pub fn is_open_to_network(&self) -> bool {
-        self.tools.serving.is_on() && self.chosen_reach().0 == Reach::Network
+        self.tools.serving.is_on() && self.chosen_reach().0.is_open()
     }
 
     /// Asks for a password first if an owner has none.
     pub fn choose_reach(&mut self, ctx: &Context, reach: Reach, open_reading: bool) {
         let Some(world) = &self.world else { return };
-        if reach == Reach::Network {
+        if reach.is_open() {
             match world.world.read().and_then(|snapshot| snapshot.users()) {
-                Ok(users) => self.tools.serving.network.lacking = without_password(&users).cloned(),
+                Ok(users) => self.tools.serving.network.lacking = without_password(&users).cloned().map(|user| (user, reach)),
                 Err(e) => {
                     self.status = Some((e.to_string(), true));
                     return;
@@ -101,7 +129,9 @@ impl App {
                 return;
             }
         }
-        self.tools.serving.network.set(world.world.id(), reach, open_reading);
+        let network = &mut self.tools.serving.network;
+        network.has_moved |= network.of(world.world.id()).0 != reach;
+        network.set(world.world.id(), reach, open_reading);
         self.restart_server(ctx);
     }
 
@@ -113,31 +143,74 @@ impl App {
             self.choose_reach(ui.ctx(), reach, open_reading);
         }
         ui.end_row();
-        if reach == Reach::Network && self.chosen_reach().0 == Reach::Network {
-            ui.label("");
-            ui.vertical(|ui| {
-                if ui.checkbox(&mut open_reading, tr!("The map can be seen without logging in")).changed() {
-                    self.choose_reach(ui.ctx(), reach, open_reading);
-                }
-                let has_no_network = self.tools.serving.server.as_ref().is_some_and(|(server, _)| server.network_address().is_none());
-                if has_no_network && !self.tools.serving.is_starting() {
-                    ui.colored_label(theme::WARN, tr!("This computer has no network: nobody else can reach it"));
-                }
-            });
-            ui.end_row();
+        if !(reach.is_open() && self.chosen_reach().0 == reach) {
+            return;
         }
+        ui.label("");
+        ui.vertical(|ui| {
+            if ui.checkbox(&mut open_reading, tr!("The map can be seen without logging in")).changed() {
+                self.choose_reach(ui.ctx(), reach, open_reading);
+            }
+            let Some((server, _)) = self.tools.serving.server.as_ref() else { return };
+            let warn = |ui: &mut Ui, text: &str| drop(ui.add(egui::Label::new(RichText::new(text).color(theme::WARN)).wrap()));
+            if server.network_address().is_none() {
+                return warn(ui, tr!("This computer has no network: nobody else can reach it"));
+            }
+            match server.door() {
+                None => {}
+                Some(Door::Opening) => {
+                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+                    dialog::hint(ui, tr!("Asking the router to let the internet in…"));
+                }
+                Some(Door::Open(_)) => warn(ui, tr!("Anyone can knock now. Passwords travel unprotected: give each account one that is used nowhere else.")),
+                Some(Door::Shut(because)) => {
+                    warn(ui, &shut_text(&because));
+                    dialog::hint(ui, tr!("Only your network can reach the world for now."));
+                    if because != ShutBecause::NoPublicAddress {
+                        dialog::hint(ui, tr!("In the settings of the router, turn on UPnP, or send the TCP port {port} to this computer yourself.", port = server.port()));
+                    }
+                }
+            }
+        });
+        ui.end_row();
+    }
+
+    /// The other addresses of the same server, for who is nearer than those it was opened to.
+    pub fn nearer_addresses(&self) -> Option<String> {
+        let (server, _) = self.tools.serving.server.as_ref()?;
+        let (here, home) = (server.address(), server.network_address()?);
+        Some(match server.internet_address() {
+            Some(_) => tr!("At home: {home}\nOn this computer: {here}", home = home, here = here),
+            None => tr!("On this computer: {here}", here = here),
+        })
+    }
+
+    /// What to do once the address has changed, until it was read.
+    pub fn moved_notice(&self, ui: &mut Ui) {
+        let serving = &self.tools.serving;
+        let (true, Some((server, _)), Some(address)) = (serving.network.has_moved, serving.server.as_ref(), self.server_address()) else { return };
+        if server.door() == Some(Door::Opening) {
+            return;
+        }
+        let text = if self.chosen_reach().0.is_open() {
+            tr!("Editors on other computers must be given the new one: {address}. On this computer, {here} always works.", address = address, here = server.address())
+        } else {
+            tr!("Other computers can no longer reach this world. An editor on this computer that had another address needs this one: {address}", address = address)
+        };
+        dialog::alert(ui, false, tr!("The address has changed"), |ui| ui.add(egui::Label::new(text).wrap()));
     }
 
     pub fn network_frame(&mut self, ctx: &Context) {
-        if self.tools.serving.network.is_waiting && !self.tools.users.is_form_open() {
-            self.tools.serving.network.is_waiting = false;
+        if !self.tools.users.is_form_open()
+            && let Some(reach) = self.tools.serving.network.waiting.take()
+        {
             // unless it was given up
             let users = self.world.as_ref().and_then(|world| world.world.read().and_then(|snapshot| snapshot.users()).ok());
             if users.is_some_and(|users| without_password(&users).is_none()) {
-                self.choose_reach(ctx, Reach::Network, false);
+                self.choose_reach(ctx, reach, false);
             }
         }
-        let Some(owner) = self.tools.serving.network.lacking.clone() else { return };
+        let Some((owner, reach)) = self.tools.serving.network.lacking.clone() else { return };
         let (choice, x_clicked) = dialog::modal(ctx, "network_password", 420.0, DialogHeader::new(tr!("A password is needed first")), |ui| {
             dialog::body(ui, |ui| {
                 ui.label(tr!("{name} owns this world and has no password. Before other computers can reach it, choose one.", name = owner.name));
@@ -150,7 +223,7 @@ impl App {
         });
         if choice == Some(true) {
             self.ask_password(&owner);
-            self.tools.serving.network.is_waiting = true;
+            self.tools.serving.network.waiting = Some(reach);
         }
         if choice.is_some() || x_clicked || ctx.input(|input| input.key_pressed(Key::Escape)) {
             self.tools.serving.network.lacking = None;
@@ -169,9 +242,9 @@ mod tests {
         assert_eq!(network.of("a"), (Reach::ThisComputer, false));
         network.set("a", Reach::Network, false);
         network.set("b", Reach::Network, true);
-        network.set("a", Reach::Network, false);
+        network.set("a", Reach::Internet, false);
         let mut read = Network::from_setting(&(network.to_setting() + "\nc\nd maybe\n"));
-        assert_eq!((read.opened.len(), read.of("a"), read.of("b"), read.of("d")), (2, (Reach::Network, false), (Reach::Network, true), (Reach::ThisComputer, false)));
+        assert_eq!((read.opened.len(), read.of("a"), read.of("b"), read.of("d")), (2, (Reach::Internet, false), (Reach::Network, true), (Reach::ThisComputer, false)));
         read.close("b");
         assert_eq!(read.of("b"), (Reach::ThisComputer, false));
     }

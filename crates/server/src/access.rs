@@ -12,6 +12,15 @@ use store::{Db, Role, User};
 pub enum Reach {
     ThisComputer,
     Network,
+    /// The network too, and whoever finds the address of its router.
+    Internet,
+}
+
+impl Reach {
+    /// Others can come in.
+    pub fn is_open(self) -> bool {
+        self != Reach::ThisComputer
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -102,6 +111,8 @@ mod tests {
             (Read, None, Network, false, false, false),
             (Read, None, Network, false, true, false),
             (Read, None, Network, true, false, true),
+            (Read, None, Internet, false, true, false),
+            (Write, None, Internet, true, true, false),
             (Read, viewer, Network, false, false, true),
             (Write, None, ThisComputer, false, true, false),
             (Write, None, Network, true, true, false),

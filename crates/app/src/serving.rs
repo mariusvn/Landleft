@@ -33,7 +33,7 @@ pub const TOOL: Tool = Tool {
             let (is_open, reading) = (app.is_open_to_network(), app.chosen_reach().1);
             app.choose_reach(ctx, if is_open { Reach::ThisComputer } else { Reach::Network }, reading);
             // chosen, unless a password is missing
-            if app.chosen_reach().0 == Reach::Network {
+            if app.chosen_reach().0.is_open() {
                 app.start_server(ctx);
             }
         }
@@ -140,10 +140,6 @@ impl State {
         self.server.take().map(|running| running.0)
     }
 
-    pub fn is_starting(&self) -> bool {
-        self.starting.is_running()
-    }
-
     pub fn stop(&mut self) {
         let Some(server) = self.take_server() else { return };
         self.wait_for_stop();
@@ -190,23 +186,25 @@ fn listed(names: &[String]) -> String {
 impl App {
     /// Where editors find the open world; None while its server is off.
     pub fn server_address(&self) -> Option<String> {
-        self.tools.serving.server.as_ref().map(|(server, _)| server.network_address().unwrap_or_else(|| server.address()))
+        self.tools.serving.server.as_ref().map(|(server, _)| server.internet_address().or_else(|| server.network_address()).unwrap_or_else(|| server.address()))
     }
 
     pub fn start_server(&mut self, ctx: &Context) {
         let Some(world) = self.world.as_ref().filter(|_| !self.tools.serving.is_on()) else { return };
         let (asked, open_reading) = self.chosen_reach();
         let (world, tiles, port, stopping) = (world.world.clone(), world.tiles.clone(), self.tools.serving.port, self.tools.serving.stopping.take());
+        // a check of the window opens nothing: neither the firewall nor the router is asked
+        let is_kept_local = self.is_automated();
         self.tools.serving.starting = Reading::start(ctx, move || {
             // it may still hold the port
             if let Some(stopping) = stopping {
                 let _ = stopping.join();
             }
             let (settings, users) = world.read().and_then(|snapshot| Ok((snapshot.settings()?, snapshot.users()?))).map_err(|e| e.to_string())?;
-            let is_refused = asked == Reach::Network && without_password(&users).is_some();
+            let is_refused = asked.is_open() && without_password(&users).is_some();
             let reach = if is_refused { Reach::ThisComputer } else { asked };
-            let options = Options { port, reach, open_reading: open_reading && reach == Reach::Network, limits: Limits::of(&settings) };
-            match Server::start_with(world, options, Extras { tiles: Some(tiles), ..Default::default() }) {
+            let options = Options { port, reach, open_reading: open_reading && reach.is_open(), limits: Limits::of(&settings) };
+            match Server::start_with(world, options, Extras { tiles: Some(tiles), is_kept_local, ..Default::default() }) {
                 Ok(server) => Ok(if is_refused { Started::NotOpened(server) } else { Started::Running(server) }),
                 Err(StartError::PortInUse(port)) => Ok(Started::PortUsed { port, next: server::next_free_port(options) }),
                 Err(e) => Err(e.to_string()),
@@ -271,6 +269,7 @@ impl App {
         let (_, x_clicked) = dialog::modal(ctx, "server", 510.0, header, |ui| {
             dialog::body(ui, |ui| {
                 egui::Grid::new("server").num_columns(2).min_col_width(104.0).spacing([16.0, 8.0]).show(ui, |ui| self.server_rows(ui));
+                self.moved_notice(ui);
                 ui.add_space(4.0);
                 let visitors = self.tools.serving.visitors();
                 if visitors.is_empty() {
@@ -298,6 +297,8 @@ impl App {
         let is_left = self.pending.iter().any(|action| matches!(action, Action::ConnectEditor | Action::Users | Action::ActivityLog));
         if x_clicked || is_left || ctx.input(|input| input.key_pressed(Key::Escape)) {
             self.tools.serving.is_dialog_open = false;
+            // still to be read in the next one
+            self.tools.serving.network.has_moved &= self.pending.contains(&Action::ConnectEditor);
         }
     }
 
@@ -329,6 +330,11 @@ impl App {
         ui.end_row();
         if let Some(address) = self.server_address() {
             connect::value_to_copy(ui, tr!("Address"), &address);
+            if let Some(nearer) = self.nearer_addresses() {
+                ui.label("");
+                dialog::hint(ui, nearer);
+                ui.end_row();
+            }
         } else {
             dialog::label(ui, tr!("Port"));
             ui.add_enabled(!self.tools.serving.starting.is_running(), egui::DragValue::new(&mut self.tools.serving.port).range(1..=u16::MAX).speed(0.2));

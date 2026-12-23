@@ -244,8 +244,12 @@ the map as it was. While a past date is shown, the map has an amber edge and the
 ### 7.1 Server
 A dialog, as in the mock-ups, opened from the menu or the status bar: it is looked at now and then.
 
-On or off · address with a copy button · **who can reach it**: this computer, or my network (amber when open) · editors
+On or off · address with a copy button · **who can reach it**: this computer, my network, or the internet (amber when open) · editors
 connected now, and what they last did. The Activity Log, for those who want it, lists the requests.
+
+The address shown is the one to give: 127.0.0.1, that of this computer on its network, or that of the router on the internet, with the
+nearer ones below. For the internet, landleft asks the router to open the port (UPnP), renews it, and closes it with the server; when
+the router does not, it says why. Changing who can reach the server says that the address has changed, there and in Connect an Editor.
 
 ### 7.2 Connect an Editor
 A dialog with one page per program, each a short list of steps with values to copy and a **Test** that waits for the first
