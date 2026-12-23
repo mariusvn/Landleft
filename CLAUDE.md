@@ -5,6 +5,8 @@ Private OSM server and map renderer for geofiction, in Rust (egui/wgpu). Sibling
 - `PLAN.md`: reasons, engine, measurements. `UI.md`: behaviour of every tool. `ROADMAP.md`: blocks, dependencies, order.
 - `docs/mockups/`: the look. When a mock-up and `UI.md` disagree, ask.
 
+**Watchwords: performance, fluidity, ease of use, professional.** When two solutions compete, they decide.
+
 ## Language: everything is in English
 Code, comments, identifiers, commit messages, docs and the interface are written in English; French is a translation.
 
@@ -47,6 +49,9 @@ When `Cargo.lock` changes: `cargo about generate -m crates/app/Cargo.toml about.
 ## Branches
 `main` only receives work the user has validated. One branch per block (`feature/s1-world-file`), merged as a fast-forward once the
 user has tried it and `cargo test --workspace` and `cargo build --release -p landleft` pass here, then deleted.
+
+**An agent in a cloud environment never writes to `main`**: no commit, push or merge there, unless the user asks for it in so many
+words. It works on the branch it was given.
 
 Merges do not wait for CI: it runs on every push to keep track, and a failure seen there is fixed next. Only a tag needs it green
 before its release. A push runs the tests on Windows and Linux. A tag, or a request, also makes the installers; macOS, whose runners
