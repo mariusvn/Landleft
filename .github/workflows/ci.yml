@@ -1,7 +1,10 @@
 name: ci
-run-name: "${{ github.event_name == 'workflow_dispatch' && format('Installers, {0}', inputs.os) || startsWith(github.ref, 'refs/tags/') && format('Release {0}', github.ref_name) || github.event.head_commit.message || github.event.pull_request.title }}"
+# empty: the name GitHub gives, the title of the commit
+run-name: "${{ github.event_name == 'workflow_dispatch' && format('Installers, {0}', inputs.os) || startsWith(github.ref, 'refs/tags/') && format('Release {0}', github.ref_name) || '' }}"
 # GitHub's macOS runners are often missing for hours: macOS is only built for tags, or alone when started by hand
 # (Run workflow, or `gh workflow run ci.yml --ref <branch> [-f os=ubuntu-24.04]`). Both also make the installers.
+# Which Mac: the variable MAC_RUNNER of the repository, "self-hosted" for our own, else GitHub's.
+# Our own is a personal computer: it must never run a pull request that nobody has read, workflow files included.
 # Not the latest Ubuntu: a program only runs where glibc is at least as recent as where it was built
 on:
   push:
@@ -10,8 +13,8 @@ on:
     inputs:
       os:
         type: choice
-        options: [macos-latest, ubuntu-24.04, windows-latest]
-        default: macos-latest
+        options: [macos, ubuntu-24.04, windows-latest]
+        default: macos
 jobs:
   build:
     strategy:
@@ -20,20 +23,29 @@ jobs:
       matrix:
         os: >-
           ${{ fromJSON(
-            github.event_name == 'workflow_dispatch' && format('["{0}"]', inputs.os)
-            || startsWith(github.ref, 'refs/tags/') && '["windows-latest", "ubuntu-24.04", "macos-latest"]'
+            github.event_name == 'workflow_dispatch' && format('["{0}"]', inputs.os == 'macos' && (vars.MAC_RUNNER || 'macos-latest') || inputs.os)
+            || startsWith(github.ref, 'refs/tags/') && format('["windows-latest", "ubuntu-24.04", "{0}"]', vars.MAC_RUNNER || 'macos-latest')
             || '["windows-latest", "ubuntu-24.04"]') }}
     runs-on: ${{ matrix.os }}
     env:
       IS_RELEASE: ${{ startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch' }}
     steps:
       - uses: actions/checkout@v5
+        with:
+          # our own Mac keeps what it compiled
+          clean: ${{ runner.environment == 'github-hosted' }}
       # the tests use rosm's client code, which reaches the system keychain through libdbus
       - name: Linux libraries
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev pkg-config
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Rust
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal
+          echo RUSTUP_TOOLCHAIN=stable >> $GITHUB_ENV
+      # not on our own Mac: it needs none, and there its last step waits for a password for ever
       - uses: Swatinem/rust-cache@v2
+        if: runner.environment == 'github-hosted'
         with:
           cache-on-failure: true
           key: ${{ env.IS_RELEASE == 'true' && 'release' || 'tests' }}
@@ -52,6 +64,7 @@ jobs:
         shell: bash
         working-directory: crates/app
         run: |
+          rm -rf ../../target/packages
           cargo install cargo-packager --version 0.11.8 --locked
           cargo packager --release --formats ${{ runner.os == 'Windows' && 'wix' || runner.os == 'macOS' && 'app,dmg' || 'deb' }}
           if [ "$RUNNER_OS" = Linux ]; then
@@ -63,7 +76,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: env.IS_RELEASE == 'true'
         with:
-          name: landleft-${{ matrix.os }}
+          name: landleft-${{ runner.os }}
           path: |
             target/packages/*.msi
             target/packages/*.dmg

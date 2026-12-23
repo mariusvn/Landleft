@@ -51,4 +51,4 @@ user has tried it and `cargo test --workspace` and `cargo build --release -p lan
 Merges do not wait for CI: it runs on every push to keep track, and a failure seen there is fixed next. Only a tag needs it green
 before its release. A push runs the tests on Windows and Linux. A tag, or a request, also makes the installers; macOS, whose runners
 are often missing, only runs then: `gh workflow run ci.yml --ref <branch> [-f os=ubuntu-24.04]`. Ask for it when a change touches what
-differs there, not by habit.
+differs there, not by habit. The repository variable `MAC_RUNNER` set to `self-hosted` sends it to the owner's own Mac.
