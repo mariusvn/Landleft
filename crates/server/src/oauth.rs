@@ -1,5 +1,5 @@
-//! Login by the browser: OAuth 2.0 with an authorization code and PKCE, for programs known in advance. They run on the
-//! user's computer and can keep no secret, so what protects the code is its verifier (RFC 7636) and the exact address it
+//! Login by the browser: OAuth 2.0 with an authorization code and PKCE, for programs that run on the user's
+//! computer. They can keep no secret, so what protects the code is its verifier (RFC 7636) and the exact address it
 //! is sent to.
 
 use crate::login::{self, Given, LoginError, PROGRAM_PURPOSE};
@@ -10,31 +10,55 @@ use base64::prelude::*;
 use i18n::tr;
 use serde_json::json;
 use sha2::{Digest, Sha256};
+use std::borrow::Cow;
 use std::net::IpAddr;
 use std::sync::{LazyLock, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use store::xml::escaped;
 use store::User;
 
+#[derive(Clone)]
 struct Client {
-    id: &'static str,
-    name: &'static str,
-    redirect: &'static str,
+    id: Cow<'static, str>,
+    name: Cow<'static, str>,
+    redirect: Cow<'static, str>,
 }
 
 impl Client {
+    const fn known(id: &'static str, name: &'static str, redirect: &'static str) -> Client {
+        Client { id: Cow::Borrowed(id), name: Cow::Borrowed(name), redirect: Cow::Borrowed(redirect) }
+    }
+
+    /// One of those below, at its own address, or any other that listens on the computer of its user (RFC 8252): the code
+    /// cannot leave it.
+    fn find(id: Option<&str>, redirect: Option<&str>) -> Option<Client> {
+        if let Some(known) = CLIENTS.iter().find(|client| client.is_called(id)) {
+            return (Some(&*known.redirect) == redirect).then(|| known.clone());
+        }
+        let (id, redirect) = (id.filter(|id| id.len() <= LONGEST_NAME)?, redirect.filter(|redirect| redirect.len() <= LONGEST_REDIRECT)?);
+        let (host, path) = redirect.strip_prefix("http://")?.split_once('/')?;
+        let (host, port) = host.split_once(':')?;
+        // written as it is in two headers: nothing that means something there
+        let is_plain = path.bytes().all(|c| c.is_ascii_alphanumeric() || b"/-_.~".contains(&c));
+        (matches!(host, "127.0.0.1" | "localhost") && port.bytes().all(|c| c.is_ascii_digit()) && port.parse::<u16>().is_ok() && is_plain)
+            .then(|| Client { id: id.to_string().into(), name: id.to_string().into(), redirect: redirect.to_string().into() })
+    }
+
     /// JOSM only knows an id for the servers written in its source; it gives an empty one to all others.
     fn is_called(&self, id: Option<&str>) -> bool {
-        id == Some(self.id) || self.id == JOSM && id.is_none_or(str::is_empty)
+        id == Some(&*self.id) || self.id == JOSM && id.is_none_or(str::is_empty)
     }
 }
 
 const JOSM: &str = "josm";
+/// Bytes.
+const LONGEST_NAME: usize = 64;
+const LONGEST_REDIRECT: usize = 200;
 
 static CLIENTS: [Client; 2] = [
     // `api::Server::local` in Casing
-    Client { id: "local", name: "rosm", redirect: "http://127.0.0.1:8113/oauth/callback" },
-    Client { id: JOSM, name: "JOSM", redirect: "http://127.0.0.1:8111/oauth_authorization" },
+    Client::known("local", "rosm", "http://127.0.0.1:8113/oauth/callback"),
+    Client::known(JOSM, "JOSM", "http://127.0.0.1:8111/oauth_authorization"),
 ];
 
 /// Accepted and given back, because programs ask for them. What a program may do only depends on its user's role.
@@ -78,7 +102,7 @@ impl<T> Tickets<T> {
 
 /// What a program asked for, while its user looks at the page.
 struct Asked {
-    client: &'static Client,
+    client: Client,
     state: Option<String>,
     scope: String,
     challenge: String,
@@ -88,7 +112,7 @@ struct Asked {
 
 /// What its code gives.
 struct Granted {
-    client: &'static Client,
+    client: Client,
     scope: String,
     challenge: String,
     user: i64,
@@ -138,19 +162,18 @@ fn redirect(client: &Client, state: Option<&str>, name: &str, value: &str) -> An
 }
 
 fn open_page(shared: &Shared, call: &Call) -> Result<Answer, Refusal> {
-    let client = CLIENTS.iter().find(|client| client.is_called(call.parameter("client_id")));
-    let Some(client) = client.filter(|client| Some(client.redirect) == call.parameter("redirect_uri")) else {
+    let Some(client) = Client::find(call.parameter("client_id"), call.parameter("redirect_uri")) else {
         // never sent back: the address may be anyone's
         let text = tr!("This program is not known here. In JOSM, the client id is “{id}”.", id = JOSM);
         return Ok(message_page(StatusCode::BAD_REQUEST, &text));
     };
     let state = call.parameter("state");
     if call.parameter("response_type") != Some("code") {
-        return Ok(redirect(client, state, "error", "unsupported_response_type"));
+        return Ok(redirect(&client, state, "error", "unsupported_response_type"));
     }
     let challenge = call.parameter("code_challenge").filter(|challenge| challenge.len() == 43);
     let Some(challenge) = challenge.filter(|_| call.parameter("code_challenge_method") == Some("S256")) else {
-        return Ok(redirect(client, state, "error", "invalid_request"));
+        return Ok(redirect(&client, state, "error", "invalid_request"));
     };
     let asked = call.parameter("scope").unwrap_or_default();
     let scope: Vec<&str> = asked.split_whitespace().filter(|scope| SCOPES.contains(scope)).collect();
@@ -167,7 +190,7 @@ fn read_page(shared: &Shared, call: &Call) -> Result<Answer, Refusal> {
     let page = value(&form, "page").unwrap_or_default();
     let Some(asked) = shared.logins.pages.take(page).filter(|asked| asked.peer == call.peer) else { return expired() };
     if value(&form, "refuse").is_some() {
-        return Ok(redirect(asked.client, asked.state.as_deref(), "error", "access_denied"));
+        return Ok(redirect(&asked.client, asked.state.as_deref(), "error", "access_denied"));
     }
     let db = shared.world.read()?;
     let user = match value(&form, "owner") {
@@ -185,8 +208,8 @@ fn read_page(shared: &Shared, call: &Call) -> Result<Answer, Refusal> {
             }
         }
     };
-    let granted = Granted { client: asked.client, scope: asked.scope, challenge: asked.challenge, user: user.id, password: user.password };
-    Ok(redirect(asked.client, asked.state.as_deref(), "code", &shared.logins.codes.issue(granted)))
+    let granted = Granted { client: asked.client.clone(), scope: asked.scope, challenge: asked.challenge, user: user.id, password: user.password };
+    Ok(redirect(&asked.client, asked.state.as_deref(), "code", &shared.logins.codes.issue(granted)))
 }
 
 /// For the login page, before it proves that it knows the password.
@@ -244,7 +267,7 @@ fn message_page(status: StatusCode, text: &str) -> Answer {
 
 fn login_page(shared: &Shared, call: &Call, asked: Asked, name: &str, error: Option<LoginError>) -> Result<Answer, Refusal> {
     let db = shared.world.read()?;
-    let program = asked.client.name;
+    let program = &asked.client.name;
     let title = tr!("Log in to {world}", world = db.settings()?.name);
     let purpose = tr!("{program} will be able to read this world and to change it in your name, as far as your role allows.", program = program);
     let error = match error {
@@ -253,7 +276,7 @@ fn login_page(shared: &Shared, call: &Call, asked: Asked, name: &str, error: Opt
         None => String::new(),
     };
     let owners: Vec<User> = if call.is_local() { db.users()?.into_iter().filter(login::needs_no_password).collect() } else { Vec::new() };
-    let client = asked.client;
+    let sends_to = asked.client.redirect.clone();
     let ticket = shared.logins.pages.issue(asked);
     let form = |more: &str| format!("<form method=\"post\" action=\"/oauth2/authorize\"{more}><input type=\"hidden\" name=\"page\" value=\"{ticket}\">");
     // a form of their own: Enter in the fields below must not press one of these buttons
@@ -281,7 +304,7 @@ fn login_page(shared: &Shared, call: &Call, asked: Asked, name: &str, error: Opt
         allow = escaped(tr!("Log in")),
         refuse = escaped(tr!("Refuse")),
     );
-    Ok(page(StatusCode::OK, &title, &content, client.redirect))
+    Ok(page(StatusCode::OK, &title, &content, &sends_to))
 }
 
 // ---------------- for programs ----------------
@@ -305,7 +328,7 @@ pub fn token(shared: &Shared, call: &Call) -> Result<Answer, Refusal> {
     let granted = value(&form, "code").and_then(|code| shared.logins.codes.take(code)).filter(|granted| {
         let verifier = value(&form, "code_verifier").unwrap_or_default();
         granted.client.is_called(value(&form, "client_id"))
-            && value(&form, "redirect_uri") == Some(granted.client.redirect)
+            && value(&form, "redirect_uri") == Some(&*granted.client.redirect)
             && BASE64_URL_SAFE_NO_PAD.encode(Sha256::digest(verifier)) == granted.challenge
     });
     let expired = || refused("invalid_grant", "The code is wrong, was used already or is too old");

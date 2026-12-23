@@ -272,10 +272,21 @@ fn the_login_page_cannot_be_abused() {
     let test = start();
     let open = |changes: &[(&str, &str)]| test.send("GET", &josm_address(changes), &[], "");
     // an address that is not the program's is never used, not even to say no
-    for change in [("client_id", "other"), ("redirect_uri", "http://127.0.0.1:8111/oauth_authorization/"), ("redirect_uri", "https://site.example/"), ("client_id", "local")] {
+    for change in [("redirect_uri", "http://127.0.0.1:8111/oauth_authorization/"), ("redirect_uri", "https://site.example/"), ("client_id", "local")] {
         let reply = open(&[change]);
         assert_eq!((reply.status, reply.header("location")), (400, None), "{change:?}");
     }
+    // a program nobody knows, as long as it listens on the computer of its user
+    let other = |redirect: &str| open(&[("client_id", "<other>"), ("redirect_uri", redirect)]);
+    for redirect in ["https://127.0.0.1:80/", "http://127.0.0.1.site.example:80/", "http://127.0.0.1:80@site.example/", "http://127.0.0.1:80", "http://127.0.0.1:/", "http://127.0.0.1:99999/", "http://127.0.0.1:80/;script-src", "http://127.0.0.1:80/a b", "http://127.0.0.1:80/?a", "other://back/"] {
+        assert_eq!(other(redirect).status, 400, "{redirect}");
+    }
+    assert_eq!(open(&[("client_id", &"x".repeat(65)), ("redirect_uri", "http://127.0.0.1:80/")]).status, 400);
+    let redirect = "http://localhost:4000/back";
+    let opened = other(redirect);
+    assert!(opened.text().contains("&lt;other&gt; will be able"));
+    let code = sent_back(&test.post("/oauth2/authorize", &[], &[("page", &page_of(&opened)), ("owner", "1")]), redirect, "code").unwrap();
+    assert_eq!(test.post("/oauth2/token", &[], &trade(&code, &[("client_id", "<other>"), ("redirect_uri", redirect)])).status, 200);
     for (change, error) in [(("response_type", "token"), "unsupported_response_type"), (("code_challenge_method", "plain"), "invalid_request"), (("code_challenge", ""), "invalid_request")] {
         assert_eq!(sent_back(&open(&[change]), JOSM_REDIRECT, "error").as_deref(), Some(error));
     }

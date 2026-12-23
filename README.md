@@ -1,11 +1,22 @@
 # <img src="assets/landleft-128.png" alt="" width="40" align="top"> landleft
 
 **Invent a world, and give it a real map.** landleft is your own private OpenStreetMap, made for imaginary places. You draw it
-with [rosm](https://github.com/mariusvn/ROSM), its sister editor, the map redraws itself, and nothing you ever drew is lost.
+with [rosm](https://github.com/mariusvn/ROSM), its sister editor, alone or with friends: the map redraws itself, and nothing anyone
+ever drew is lost.
 
 It is one program. You launch it, and you have the server, the map, the styles and the history. No Docker, no database to set up.
 
 ![A click on a street opens its rule; it gets wider, then every street of the town turns into a canal](docs/style.webp)
+
+## Build it together
+One of you runs landleft, the others join from their own computer, each with their own editor, all on the same world at the same time.
+One lays out the railway while another builds the old town, and everybody's map follows.
+
+- **Over the internet too**: landleft asks your router to let your friends in, and shows the address to send them.
+- **An account each**: some draw, some only look. Every change carries the name of its author.
+- **Nobody erases anybody**: when two people change the same building, the second one is told, and chooses.
+- **The editor they like**: rosm connects with one button, JOSM gets an address to paste. So does any other desktop editor that lets you
+  choose its server and logs in with OAuth 2.0 (with PKCE).
 
 ## Make the map look like yours
 Click a street. landleft shows you every street drawn the same way and opens the rule behind them. Drag its width, pick another
@@ -37,13 +48,10 @@ water. landleft also publishes your tags as presets, with their fields, in the f
 The tags nobody has described are listed too, which is how you find the spelling mistakes.
 
 ## Draw, and watch it appear
-rosm connects with one button; JOSM gets an address to paste. What you upload shows on the map a moment
-later, without a button to press. See something wrong on the map? Click it, press `E`, and it opens in the
-editor, already selected.
+What you upload shows on the map a moment later, without a button to press. See something wrong on the map? Click it, press `E`, and it
+opens in the editor, already selected.
 
-## Share it, and take it with you
-- **With friends**: accounts for those who draw and those who only look, on your network or over the internet, without a setting to
-  change in your router when it allows it.
+## Take it with you
 - **In a browser**: the server gives a map to look at, and tiles for any other program.
 - **As files**: tiles and vector tiles (folder, MBTiles, PMTiles), OSM data with its history, or a picture ready to print.
 
@@ -65,8 +73,7 @@ website, an import tool, a tile renderer, a web server, and the scripts between 
 
 ## Installing it
 > [!NOTE]
-> landleft is young: keep a copy of your data elsewhere, as the format of the worlds may still change. The real JOSM has not been tried
-> yet.
+> landleft is young: keep a copy of your data elsewhere, as the format of the worlds may still change.
 
 The first release is on its way. Until it is out, [build it](#building). It will be in the
 [releases](https://github.com/mariusvn/Landleft/releases):
