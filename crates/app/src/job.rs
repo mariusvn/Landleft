@@ -1,6 +1,7 @@
 //! What takes too long for the window's thread: opening a world, filling a new one.
 
 use crate::command;
+use crate::join::join_neighbour;
 use crate::open_world::{in_words, OpenWorld};
 use i18n::tr;
 use std::path::PathBuf;
@@ -104,7 +105,11 @@ fn run(task: &Task, path: &std::path::Path, shared: &Shared, ctx: &egui::Context
     };
     let mut message = None;
     match task {
-        Task::Open => {}
+        Task::Open => {
+            if let Some(world) = join_neighbour(path, ctx)? {
+                return Ok(Done { world, message });
+            }
+        }
         Task::Create { name, base } => drop(command::create(path, Some(name.clone()), *base, None).map_err(explain)?),
         Task::Import(file) => {
             let report = command::fill(path, file, &mut |step, done| {

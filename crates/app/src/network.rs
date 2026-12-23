@@ -64,7 +64,7 @@ pub fn without_password(users: &[User]) -> Option<&User> {
     users.iter().find(|user| server::needs_no_password(user))
 }
 
-fn shut_text(because: &ShutBecause) -> String {
+pub fn shut_text(because: &ShutBecause) -> String {
     match because {
         ShutBecause::NoNetwork => tr!("This computer has no network: nobody else can reach it").into(),
         ShutBecause::NoRouter => tr!("The router does not answer").into(),

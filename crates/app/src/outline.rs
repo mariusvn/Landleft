@@ -1,9 +1,7 @@
 //! The real geometry of an object, drawn over the map.
 
-use crate::view::{from_place, MapView, Spot};
+use crate::view::{MapView, Spot};
 use egui::{Color32, Painter, Pos2, Shape, Stroke};
-use std::collections::HashSet;
-use store::{Data, Db, Kind, Revision};
 
 /// Of the selected object.
 pub const SELECTED: Color32 = Color32::from_rgb(0x1f, 0x62, 0xd0);
@@ -16,44 +14,13 @@ pub struct Outline {
     pub points: Vec<Spot>,
 }
 
+impl From<session::Outline> for Outline {
+    fn from(session::Outline { lines, points }: session::Outline) -> Outline {
+        Outline { lines, points }
+    }
+}
+
 impl Outline {
-    /// As it is, or as it was after an upload; as it was last if it is deleted then, and nothing if it never was. That of a
-    /// relation holds all its members. Reads every node: not for the window's thread.
-    pub fn of_object(db: &Db, kind: Kind, id: i64, at: Option<Revision>) -> store::Result<Outline> {
-        let mut outline = Outline::default();
-        let mut at = at.unwrap_or(Revision::MAX);
-        if let Some(object) = db.object_at(kind, id, at)?.filter(|object| !object.visible) {
-            at = object.revision - 1;
-        }
-        outline.add(db, kind, id, at, &mut HashSet::new())?;
-        Ok(outline)
-    }
-
-    fn add(&mut self, db: &Db, kind: Kind, id: i64, at: Revision, seen: &mut HashSet<(Kind, i64)>) -> store::Result<()> {
-        if !seen.insert((kind, id)) {
-            return Ok(());
-        }
-        match db.object_at(kind, id, at)?.filter(|object| object.visible).map(|object| object.data) {
-            Some(Data::Node { lat, lon }) => self.points.push(store::project(lat, lon).map(from_place)),
-            Some(Data::Way(nodes)) => {
-                let mut line = Vec::with_capacity(nodes.len());
-                for node in nodes {
-                    if let Some(Data::Node { lat, lon }) = db.object_at(Kind::Node, node, at)?.map(|node| node.data) {
-                        line.push(store::project(lat, lon).map(from_place));
-                    }
-                }
-                self.lines.push(line);
-            }
-            Some(Data::Relation(members)) => {
-                for member in members {
-                    self.add(db, member.kind, member.id, at, seen)?;
-                }
-            }
-            None => {}
-        }
-        Ok(())
-    }
-
     /// North-west and south-east; None when there is nothing.
     pub fn corners(&self) -> Option<[Spot; 2]> {
         osm::bbox(self.lines.iter().flatten().chain(&self.points).copied()).map(|[left, top, right, bottom]| [[left, top], [right, bottom]])
@@ -124,45 +91,6 @@ fn cut([a, b]: [[f64; 2]; 2], min: [f64; 2], max: [f64; 2]) -> Option<[[f64; 2];
 mod tests {
     use super::*;
     use egui::{pos2, Rect};
-    use store::{Action, Change, Member, World};
-
-    /// A way of two nodes, then moved, then deleted: revisions 1, 2 and 3.
-    fn world_with_history(directory: &std::path::Path) -> World {
-        let world = World::create(&directory.join("w.landleft"), &store::NewWorld { name: "w", base: store::Base::Ocean, owner: "mvan" }).unwrap();
-        let send = |changes: &[Change]| {
-            let mut edit = world.write().unwrap();
-            let changeset = edit.open_changeset(1, &vec![]).unwrap();
-            edit.upload(changeset, changes).unwrap();
-            edit.commit().unwrap();
-        };
-        let node = |lat, lon| Data::Node { lat, lon };
-        let change = |action, id, version, data| Change { action, id, version, tags: vec![], data };
-        let members = vec![Member { kind: Kind::Way, id: -1, role: String::new() }, Member { kind: Kind::Node, id: -1, role: String::new() }];
-        send(&[
-            change(Action::Create, -1, 0, node(0, 0)),
-            change(Action::Create, -2, 0, node(0, 900_000_000)),
-            change(Action::Create, -1, 0, Data::Way(vec![-1, -2])),
-            change(Action::Create, -1, 0, Data::Relation(members)),
-        ]);
-        send(&[change(Action::Modify, 2, 1, node(0, 450_000_000))]);
-        send(&[change(Action::Delete { if_unused: false }, 1, 1, Data::Relation(vec![])), change(Action::Delete { if_unused: false }, 1, 1, Data::Way(vec![]))]);
-        world
-    }
-
-    #[test]
-    fn follows_the_object_through_time() {
-        let directory = tempfile::tempdir().unwrap();
-        let world = world_with_history(directory.path());
-        let db = world.read().unwrap();
-        let way = |at| Outline::of_object(&db, Kind::Way, 1, at).unwrap().lines;
-        assert_eq!(way(Some(1)), [[[0.5, 0.5], [0.75, 0.5]]]);
-        assert_eq!(way(Some(2)), [[[0.5, 0.5], [0.625, 0.5]]]);
-        assert_eq!(way(None), way(Some(2)), "deleted: as it was last");
-        let relation = Outline::of_object(&db, Kind::Relation, 1, Some(1)).unwrap();
-        assert_eq!(relation.corners(), Some([[0.5, 0.5], [0.75, 0.5]]));
-        assert_eq!((relation.lines, relation.points), (way(Some(1)), vec![[0.5, 0.5]]));
-        assert_eq!(Outline::of_object(&db, Kind::Way, 9, None).unwrap().corners(), None);
-    }
 
     #[test]
     fn only_what_shows_is_drawn() {

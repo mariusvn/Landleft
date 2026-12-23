@@ -15,6 +15,8 @@ type Wake = Arc<dyn Fn() + Send + Sync>;
 
 struct Window {
     person: Person,
+    /// See `Present::is_away`.
+    is_away: bool,
     wake: Wake,
     kept: Vec<News>,
     size: usize,
@@ -28,7 +30,7 @@ pub(crate) struct Windows(Mutex<BTreeMap<u64, Window>>);
 
 impl Windows {
     pub fn add(&self, person: Person, wake: Wake) {
-        lock(&self.0).insert(person.window, Window { person, wake, kept: Vec::new(), size: 0, latest: BTreeMap::new() });
+        lock(&self.0).insert(person.window, Window { person, is_away: false, wake, kept: Vec::new(), size: 0, latest: BTreeMap::new() });
     }
 
     pub fn remove(&self, window: u64) {
@@ -37,6 +39,16 @@ impl Windows {
 
     pub fn people(&self) -> Vec<Person> {
         lock(&self.0).values().map(|window| window.person).collect()
+    }
+
+    /// With `Present::is_away`.
+    pub fn present(&self) -> Vec<(Person, bool)> {
+        lock(&self.0).values().map(|window| (window.person, window.is_away)).collect()
+    }
+
+    /// Whether this is new.
+    pub fn set_away(&self, window: u64, is_away: bool) -> bool {
+        lock(&self.0).get_mut(&window).is_some_and(|window| std::mem::replace(&mut window.is_away, is_away) != is_away)
     }
 
     /// Never waits, whatever the window does.

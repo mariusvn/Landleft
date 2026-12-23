@@ -148,14 +148,25 @@ fn difference(before: &str, after: &str, cursor: usize) -> Option<(usize, usize,
     Some((start, old_end, new_end))
 }
 
-impl LiveCopy {
+/// The long part of a copy, which can be made on another thread.
+pub(crate) struct ReadCopy {
+    shape: Shape,
+    content: Content,
+}
+
+impl ReadCopy {
     /// None: what came cannot be read.
-    pub(crate) fn new(document: DocumentKey, opened: &Opened) -> Option<LiveCopy> {
+    pub fn new(opened: &Opened) -> Option<ReadCopy> {
         let shape = Shape::new(opened.author);
-        if !shape.apply(&opened.state) {
-            return None;
-        }
-        let Content { text, entries } = shape.content();
+        let is_read = shape.apply(&opened.state);
+        is_read.then(|| ReadCopy { content: shape.content(), shape })
+    }
+}
+
+impl LiveCopy {
+    /// None: `yrs` does not let it be followed. `read`: made from this `opened`.
+    pub(crate) fn new(document: DocumentKey, opened: &Opened, read: ReadCopy) -> Option<LiveCopy> {
+        let ReadCopy { shape, content: Content { text, entries } } = read;
         let heard: Rc<RefCell<Heard>> = Rc::default();
         let listening = {
             let [of_updates, of_text, of_entries] = [heard.clone(), heard.clone(), heard.clone()];

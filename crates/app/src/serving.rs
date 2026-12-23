@@ -3,6 +3,7 @@
 use crate::action::Action;
 use crate::addresses::Keys;
 use crate::app::App;
+use crate::claim;
 use crate::closing::{self, WhenClosed};
 use crate::connect::{self, ConnectDialog};
 use crate::job::Task;
@@ -84,6 +85,8 @@ pub enum Leaving {
     CloseWindow,
     CloseWorld,
     OpenAnother(Task, PathBuf),
+    /// At this address.
+    Join(String),
 }
 
 pub struct State {
@@ -141,9 +144,13 @@ impl State {
     }
 
     pub fn stop(&mut self) {
+        self.stop_with(Server::stop);
+    }
+
+    fn stop_with(&mut self, stop: fn(Server)) {
         let Some(server) = self.take_server() else { return };
         self.wait_for_stop();
-        self.stopping = Some(std::thread::spawn(move || server.stop()));
+        self.stopping = Some(std::thread::spawn(move || stop(server)));
     }
 
     pub fn wait_for_stop(&mut self) {
@@ -156,9 +163,9 @@ impl State {
         self.server.as_ref().map(|running| running.0.visitors()).unwrap_or_default()
     }
 
-    /// Programs seen lately, but for browsers that only look at the map.
+    /// Programs seen lately, but for browsers that only look at the map, and for the other landleft: see `App::guest_names`.
     pub fn editors(&self) -> Vec<Visitor> {
-        self.visitors().into_iter().filter(|visitor| visitor.last_deed != Deed::LookedAtMap && store::now() - visitor.at < CONNECTED).collect()
+        self.visitors().into_iter().filter(|visitor| visitor.program != "landleft" && visitor.last_deed != Deed::LookedAtMap && store::now() - visitor.at < CONNECTED).collect()
     }
 }
 
@@ -190,9 +197,9 @@ impl App {
     }
 
     pub fn start_server(&mut self, ctx: &Context) {
-        let Some(world) = self.world.as_ref().filter(|_| !self.tools.serving.is_on()) else { return };
+        let Some(world) = self.world.as_ref().filter(|world| world.guests.is_some() && !self.tools.serving.is_on()) else { return };
         let (asked, open_reading) = self.chosen_reach();
-        let (world, tiles, port, stopping) = (world.world.clone(), world.tiles.clone(), self.tools.serving.port, self.tools.serving.stopping.take());
+        let (world, tiles, guests, port, stopping) = (world.world.clone(), world.tiles.clone(), world.guests.clone(), self.tools.serving.port, self.tools.serving.stopping.take());
         // a check of the window opens nothing: neither the firewall nor the router is asked
         let is_kept_local = self.is_automated();
         self.tools.serving.starting = Reading::start(ctx, move || {
@@ -204,8 +211,11 @@ impl App {
             let is_refused = asked.is_open() && without_password(&users).is_some();
             let reach = if is_refused { Reach::ThisComputer } else { asked };
             let options = Options { port, reach, open_reading: open_reading && reach.is_open(), limits: Limits::of(&settings) };
-            match Server::start_with(world, options, Extras { tiles: Some(tiles), is_kept_local, ..Default::default() }) {
-                Ok(server) => Ok(if is_refused { Started::NotOpened(server) } else { Started::Running(server) }),
+            match Server::start_with(world.clone(), options, Extras { tiles: Some(tiles), guests, is_kept_local, ..Default::default() }) {
+                Ok(server) => {
+                    claim::invite(&world, &server.address());
+                    Ok(if is_refused { Started::NotOpened(server) } else { Started::Running(server) })
+                }
                 Err(StartError::PortInUse(port)) => Ok(Started::PortUsed { port, next: server::next_free_port(options) }),
                 Err(e) => Err(e.to_string()),
             }
@@ -215,14 +225,20 @@ impl App {
     /// For what only counts when it starts.
     pub fn restart_server(&mut self, ctx: &Context) {
         if self.tools.serving.is_on() {
-            self.tools.serving.stop();
+            // the guests come back by themselves
+            self.tools.serving.stop_with(Server::stop_for_now);
             self.start_server(ctx);
         }
     }
 
+    /// With an editor, or with another landleft.
+    pub fn is_someone_connected(&self) -> bool {
+        self.tools.serving.is_on() && !(self.tools.serving.editors().is_empty() && self.guest_names().is_empty())
+    }
+
     /// Whether nobody is connected, and nothing that was written here is still to be saved; else asks first, and does it later.
     pub fn may_leave(&mut self, leaving: Leaving) -> Result<(), ()> {
-        if self.tools.serving.editors().is_empty() {
+        if !self.is_someone_connected() {
             return self.wait_for_words(leaving);
         }
         self.tools.serving.leaving = Some(leaving);
@@ -232,7 +248,7 @@ impl App {
     /// The server's cell of the status bar.
     pub fn server_cell_text(&self) -> String {
         let serving = &self.tools.serving;
-        match (&serving.server, serving.editors().len()) {
+        match (&serving.server, serving.editors().len() + self.guest_names().len()) {
             (None, _) if serving.starting.is_running() => tr!("Starting…").into(),
             (None, _) => tr!("Server stopped").into(),
             (_, count) => tr!("Running · {count} connected", count = count),
@@ -375,7 +391,10 @@ impl App {
         if self.tools.serving.leaving.is_none() {
             return;
         }
-        let names = names_of(&self.tools.serving.editors());
+        let mut names = names_of(&self.tools.serving.editors());
+        names.extend(self.guest_names());
+        names.sort();
+        names.dedup();
         let title = match names.len() {
             0 => tr!("The server is running").into(),
             1 => tr!("Someone is connected").into(),
@@ -427,6 +446,7 @@ impl App {
             Leaving::CloseWindow => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             Leaving::CloseWorld => self.pending.push(Action::CloseWorld),
             Leaving::OpenAnother(task, path) => self.start(ctx, task, path),
+            Leaving::Join(address) => self.join(ctx, &address),
         }
     }
 }

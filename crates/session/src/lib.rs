@@ -11,6 +11,7 @@
 //! - Everyone changes their own password: it needs no right, and has its own way in, see `password`.
 //! - A change can only write through the `Edit` it is given, once the right was checked in that same transaction.
 
+mod about;
 mod accounts;
 mod asking;
 #[cfg(test)]
@@ -20,7 +21,9 @@ mod content;
 mod copy;
 mod documents;
 mod failures;
+pub mod geometry;
 mod guests;
+mod history;
 mod host;
 mod keeper;
 pub mod line;
@@ -28,6 +31,9 @@ mod live;
 #[cfg(test)]
 mod live_tests;
 mod local;
+mod login;
+mod objects;
+mod outline;
 mod password;
 mod reaching;
 mod remote;
@@ -41,6 +47,7 @@ mod tickets;
 mod windows;
 pub mod wire;
 
+pub use about::{About, AboutWorld};
 pub use accounts::{ChangeAccount, ReadAccounts};
 pub use asking::Travels;
 pub use content::{read_entry, LiveEntry, LiveNote, LiveText, LoreValue};
@@ -48,9 +55,16 @@ pub use copy::{LiveCopy, Move, Unsent};
 pub use documents::Documents;
 pub use failures::{Failures, Source, WrongPassword};
 pub use guests::{protocol, Guests, LineKind, Seat, LINE, RECEIVED, SITTING, WORLD};
+pub use history::{
+    read_content, ApplyUndo, ChangeRestorePoints, Deed, LeftObjects, PlanUndo, ReadChangesetObjects, ReadChangesets, ReadContent, ReadRestorePoints, ReadUpload, UndoPlan, UndoTarget, UploadDone,
+    WorldContent, MOST_CHANGESETS,
+};
 pub use host::{Change, Host, Identity, Person, Question};
 pub use live::{Again, Cursor, DocumentKey, Myself, News, Opened, Place, Present, Say, Shared, Spot};
 pub use local::{Asked, Local};
+pub use login::{Login, LoginFailure};
+pub use objects::{level_of, said_name, shapes_near, Difference, Extent, FindNear, NearShape, ObjectDetails, ObjectVersion, Parent, ReadObject, VersionMade, FARTHEST};
+pub use outline::{Outline, MOST_PLACES_FROM_AFAR};
 pub use password::{new_password, NewPassword, PasswordOffer, WINDOW_PURPOSE};
 pub use reaching::{Address, Refused};
 pub use remote::{Connection, Over, Remote};

@@ -11,6 +11,7 @@ mod closing;
 mod command;
 mod compare;
 mod connect;
+mod connection;
 mod dictionary;
 mod editor;
 mod export;
@@ -19,7 +20,9 @@ mod follow;
 mod french;
 mod guide;
 mod job;
+mod join;
 mod live;
+mod logins;
 mod lore;
 mod map_image;
 mod map_ui;
@@ -66,7 +69,7 @@ const VERSION: &str = include_str!("../../../VERSION").trim_ascii();
 
 #[derive(Default)]
 pub struct Args {
-    /// The world to open.
+    /// The world to open: a file, or the address of a host.
     world: Option<PathBuf>,
     /// Zoom, latitude and longitude to show it at (visual checks).
     view: Option<[f64; 3]>,
@@ -82,7 +85,7 @@ pub struct Args {
     language: Option<i18n::Language>,
 }
 
-const USAGE: &str = "usage: landleft [world.landleft] [--view zoom/lat/lon] [--lang en|fr] [--size WxH] [--screenshot out.png] [--script \"click 10 10; key F11\"] [--exec Action,Action] [--welcome]";
+const USAGE: &str = "usage: landleft [world.landleft | http://host:8080] [--view zoom/lat/lon] [--lang en|fr] [--size WxH] [--screenshot out.png] [--script \"click 10 10; key F11\"] [--exec Action,Action] [--welcome]";
 
 fn parse_args(mut words: impl Iterator<Item = String>) -> Result<Args, String> {
     let mut args = Args::default();

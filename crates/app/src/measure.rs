@@ -3,45 +3,16 @@
 use crate::action::Action;
 use crate::app::App;
 use crate::tool::Tool;
-use crate::view::{lat_lon, MapView, Spot};
+use crate::view::{MapView, Spot};
 use egui::{pos2, vec2, Align2, Color32, FontId, Key, PointerButton, Pos2, Response, Shape, Stroke, Ui};
 use i18n::tr;
 use ui::theme;
 
-/// Of the map projection for areas, as in JOSM's measurement plugin.
-const AREA_EARTH_RADIUS_METRES: f64 = 6_367_000.0;
+pub use session::geometry::{distance, path_length, ring_area};
+
 const PATH_COLOUR: Color32 = Color32::from_rgb(0, 255, 0);
 /// Points from the first one where a click closes the path.
 const CLOSING_REACH: f32 = 8.0;
-
-/// Along a great circle, in metres.
-pub fn distance(a: Spot, b: Spot) -> f64 {
-    let ((lat, lon), (other_lat, other_lon)) = (lat_lon(a), lat_lon(b));
-    let half = |degrees: f64| (degrees.to_radians() / 2.0).sin().powi(2);
-    let h = half(other_lat - lat) + lat.to_radians().cos() * other_lat.to_radians().cos() * half(other_lon - lon);
-    2.0 * osm::EARTH_RADIUS_METRES * h.sqrt().min(1.0).asin()
-}
-
-pub fn path_length(path: &[Spot]) -> f64 {
-    path.windows(2).map(|pair| distance(pair[0], pair[1])).sum()
-}
-
-/// In square metres; the first spot may be repeated at the end or not.
-pub fn ring_area(ring: &[Spot]) -> f64 {
-    let projected = |spot: Spot| {
-        let (lat, lon) = lat_lon(spot);
-        [lon.to_radians() * lat.to_radians().cos() * AREA_EARTH_RADIUS_METRES, lat.to_radians() * AREA_EARTH_RADIUS_METRES]
-    };
-    let doubled: f64 = ring
-        .iter()
-        .zip(ring.iter().cycle().skip(1))
-        .map(|(&a, &b)| {
-            let (a, b) = (projected(a), projected(b));
-            a[0] * b[1] - b[0] * a[1]
-        })
-        .sum();
-    (doubled / 2.0).abs()
-}
 
 pub fn distance_text(metres: f64) -> String {
     if metres >= 1000.0 {

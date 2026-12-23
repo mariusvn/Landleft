@@ -336,6 +336,7 @@ impl App {
     pub fn lore_refusal(&self) -> Option<&'static str> {
         match &self.world {
             None => Some(tr!("Open a world first")),
+            Some(_) if self.line_refusal().is_some() => self.line_refusal(),
             Some(world) => world.session.check(Right::Lore).err().map(|refusal| lasting(refusal.to_string())),
         }
     }

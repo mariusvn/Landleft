@@ -69,7 +69,7 @@ impl Tool {
 }
 
 /// In the order in which they draw over the map.
-pub static ALL: [Tool; 27] = [
+pub static ALL: [Tool; 29] = [
     crate::timeline::TOOL,
     crate::tile_grid::TOOL,
     crate::styling::TOOL,
@@ -97,6 +97,9 @@ pub static ALL: [Tool; 27] = [
     crate::my_password::TOOL,
     crate::guide::TOOL,
     crate::unsent::TOOL,
+    crate::join::TOOL,
+    // over all the others: nothing can be changed any more
+    crate::connection::TOOL,
 ];
 
 #[derive(Default)]
@@ -131,6 +134,8 @@ pub struct States {
     pub my_password: crate::my_password::State,
     pub guide: crate::guide::State,
     pub unsent: crate::unsent::State,
+    pub join: crate::join::State,
+    pub connection: crate::connection::State,
 }
 
 #[cfg(test)]

@@ -5,6 +5,7 @@ use crate::claim;
 use i18n::tr;
 use map::{Fonts, Icons, TileLimits, Tiles};
 use server::{Certificate, Extras, Limits, Options, Reach, Server};
+use session::{Guests, Host};
 use std::path::PathBuf;
 use std::sync::Arc;
 use store::World;
@@ -63,7 +64,12 @@ pub fn run(serve: Serve) -> Outcome {
     // a limit that is not given, or is the usual one, is for the world to choose
     let (asked, of_world, usual) = (serve.options.limits, Limits::of(&settings), Limits::default());
     let limits = Limits { area: if asked.area == usual.area { of_world.area } else { asked.area }, nodes: if asked.nodes == usual.nodes { of_world.nodes } else { asked.nodes } };
-    let server = Server::start_with(world, Options { limits, ..serve.options }, Extras { tiles: Some(tiles), certificate, ..Default::default() })?;
+    let guests = Guests::new(Host::open(world.clone())?);
+    let server = Server::start_with(world.clone(), Options { limits, ..serve.options }, Extras { tiles: Some(tiles), guests: Some(guests), certificate, ..Default::default() })?;
+    if !is_secure {
+        // a certificate is not made for the address of this computer
+        claim::invite(&world, &server.address());
+    }
     println!("{}", tr!("{world} is served at {address}", world = settings.name, address = server.address()));
     if serve.options.reach == Reach::Network {
         match server.network_address() {

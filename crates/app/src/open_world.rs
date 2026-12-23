@@ -6,13 +6,17 @@ use crate::view::{self, MapView, Spot, LAST_ZOOM};
 use crate::world_styles::WorldStyles;
 use egui::Color32;
 use map::{Fonts, Icons, Style, TileLimits, Tiles};
-use session::{Host, Identity, Session};
-use std::path::Path;
-use std::sync::{Arc, Mutex, PoisonError};
-use store::{Area, Base, Changeset, ChangesetFilter, Counts, Millis, Revision, Settings, World};
+use session::{
+    read_content, About, Address, Asked, Guests, Host, Identity, News, ReadChangesets, ReadContent, Remote, Session, WorldContent, MOST_CHANGESETS, MOST_PLACES_FROM_AFAR,
+};
+use std::collections::BTreeMap;
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use store::{Base, Changeset, Counts, Millis, NewWorld, Revision, RevisionInfo, Settings, World};
 
-/// What its changesets say of a world.
-#[derive(Clone, PartialEq, Debug)]
+/// What the window knows of a world, whatever it shows. Read again each time the world changes.
+#[derive(Clone, PartialEq, Debug, Default)]
 pub struct Content {
     pub is_empty: bool,
     /// Around everything that was ever changed, but for a few far places.
@@ -21,75 +25,95 @@ pub struct Content {
     pub credit: String,
     /// The oldest first.
     pub uploads: Vec<(Revision, Millis)>,
-    /// The latest first.
-    pub changesets: Vec<Changeset>,
+    pub last_upload: Option<RevisionInfo>,
+    pub changesets: Changesets,
     pub counts: Counts,
     /// Bytes.
     pub file_size: u64,
 }
 
 impl Content {
-    pub fn of(world: &World) -> store::Result<Content> {
-        let snapshot = world.read()?;
-        let changesets = snapshot.changesets(&ChangesetFilter::default(), i64::MAX as usize)?;
-        let mut places = [vec![], vec![]];
-        snapshot.shapes(store::Frame { min: [0; 2], max: [u32::MAX; 2] }, ZOOM_OF_LARGE_WORLDS, None, &mut |shape| {
-            for place in shape.parts.iter().flatten() {
-                (0..2).for_each(|axis| places[axis].push(place[axis]));
+    fn take(&mut self, read: WorldContent) {
+        let known = self.revision();
+        self.uploads.extend(read.uploads.into_iter().filter(|upload| upload.0 > known));
+        self.changesets.count = read.changeset_count;
+        self.changesets.keep(read.changesets);
+        (self.is_empty, self.area, self.credit, self.last_upload) = (read.is_empty, read.area, read.credit, read.last_upload);
+        (self.counts, self.file_size) = (read.counts, read.file_size);
+    }
+
+    /// The last upload; 0 in a new world.
+    pub fn revision(&self) -> Revision {
+        self.uploads.last().map_or(0, |upload| upload.0)
+    }
+}
+
+/// The changesets of a world, by their rank: 0 for the oldest one. Only the latest ones are there at first, then those that were looked at.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct Changesets {
+    pub count: u32,
+    read: BTreeMap<u32, Changeset>,
+}
+
+impl Changesets {
+    pub fn keep(&mut self, changesets: impl IntoIterator<Item = (u32, Changeset)>) {
+        for (rank, changeset) in changesets {
+            // two answers may come in another order than their questions
+            if self.read.get(&rank).is_none_or(|known| known.last_change <= changeset.last_change) {
+                self.read.insert(rank, changeset);
             }
-            Ok(())
-        })?;
-        let whole = changesets.iter().filter_map(|changeset| changeset.area).reduce(Area::union).map(view::corners);
-        Ok(Content {
-            uploads: snapshot.revisions()?,
-            is_empty: snapshot.counts()?.nodes == 0,
-            counts: snapshot.counts()?,
-            credit: snapshot.credit()?,
-            file_size: std::fs::metadata(world.path()).map_or(0, |file| file.len()),
-            area: whole.map(|whole| without_far_places(whole, places)),
-            changesets,
-        })
-    }
-}
-
-/// A world with this much to show from so far is large, and may have a ferry line that leaves it by a thousand kilometres.
-const ZOOM_OF_LARGE_WORLDS: u8 = 5;
-const PLACES_OF_LARGE_WORLDS: usize = 1000;
-
-/// The part of `whole` that holds 98 % of the columns and of the rows of the places, and a margin; all of it if they are few.
-fn without_far_places(whole: [Spot; 2], places: [Vec<u32>; 2]) -> [Spot; 2] {
-    let mut area = whole;
-    for (axis, mut places) in places.into_iter().enumerate() {
-        if places.len() < PLACES_OF_LARGE_WORLDS {
-            continue;
         }
-        let last = places.len() - 1;
-        let mut at = |rank: usize| view::from_place(*places.select_nth_unstable(rank).1);
-        let (first, last) = (at(last / 100), at(last - last / 100));
-        let margin = (last - first) * 0.05;
-        area[0][axis] = area[0][axis].max(first - margin);
-        area[1][axis] = area[1][axis].min(last + margin);
     }
-    area
+
+    /// `place`: 0 for the latest one. None: not read yet.
+    pub fn latest(&self, place: u32) -> Option<&Changeset> {
+        self.read.get(&self.count.checked_sub(place + 1)?)
+    }
+
+    pub fn find(&self, id: i64) -> Option<&Changeset> {
+        self.read.values().find(|changeset| changeset.id == id)
+    }
+
+    /// What to ask for when some of these places, or some close to them, were not read yet.
+    pub fn to_read(&self, places: Range<u32>) -> Option<ReadChangesets> {
+        let around = |margin: u32| places.start.saturating_sub(margin)..places.end.saturating_add(margin).min(self.count);
+        let is_missing = |place: &u32| self.latest(*place).is_none();
+        around(CLOSE_PLACES).find(is_missing)?;
+        let (newest, oldest) = (around(PLACES_AHEAD).find(is_missing)?, around(PLACES_AHEAD).rev().find(is_missing)?);
+        let count = (oldest - newest + 1).min(MOST_CHANGESETS);
+        Some(ReadChangesets { first: self.count - newest - count, count })
+    }
 }
+
+/// Changesets are read before they show: as soon as one is missing this close to those that do, and this far around them.
+const CLOSE_PLACES: u32 = 10;
+const PLACES_AHEAD: u32 = 50;
 
 pub struct OpenWorld {
     /// Only while the world closes: its server stops before the file does.
     pub server: Option<server::Server>,
     // before the file, which they hold too
+    /// Those of others who join it. None: it is the world of somebody else.
+    pub guests: Option<Arc<Guests>>,
     /// What the window asks and changes: it speaks for whoever is in front of this computer.
     pub session: Session,
     pub styles: WorldStyles,
     pub tiles: Arc<Tiles>,
     pub world: Arc<World>,
-    _claim: Claim,
+    _claim: Option<Claim>,
+    _scratch: Option<Scratch>,
+    /// `World::id`.
+    pub id: String,
+    /// Where it is, when it is not here.
+    pub afar: Option<Afar>,
     pub name: String,
     pub base: Base,
     /// Where it opens the first time.
     pub first_view: Option<(Spot, f64)>,
     pub content: Content,
-    /// What an upload made of it, until the window takes it.
-    new_content: Arc<Mutex<Option<Content>>>,
+    /// The world changed since it was asked for.
+    is_content_old: bool,
+    reading_content: Asked<WorldContent>,
     /// The upload after which the map is shown; None: as it is now.
     pub past: Option<Revision>,
     pub pictures: Pictures,
@@ -97,9 +121,38 @@ pub struct OpenWorld {
     pub view: Option<MapView>,
 }
 
+/// The computer that has a world this window has joined.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Afar {
+    pub address: Address,
+    /// The name of who is there.
+    pub host: String,
+}
+
+/// Holds the empty world of a guest, for the tools that still read a file instead of asking the session.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new() -> std::io::Result<Scratch> {
+        let folder = std::env::temp_dir().join(format!("landleft-guest-{}", session::scram::new_secret()));
+        std::fs::create_dir(&folder)?;
+        Ok(Scratch(folder))
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 /// The first view chosen in the properties of a world.
 pub fn chosen_view(settings: &Settings) -> Option<(Spot, f64)> {
-    settings.first_view.map(|[zoom, lat, lon]| (view::spot_of(lat, lon), zoom.clamp(0.0, LAST_ZOOM)))
+    view_of(settings.first_view)
+}
+
+fn view_of(first_view: Option<[f64; 3]>) -> Option<(Spot, f64)> {
+    first_view.map(|[zoom, lat, lon]| (view::spot_of(lat, lon), zoom.clamp(0.0, LAST_ZOOM)))
 }
 
 impl OpenWorld {
@@ -111,47 +164,90 @@ impl OpenWorld {
         let open = || -> store::Result<OpenWorld> {
             let world = Arc::new(World::open(path)?);
             let settings = world.read()?.settings()?;
-            let content = Content::of(&world)?;
-            let session = Host::open(world.clone())?.join(Identity::Here, {
+            let mut content = Content::default();
+            content.take(read_content(&world, 0)?);
+            let host = Host::open(world.clone())?;
+            let session = host.join(Identity::Here, {
                 let ctx = ctx.clone();
                 move || ctx.request_repaint()
             });
             // tests leave the user's own alone
-            let limits = TileLimits { file: if cfg!(test) { None } else { crate::command::tile_file() }, ..Default::default() };
-            let tiles = Arc::new(Tiles::with(world.clone(), None, Fonts::usual(), Icons::default(), limits)?);
-            let styles = WorldStyles::open(&world, &tiles, ctx)?;
-            let new_content: Arc<Mutex<Option<Content>>> = Arc::default();
-            tiles.on_change({
-                let (world, new_content, ctx) = (world.clone(), new_content.clone(), ctx.clone());
-                move |_| {
-                    match Content::of(&world) {
-                        Ok(content) => *new_content.lock().unwrap_or_else(PoisonError::into_inner) = Some(content),
-                        Err(e) => log::error!("reading what the world contains: {e}"),
-                    }
-                    ctx.request_repaint();
-                    true
-                }
-            });
-            let ctx = ctx.clone();
-            tiles.on_picture(move || ctx.request_repaint());
-            let first_view = chosen_view(&settings);
-            let (name, base) = (settings.name, settings.base);
-            Ok(OpenWorld { server: None, session: Session::Here(session), styles, tiles, _claim: claim, world, name, base, first_view, content, new_content, past: None, pictures: Pictures::default(), view: None })
+            let tile_file = if cfg!(test) { None } else { crate::command::tile_file() };
+            let mut opened = OpenWorld::around(world, Session::Here(session), tile_file, content, ctx)?;
+            host.follow(&opened.tiles);
+            opened.guests = Some(Guests::new(host));
+            opened._claim = Some(claim);
+            opened.first_view = chosen_view(&settings);
+            (opened.name, opened.base) = (settings.name, settings.base);
+            Ok(opened)
         };
         open().map_err(|e| in_words(e, path))
     }
 
-    pub fn show_past(&mut self, revision: Option<Revision>) -> store::Result<()> {
-        self.tiles.show_at(revision)?;
-        self.past = revision;
-        Ok(())
+    /// The world of a host, once its session has let this window in.
+    pub fn joined(session: Remote, address: Address, about: About, ctx: &egui::Context) -> Result<OpenWorld, String> {
+        let scratch = Scratch::new().map_err(|e| format!("{}: {e}", std::env::temp_dir().display()))?;
+        let path = scratch.0.join("empty.landleft");
+        let world = World::create(&path, &NewWorld { name: &about.name, base: about.base, owner: "landleft" }).map_err(|e| e.to_string())?;
+        let mut opened = OpenWorld::around(Arc::new(world), Session::Afar(session), None, Content::default(), ctx).map_err(|e| e.to_string())?;
+        opened._scratch = Some(scratch);
+        opened.is_content_old = true;
+        let host: String = if about.host.is_empty() { i18n::tr!("the host").into() } else { about.host };
+        opened.afar = Some(Afar { address, host });
+        opened.first_view = view_of(about.first_view);
+        (opened.id, opened.name, opened.base) = (about.id, about.name, about.base);
+        Ok(opened)
+    }
+
+    fn around(world: Arc<World>, session: Session, tile_file: Option<PathBuf>, content: Content, ctx: &egui::Context) -> store::Result<OpenWorld> {
+        let limits = TileLimits { file: tile_file, ..Default::default() };
+        let tiles = Arc::new(Tiles::with(world.clone(), None, Fonts::usual(), Icons::default(), limits)?);
+        let styles = WorldStyles::open(&world, &tiles, ctx)?;
+        let ctx = ctx.clone();
+        tiles.on_picture(move || ctx.request_repaint());
+        Ok(OpenWorld {
+            server: None,
+            guests: None,
+            session,
+            styles,
+            tiles,
+            _claim: None,
+            _scratch: None,
+            id: world.id().to_string(),
+            afar: None,
+            name: String::new(),
+            base: Base::Ocean,
+            first_view: None,
+            world,
+            content,
+            is_content_old: false,
+            reading_content: Asked::default(),
+            past: None,
+            pictures: Pictures::default(),
+            view: None,
+        })
+    }
+
+    pub fn on_news(&mut self, news: &News) {
+        self.is_content_old |= matches!(news, News::WorldChanged(_) | News::StartAgain);
     }
 
     /// To be called at each frame.
     pub fn follow_changes(&mut self) {
-        if let Some(content) = self.new_content.lock().unwrap_or_else(PoisonError::into_inner).take() {
-            self.content = content;
+        match self.reading_content.finished() {
+            Some(Ok(read)) => self.content.take(read),
+            Some(Err(e)) => log::error!("reading what the world contains: {e}"),
+            None => {}
         }
+        if self.is_content_old && !self.reading_content.is_running() {
+            self.is_content_old = false;
+            self.reading_content = self.session.ask(ReadContent { known: self.content.revision() });
+        }
+    }
+
+    /// To ask of an outline.
+    pub fn most_places(&self) -> u32 {
+        if self.session.here().is_some() { u32::MAX } else { MOST_PLACES_FROM_AFAR }
     }
 
     /// Under the pictures, where nothing is drawn yet.
@@ -173,7 +269,7 @@ impl OpenWorld {
 
     /// Everything the window shows is there and up to date.
     pub fn is_settled(&self) -> bool {
-        self.view.is_some() && !self.pictures.is_busy()
+        self.view.is_some() && !self.pictures.is_busy() && !self.is_content_old && !self.reading_content.is_running()
     }
 }
 
@@ -207,7 +303,7 @@ impl LeftViews {
 
     pub fn remember(&mut self, world: &OpenWorld) {
         if let Some(view) = &world.view {
-            self.set(world.world.id(), view.center, view.zoom);
+            self.set(&world.id, view.center, view.zoom);
         }
     }
 
@@ -242,6 +338,7 @@ impl LeftViews {
 mod tests {
     use super::*;
     use egui::{Pos2, Rect, Vec2};
+    use store::Area;
 
     #[test]
     fn worlds_are_found_where_they_were_left() {
@@ -268,13 +365,21 @@ mod tests {
     }
 
     #[test]
-    fn a_ferry_does_not_move_the_first_view() {
-        let whole = [[0.4, 0.2], [0.9, 0.8]];
-        let place = |spot: f64| (spot * 4_294_967_296.0) as u32;
-        let places = |count: usize| vec![place(0.9); 5].into_iter().chain((0..count).map(|i| place(0.5 + 0.1 * i as f64 / count as f64))).collect::<Vec<u32>>();
-        let area = without_far_places(whole, [places(2000), places(20)]);
-        assert!((0.49..0.5).contains(&area[0][0]) && (0.6..0.61).contains(&area[1][0]), "{area:?}");
-        assert_eq!((area[0][1], area[1][1]), (0.2, 0.8), "too few to tell");
+    fn changesets_are_read_where_they_are_looked_at() {
+        let changeset = |id: i64, last_change| Changeset { id, user: 1, user_name: String::new(), opened: 0, closed: None, last_change, tags: vec![], created: 0, modified: 0, deleted: 0, area: None };
+        let mut changesets = Changesets { count: 1000, ..Default::default() };
+        changesets.keep((970..1000).map(|rank| (rank, changeset(rank as i64 + 1, 5))));
+        assert_eq!((changesets.latest(0).unwrap().id, changesets.latest(29).unwrap().id, changesets.latest(30).is_none()), (1000, 971, true));
+        assert_eq!(changesets.to_read(0..15), None, "none is close");
+        // places 30 to 74
+        assert_eq!(changesets.to_read(5..25), Some(ReadChangesets { first: 925, count: 45 }));
+        changesets.keep((925..970).map(|rank| (rank, changeset(rank as i64 + 1, 5))));
+        assert_eq!(changesets.to_read(5..25), None);
+        assert_eq!(changesets.to_read(990..1000), Some(ReadChangesets { first: 0, count: 60 }));
+        assert_eq!(Changesets::default().to_read(0..15), None);
+        // an answer that comes late
+        changesets.keep([(999, changeset(1000, 4))]);
+        assert_eq!(changesets.latest(0).unwrap().last_change, 5);
     }
 
     #[test]
@@ -292,15 +397,20 @@ mod tests {
         std::fs::write(&file, "<osm version='0.6'><node id='1' version='1' lat='1' lon='1'/><node id='2' version='1' lat='2' lon='3'/></osm>").unwrap();
 
         let mut world = open(&path).unwrap();
-        assert_eq!((world.name.as_str(), &world.content), ("Bréval", &Content { is_empty: true, area: None, credit: String::new(), uploads: vec![], changesets: vec![], counts: Counts::default(), file_size: world.content.file_size }));
+        assert_eq!((world.name.as_str(), &world.content), ("Bréval", &Content { is_empty: true, area: None, credit: String::new(), file_size: world.content.file_size, ..Default::default() }));
         world.view = Some(MapView::whole_world(Rect::from_min_size(Pos2::ZERO, Vec2::new(1224.0, 846.0))));
         world.world.import(&file, 1, &mut |_, _| true).unwrap();
         world.tiles.world_changed().unwrap();
-        world.follow_changes();
+        world.session.news().iter().for_each(|news| world.on_news(news));
+        assert!(!world.is_settled());
+        while world.content.uploads.is_empty() {
+            world.follow_changes();
+            std::thread::yield_now();
+        }
         world.show_all();
         let area = Area { min_lat: 10_000_000, min_lon: 10_000_000, max_lat: 20_000_000, max_lon: 30_000_000 };
         let content = &world.content;
-        assert_eq!((content.is_empty, content.area, content.uploads.len(), content.changesets.len(), content.counts.nodes), (false, Some(view::corners(area)), 1, 1, 2));
+        assert_eq!((content.is_empty, content.area, content.uploads.len(), content.changesets.latest(0).is_some(), content.counts.nodes), (false, Some(view::corners(area)), 1, true, 2));
         assert!(content.credit.contains("OpenStreetMap"));
         assert!(world.view.unwrap().zoom > 7.0);
         drop(world);

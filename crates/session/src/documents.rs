@@ -1,18 +1,32 @@
 //! The live documents a window has open, whoever holds them: it is given the news, and gives back what to say.
 
 use crate::content::LiveNote;
-use crate::copy::{LiveCopy, Unsent};
-use crate::live::{DocumentKey, News, Say};
+use crate::copy::{LiveCopy, ReadCopy, Unsent};
+use crate::live::{DocumentKey, News, Opened, Say};
 use crate::right::Refusal;
 use i18n::tr;
 use std::collections::BTreeMap;
+use std::sync::mpsc::{channel, Receiver, TryRecvError};
 
 /// Documents that are not shown any more, but have steps to undo.
 const MOST_KEPT: usize = 64;
 
+/// Bytes of a document that are read in a millisecond or two. A longer one is read on another thread: 200 KB take 10 to 20 ms, longer than a
+/// frame.
+const QUICKLY_READ: usize = 16 << 10;
+
+/// A long document being read.
+struct Reading {
+    opened: Opened,
+    read: Receiver<Option<ReadCopy>>,
+    /// What came about it meanwhile.
+    late: Vec<News>,
+}
+
 #[derive(Default)]
 struct Slot {
     copy: Option<LiveCopy>,
+    reading: Option<Reading>,
     /// Asked for, and not there yet.
     is_opening: bool,
     failure: Option<Refusal>,
@@ -48,6 +62,7 @@ impl Documents {
     /// To be called at each frame while the document is shown. None until it is there, a frame or two later, or if it cannot be: see
     /// `failure`.
     pub fn open(&mut self, document: &DocumentKey) -> Option<&mut LiveCopy> {
+        self.finish_reading(document);
         let slot = self.slots.entry(document.clone()).or_default();
         slot.is_shown = true;
         if slot.copy.is_none() && !slot.is_opening && slot.failure.is_none() {
@@ -76,14 +91,18 @@ impl Documents {
             News::Opened { document, opened } => {
                 // no longer wanted
                 let slot = self.slots.get_mut(&document)?;
-                slot.is_opening = false;
+                (slot.is_opening, slot.reading) = (false, None);
                 match opened {
+                    Ok(opened) if slot.copy.as_mut().is_some_and(|copy| copy.go_on(&opened)) => {}
+                    Ok(opened) if opened.state.len() > QUICKLY_READ => {
+                        let (sender, read) = channel();
+                        let to_read = opened.clone();
+                        std::thread::spawn(move || drop(sender.send(ReadCopy::new(&to_read))));
+                        (slot.is_opening, slot.reading) = (true, Some(Reading { opened, read, late: Vec::new() }));
+                    }
                     Ok(opened) => {
-                        if !slot.copy.as_mut().is_some_and(|copy| copy.go_on(&opened)) {
-                            let copy = LiveCopy::new(document.clone(), &opened);
-                            slot.failure = copy.is_none().then(|| Refusal::Failed(tr!("an unexpected error").into()));
-                            self.unsent.extend(std::mem::replace(&mut slot.copy, copy).iter().flat_map(LiveCopy::unsent));
-                        }
+                        let read = ReadCopy::new(&opened);
+                        self.begin(&document, &opened, read);
                     }
                     Err(because) => {
                         slot.failure = Some(because);
@@ -91,6 +110,12 @@ impl Documents {
                     }
                 }
                 self.count_steps();
+                None
+            }
+            News::Changed { ref document, number, .. } | News::Cursor { ref document, number, .. } if self.reading(document, number).is_some() => {
+                if let Some(reading) = self.reading(document, number) {
+                    reading.late.push(news.clone());
+                }
                 None
             }
             News::Changed { document, number, update } => {
@@ -129,13 +154,47 @@ impl Documents {
         }
     }
 
+    /// The new copy of a document, in place of the one before.
+    fn begin(&mut self, document: &DocumentKey, opened: &Opened, read: Option<ReadCopy>) {
+        let Some(slot) = self.slots.get_mut(document) else { return };
+        let copy = read.and_then(|read| LiveCopy::new(document.clone(), opened, read));
+        slot.failure = copy.is_none().then(|| Refusal::Failed(tr!("an unexpected error").into()));
+        self.unsent.extend(std::mem::replace(&mut slot.copy, copy).iter().flat_map(LiveCopy::unsent));
+    }
+
+    /// Whether a long document is being read: the window must draw itself again soon, nobody else will wake it.
+    pub fn is_reading(&self) -> bool {
+        self.slots.values().any(|slot| slot.reading.is_some())
+    }
+
+    fn reading(&mut self, document: &DocumentKey, number: u64) -> Option<&mut Reading> {
+        self.slots.get_mut(document)?.reading.as_mut().filter(|reading| reading.opened.number == number)
+    }
+
+    fn finish_reading(&mut self, document: &DocumentKey) {
+        let Some(slot) = self.slots.get_mut(document) else { return };
+        let read = match slot.reading.as_ref().map(|reading| reading.read.try_recv()) {
+            None | Some(Err(TryRecvError::Empty)) => return,
+            Some(Ok(read)) => read,
+            // a panic, which has already been written to the log
+            Some(Err(TryRecvError::Disconnected)) => None,
+        };
+        let Some(Reading { opened, late, .. }) = slot.reading.take() else { return };
+        slot.is_opening = false;
+        self.begin(document, &opened, read);
+        self.count_steps();
+        for news in late {
+            self.came(news);
+        }
+    }
+
     fn copy_of(&mut self, document: &DocumentKey, number: u64) -> Option<&mut LiveCopy> {
         self.slots.get_mut(document)?.copy.as_mut().filter(|copy| copy.number() == number)
     }
 
     fn open_again(&mut self, document: &DocumentKey) {
         let Some(slot) = self.slots.get_mut(document) else { return };
-        slot.is_opening = true;
+        (slot.is_opening, slot.reading) = (true, None);
         self.outgoing.push(Say::Open { document: document.clone(), again: slot.copy.as_ref().and_then(LiveCopy::again) });
     }
 
@@ -148,6 +207,9 @@ impl Documents {
 
     /// What to say to the host, once at the end of each frame, and before the world closes.
     pub fn outgoing(&mut self) -> Vec<Say> {
+        // also those that are no longer shown
+        let read: Vec<DocumentKey> = self.slots.iter().filter(|(_, slot)| slot.reading.is_some()).map(|(document, _)| document.clone()).collect();
+        read.iter().for_each(|document| self.finish_reading(document));
         self.count_steps();
         if self.slots.values().filter(|slot| !slot.is_shown).count() > MOST_KEPT {
             // the one with the oldest step; one at each frame is enough

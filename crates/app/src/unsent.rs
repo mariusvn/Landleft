@@ -131,6 +131,10 @@ impl App {
     }
 
     fn unsent_frame(&mut self, ctx: &Context) {
+        if self.live.is_reading() {
+            // it is there a few milliseconds later, and nothing else says so
+            ctx.request_repaint();
+        }
         match self.tools.unsent.saving.finished() {
             Some(Ok(path)) => {
                 let state = &mut self.tools.unsent;

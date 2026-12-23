@@ -4,15 +4,17 @@
 //! Bytes come from anybody: whatever they are, reading them gives a value or `Rubbish`, never a panic, and takes no more memory
 //! than what really came.
 
+use crate::about::About;
 use crate::failures::WrongPassword;
 use crate::live::{Again, Cursor, DocumentKey, Myself, News, Opened, Present, Say, Shared, Spot};
 use crate::lore::{Lore, LoreText};
 use crate::password::{NewPassword, PasswordOffer};
 use crate::right::Refusal;
-use map::{Image, Style};
+use map::{Image, Style, WorldChange};
 use std::sync::Arc;
 use store::{
-    ChronicleEntry, LoreDate, LoreDocument, LoreFound, LoreHit, LoreNote, LoreNoteDetails, LoreProperty, LoreThing, LoreVersion, RemovedLore, Right, Rights, Role, SavedView, Sights,
+    Area, Base, Changeset, ChronicleEntry, Counts, Frame, Geometry, Kind, Left, LeftBecause, LoreDate, LoreDocument, LoreFound, LoreHit, LoreNote, LoreNoteDetails, LoreProperty, LoreThing, LoreVersion,
+    Redrawn, RemovedLore, RestorePoint, RevisionInfo, Right, Rights, Role, SavedView, Shape, Sights,
 };
 
 /// Bytes that say nothing.
@@ -311,10 +313,11 @@ wire!(enum News {
     8 People(present),
     9 StartAgain,
     10 Account(account),
+    11 WorldChanged(change),
 });
-wire!(enum Shared { 0 LoreNotes, 1 LoreNote(note), 2 LoreDocuments(note), 3 SavedViews, 4 Accounts });
+wire!(enum Shared { 0 LoreNotes, 1 LoreNote(note), 2 LoreDocuments(note), 3 SavedViews, 4 Accounts, 5 RestorePoints });
 wire!(struct Myself { name, role, rights, is_disabled, owner });
-wire!(struct Present { window, user, name, is_host });
+wire!(struct Present { window, user, name, is_host, is_away });
 
 // ---------------- passwords ----------------
 
@@ -354,8 +357,23 @@ impl Wire for Rights {
 }
 wire!(enum Right { 0 Map, 1 Lore, 2 Styles, 3 History, 4 Ownership });
 wire!(enum Refusal { 0 NotAllowed { right, owner }, 1 NotFromAfar, 2 NoAccount, 3 WrongPassword(why), 4 Expired, 5 Failed(what) });
+wire!(enum Kind { 0 Node, 1 Way, 2 Relation });
+wire!(enum Geometry { 0 Point, 1 Line, 2 Area });
+wire!(struct Shape { kind, id, geometry, tags, models, parts });
+wire!(struct Area { min_lat, min_lon, max_lat, max_lon });
+wire!(struct Frame { min, max });
+wire!(struct Redrawn { frame, first_zoom, last_zoom });
+wire!(struct WorldChange { revision, areas });
+wire!(struct Counts { nodes, ways, relations });
+wire!(struct RevisionInfo { at, changeset, user, user_name });
+wire!(struct Changeset { id, user, user_name, opened, closed, last_change, tags, created, modified, deleted, area });
+wire!(struct RestorePoint { id, name, revision, at });
+wire!(struct Left { kind, id, tags, because, by, at });
+wire!(enum LeftBecause { 0 EditedSince, 1 StillUsed, 2 PartsMissing });
 wire!(struct SavedView { name, zoom, lat, lon });
 wire!(struct Sights { densest, coast, crossing });
+wire!(enum Base { 0 Ocean, 1 Land });
+wire!(struct About { id, name, base, first_view, host });
 
 /// As the text it is in the world file.
 impl Wire for Style {
@@ -445,8 +463,9 @@ mod tests {
             News::Cursor { document: DocumentKey::Text(3), number: 1, cursor: Cursor { window: 2, name: "Zoé".into(), spot } },
             News::Note(note.clone()),
             News::ReadAgain(Shared::LoreDocuments(None)),
-            News::People(vec![Present { window: 1, user: 1, name: "Zoé".into(), is_host: true }]),
+            News::People(vec![Present { window: 1, user: 1, name: "Zoé".into(), is_host: true, is_away: false }]),
             News::StartAgain,
+            News::WorldChanged(WorldChange { revision: 9, areas: Some(vec![Redrawn { frame: Frame { min: [1, 2], max: [3, 4] }, first_zoom: 14, last_zoom: 20 }]) }),
             News::Account(Myself { name: "Zoé".into(), role: Role::Editor, rights: Rights::NEW, is_disabled: false, owner: "mvan".into() }),
         ]);
         check(PasswordOffer { number: "7".into(), host_key: [1; 32], salt: Some([2; 16]) });

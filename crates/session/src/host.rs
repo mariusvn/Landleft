@@ -6,7 +6,7 @@ use crate::right::{may, Refusal};
 use crate::windows::Windows;
 use crate::lock;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 use store::{Base, Edit, Right, Role, User, World};
 
@@ -156,8 +156,11 @@ impl Accounts {
     fn tell_people(&self) {
         let people = {
             let users = lock(&self.users);
-            let present = |person: Person| person.account(&users).map(|user| Present { window: person.window, user: user.id, name: user.name.clone(), is_host: person.identity == Identity::Here });
-            self.windows.people().into_iter().filter_map(present).collect()
+            let present = |(person, is_away): (Person, bool)| {
+                let user = person.account(&users)?;
+                Some(Present { window: person.window, user: user.id, name: user.name.clone(), is_host: person.identity == Identity::Here, is_away })
+            };
+            self.windows.present().into_iter().filter_map(present).collect()
         };
         self.windows.tell_all(News::People(people));
     }
@@ -167,6 +170,8 @@ impl Accounts {
 pub struct Host {
     pub(crate) world: Arc<World>,
     pub(crate) base: Base,
+    /// Those of the window and of the server, see `Host::follow`.
+    pub(crate) tiles: OnceLock<Weak<map::Tiles>>,
     accounts: Arc<Accounts>,
     windows: Arc<Windows>,
     next_window: AtomicU64,
@@ -182,7 +187,7 @@ impl Host {
         let windows = Arc::new(Windows::default());
         let accounts = Arc::new(Accounts { users, reading: Mutex::default(), looked_at: Mutex::new(Instant::now()), windows: windows.clone() });
         let keeper = Keeper::new(world.clone(), accounts.clone(), windows.clone());
-        Ok(Arc::new(Host { world, base, accounts, windows, next_window: AtomicU64::new(1), keeper, passwords: Passwords::new() }))
+        Ok(Arc::new(Host { world, base, tiles: OnceLock::new(), accounts, windows, next_window: AtomicU64::new(1), keeper, passwords: Passwords::new() }))
     }
 
     /// `wake`: called from another thread each time an answer or news are there. It must not wait.
@@ -199,6 +204,13 @@ impl Host {
         self.keeper.left(person.window);
         self.windows.remove(person.window);
         self.accounts.tell_people();
+    }
+
+    /// Their line was cut, or has come back.
+    pub(crate) fn set_away(&self, person: &Person, is_away: bool) {
+        if self.windows.set_away(person.window, is_away) {
+            self.accounts.tell_people();
+        }
     }
 
     pub(crate) fn say(&self, person: &Person, say: Say) {

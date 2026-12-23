@@ -2,41 +2,21 @@
 
 use egui::{Pos2, Rect, Vec2};
 use map::TILE;
-use store::Area;
+use session::geometry::{to_mercator, EQUATOR_METRES};
+
+pub use session::geometry::{corners, from_place, lat_lon};
 
 /// A place on the square of the web map, from 0 to 1 starting at its north-west corner.
 pub type Spot = [f64; 2];
 
 pub const LAST_ZOOM: f64 = 22.0;
-/// Closer, pictures are only enlarged.
-const LAST_LEVEL: f64 = store::LAST_ZOOM as f64;
 /// As in rosm, a notch of the wheel or a press of `+` is half a level.
 const STEPS_PER_LEVEL: f64 = 2.0;
 /// How close a world of a single house is shown when it is opened.
 const LAST_ZOOM_OF_FIT: f64 = 18.0;
-const EQUATOR_METRES: f64 = std::f64::consts::TAU * osm::EARTH_RADIUS_METRES;
-
-fn to_mercator(spot: Spot) -> [f64; 2] {
-    [(spot[0] - 0.5) * EQUATOR_METRES, (0.5 - spot[1]) * EQUATOR_METRES]
-}
-
-/// From a column or a row of a `store::Place`.
-pub fn from_place(axis: u32) -> f64 {
-    axis as f64 / 4_294_967_296.0
-}
 
 pub fn spot_of(lat: f64, lon: f64) -> Spot {
     store::project((lat * store::DEGREE) as i32, (lon * store::DEGREE) as i32).map(from_place)
-}
-
-pub fn lat_lon(spot: Spot) -> (f64, f64) {
-    osm::mercator_to_latlon(to_mercator(spot))
-}
-
-/// North-west and south-east corners.
-pub fn corners(area: Area) -> [Spot; 2] {
-    let corner = |lat, lon| store::project(lat, lon).map(from_place);
-    [corner(area.max_lat, area.min_lon), corner(area.min_lat, area.max_lon)]
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -118,7 +98,7 @@ impl MapView {
 
     /// The level whose pictures are the nearest to their own size.
     pub fn level(&self) -> u8 {
-        self.zoom.round().min(LAST_LEVEL) as u8
+        session::level_of(self.zoom)
     }
 
     /// Those that show, or are less than `margin` points away, when the world is cut in `per_side` × `per_side` squares.
@@ -149,6 +129,7 @@ impl MapView {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use store::Area;
 
     fn view(zoom: f64) -> MapView {
         MapView { center: spot_of(43.41, 3.7), zoom, rect: Rect::from_min_size(Pos2::new(36.0, 90.0), Vec2::new(1224.0, 846.0)) }

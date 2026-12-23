@@ -1,7 +1,9 @@
 //! The window: menus, toolbar, mode palette, panels, map and status bar.
 
 use crate::action::Action;
+use crate::connection::place_text;
 use crate::job::{Done, Job, Task};
+use crate::join::address_of;
 use crate::open_world::{first_view, LeftViews, OpenWorld};
 use crate::panels::{self, Layout};
 use crate::serving::Leaving;
@@ -150,12 +152,23 @@ impl App {
         tool::ALL.iter().for_each(|tool| (tool.restore)(self, storage));
     }
 
+    /// A world is being opened, filled or joined.
+    pub fn is_opening(&self) -> bool {
+        self.job.is_some() || self.tools.join.is_joining()
+    }
+
     /// Why an action cannot be run now.
     pub fn unavailable(&self, action: Action) -> Option<&'static str> {
         use Action::*;
         if !action.is_built() {
             Some(tr!("Not available yet"))
-        } else if self.job.is_some() && matches!(action, NewWorld | OpenWorld | Import | CloseWorld) {
+        } else if self.is_guest() && action.is_for_host() {
+            Some(tr!("This is only possible on the computer that has the world"))
+        } else if self.is_guest() && action.needs_the_file() {
+            Some(tr!("Not available yet"))
+        } else if action == ChangePassword && self.line_refusal().is_some() {
+            self.line_refusal()
+        } else if self.is_opening() && matches!(action, NewWorld | OpenWorld | Import | CloseWorld) {
             Some(tr!("Another world is being opened"))
         } else if self.world.is_none() && matches!(action, CloseWorld | ZoomIn | ZoomOut | ZoomWorld) {
             Some(tr!("Open a world first"))
@@ -230,6 +243,9 @@ impl App {
 
     /// A world, or a file to make one from: from a dialog, the command line, the recent ones or dropped on the window.
     pub fn open_file(&mut self, ctx: &egui::Context, path: &Path) {
+        if let Some(address) = address_of(path) {
+            return self.join(ctx, address);
+        }
         if let Some(reason) = self.unavailable(Action::OpenWorld) {
             self.status = Some((reason.into(), false));
             return;
@@ -245,7 +261,7 @@ impl App {
 
     /// Into the open world if it is empty, else into a new one.
     fn import(&mut self, ctx: &egui::Context, file: &Path) {
-        let empty = self.world.as_ref().filter(|world| world.content.is_empty).map(|world| world.world.path().to_path_buf());
+        let empty = self.world.as_ref().filter(|world| world.content.is_empty && world.afar.is_none()).map(|world| world.world.path().to_path_buf());
         let name = file.file_name().unwrap_or_default().to_string_lossy();
         if let Some(path) = empty.or_else(|| ask_new_world(name.split('.').next().unwrap_or_default())) {
             self.start(ctx, Task::Import(file.into()), path);
@@ -287,19 +303,7 @@ impl App {
         let Some(result) = self.job.as_mut().and_then(|job| job.finished(ctx)) else { return };
         let Some(job) = self.job.take() else { return };
         match result {
-            Ok(Done { mut world, message }) => {
-                self.close_world(ctx);
-                let left_at = self.asked_view.take().or_else(|| self.left_views.of(world.world.id())).or(world.first_view);
-                world.view = Some(first_view(self.map_rect, left_at, world.content.area));
-                splash::remember(&mut self.recent_worlds, &job.path, splash::unix_now());
-                ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!("landleft — {}", world.name)));
-                self.world = Some(world);
-                tool::ALL.iter().for_each(|tool| (tool.on_world)(self, ctx));
-                self.welcome = None;
-                if let Some(message) = message {
-                    self.status = Some((message, false));
-                }
-            }
+            Ok(Done { world, message }) => self.show_world(ctx, world, &job.path, message),
             Err(message) => {
                 // the empty world that was to be filled
                 if job.is_import && self.world.is_none() && job.path.exists() {
@@ -307,6 +311,21 @@ impl App {
                 }
                 self.status = Some((message, !job.is_cancelled()));
             }
+        }
+    }
+
+    /// In place of the one there was. `path`: its file, or its address.
+    pub fn show_world(&mut self, ctx: &egui::Context, mut world: OpenWorld, path: &Path, message: Option<String>) {
+        self.close_world(ctx);
+        let left_at = self.asked_view.take().or_else(|| self.left_views.of(&world.id)).or(world.first_view);
+        world.view = Some(first_view(self.map_rect, left_at, world.content.area));
+        splash::remember(&mut self.recent_worlds, path, splash::unix_now());
+        ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!("landleft — {}", world.name)));
+        self.world = Some(world);
+        tool::ALL.iter().for_each(|tool| (tool.on_world)(self, ctx));
+        self.welcome = None;
+        if let Some(message) = message {
+            self.status = Some((message, false));
         }
     }
 
@@ -338,11 +357,13 @@ impl App {
 
     /// Lines of a menu; a separator between the groups.
     pub fn menu_groups(&mut self, ui: &mut Ui, groups: &[&[Action]]) {
-        for (i, group) in groups.iter().enumerate() {
+        let is_guest = self.is_guest();
+        let is_shown = |action: &&Action| !(is_guest && action.is_for_host());
+        for (i, group) in groups.iter().filter(|group| group.iter().any(|action| is_shown(&action))).enumerate() {
             if i > 0 {
                 ui.separator();
             }
-            for &action in *group {
+            for &action in group.iter().filter(is_shown) {
                 self.menu_action(ui, action);
             }
         }
@@ -372,7 +393,10 @@ impl App {
         ui.add_enabled_ui(!self.recent_worlds.is_empty(), |ui| {
             ui.menu_button((bars::menu_icon(None), tr!("Open Recent")), |ui| {
                 for recent in self.recent_worlds.clone() {
-                    let name = recent.path.file_stem().unwrap_or_default().to_string_lossy();
+                    let name = match address_of(&recent.path) {
+                        Some(address) => self.tools.join.logins.of(address).map_or_else(|| address.to_string(), |login| place_text(&login.name, &login.host)),
+                        None => recent.path.file_stem().unwrap_or_default().to_string_lossy().into_owned(),
+                    };
                     if bars::menu_line(ui, None, &name, String::new(), true, false).on_hover_text(recent.path.display().to_string()).clicked() {
                         self.open_file(&ui.ctx().clone(), &recent.path);
                     }
@@ -425,11 +449,13 @@ impl App {
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 1.0;
             let groups: [&[Action]; 5] = [&[OpenWorld, ToggleServer, ConnectEditor], &[Undo, Redo], &[ZoomWorld, FollowEdits], &[Search, CheckProblems], &[Export]];
-            for (i, group) in groups.into_iter().enumerate() {
+            let is_guest = self.is_guest();
+            let is_shown = |action: &&Action| !(is_guest && action.is_for_host());
+            for (i, group) in groups.into_iter().filter(|group| group.iter().any(|action| is_shown(&action))).enumerate() {
                 if i > 0 {
                     bars::group_separator(ui);
                 }
-                for &action in group {
+                for &action in group.iter().filter(is_shown) {
                     let is_on = action == FollowEdits && self.tools.follow.is_on || action == ToggleServer && self.tools.serving.is_on();
                     self.tool_button(ui, action, is_on);
                     if action == CheckProblems && self.world.is_some() && self.problem_count() > 0 {
@@ -444,6 +470,8 @@ impl App {
                 }
                 ui.add_space(9.0);
                 self.style_bar(ui);
+                ui.add_space(9.0);
+                self.connection_light(ui);
             });
         });
     }
@@ -473,7 +501,9 @@ impl App {
             cells.cell(ui, width, None, &text, theme::STATUS_TEXT, None);
         }
         let opens_dialog = self.world.is_some().then_some(tr!("Address, and who is connected"));
-        if cells.cell(ui, 149.0, Some(icons::icon!("cloud-sync")), &self.server_cell_text(), if self.is_open_to_network() { theme::WARN } else { theme::STATUS_TEXT }, opens_dialog).clicked() {
+        if let Some(afar) = self.world.as_ref().and_then(|world| world.afar.as_ref()) {
+            cells.cell(ui, 149.0, Some(icons::icon!("cloud-sync")), &tr!("Host: {name}", name = afar.host), theme::STATUS_TEXT, None);
+        } else if cells.cell(ui, 149.0, Some(icons::icon!("cloud-sync")), &self.server_cell_text(), if self.is_open_to_network() { theme::WARN } else { theme::STATUS_TEXT }, opens_dialog).clicked() {
             self.pending.push(Action::ServerSettings);
         }
         let tiles = match &self.world {
@@ -554,7 +584,7 @@ impl App {
                 return;
             }
             (None, None) => (tr!("No world open"), &[Action::NewWorld, Action::OpenWorld]),
-            (None, Some(world)) if world.content.is_empty => (tr!("Nothing here yet"), &[Action::ConnectEditor]),
+            (None, Some(world)) if world.content.is_empty && world.afar.is_none() => (tr!("Nothing here yet"), &[Action::ConnectEditor]),
             _ => return,
         };
         let clicked = self.card(ui, text, |ui| {
@@ -645,6 +675,7 @@ impl eframe::App for App {
     /// Before each frame, and also while the window is hidden.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.follow_tray(ctx);
+        self.follow_connection(ctx);
     }
 
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
@@ -665,6 +696,7 @@ impl eframe::App for App {
             let arrangement = format!("{:?}", self.layout);
             ui::panels::docks(self, ui, &arrangement);
         }
+        self.connection_band(ui);
         egui::CentralPanel::default().frame(egui::Frame::NONE).show_inside(ui, |ui| self.centre(ui));
         ui::panels::drop_overlay(self, &ctx);
         // after the map: a world that arrives knows the size it gets
@@ -685,7 +717,7 @@ impl eframe::App for App {
         tool::ALL.iter().for_each(|tool| (tool.frame)(self, &ctx));
         welcome::show(self, &ctx);
         // those of the command line are for the world that is being opened
-        if !self.pending.is_empty() && !(self.is_automated() && self.job.is_some()) {
+        if !self.pending.is_empty() && !(self.is_automated() && self.is_opening()) {
             for action in std::mem::take(&mut self.pending) {
                 self.run(&ctx, action);
             }
@@ -702,7 +734,8 @@ impl eframe::App for App {
 
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         // it plays on the world of the command line, not while it is being opened
-        if let Some(script) = self.script.as_mut().filter(|_| self.job.is_none()) {
+        let is_opening = self.is_opening();
+        if let Some(script) = self.script.as_mut().filter(|_| !is_opening) {
             script.feed(raw);
             ctx.request_repaint();
         }

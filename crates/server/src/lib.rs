@@ -186,6 +186,8 @@ pub struct Server {
     /// With `Reach::Internet`.
     doorman: Option<Doorman>,
     shared: Arc<Shared>,
+    /// See `stop_for_now`.
+    comes_back: bool,
     /// All three are taken by `stop`.
     ask_to_stop: Option<oneshot::Sender<()>>,
     serving: Option<JoinHandle<std::io::Result<()>>>,
@@ -246,7 +248,7 @@ impl Server {
         };
         let asks_router = options.reach == Reach::Internet && (!is_kept_local || router.is_some());
         let doorman = asks_router.then(|| Doorman::new(local_ip().map(|ip| SocketAddr::new(ip, port)), router));
-        Ok(Server { port, doorman, shared, ask_to_stop: Some(ask_to_stop), serving: Some(serving), runtime: Some(runtime) })
+        Ok(Server { port, doorman, shared, comes_back: false, ask_to_stop: Some(ask_to_stop), serving: Some(serving), runtime: Some(runtime) })
     }
 
     pub fn port(&self) -> u16 {
@@ -303,6 +305,12 @@ impl Server {
         self.shut_down();
     }
 
+    /// The same, without a word to the guests: they come back by themselves to the next server that has the same `Extras::guests`.
+    pub fn stop_for_now(mut self) {
+        self.comes_back = true;
+        self.shut_down();
+    }
+
     fn shut_down(&mut self) {
         let Some(runtime) = self.runtime.take() else { return };
         self.doorman = None;
@@ -311,8 +319,11 @@ impl Server {
         }
         // they would last as long as their page is open
         self.shared.live.close();
-        let joined = self.shared.joined.lock().unwrap_or_else(PoisonError::into_inner).take();
-        if let Some(guests) = &self.shared.guests {
+        let mut joined = self.shared.joined.lock().unwrap_or_else(PoisonError::into_inner).take();
+        if self.comes_back {
+            // cuts them
+            joined = None;
+        } else if let Some(guests) = &self.shared.guests {
             guests.close(session::line::Reason::Stopping);
         }
         let serving = self.serving.take();

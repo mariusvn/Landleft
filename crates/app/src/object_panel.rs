@@ -4,16 +4,16 @@ use crate::action::Action;
 use crate::app::App;
 use crate::french::rule_name;
 use crate::editor::Editor;
-use crate::object::{self, title, Details, Extent, Version, Wanted};
+use crate::object::{title, Details, Wanted};
 use crate::panels::{Layout, Panel};
-use crate::pick::{self, Found};
-use crate::reading::Reading;
+use crate::pick;
 use crate::search::kind_icon;
 use crate::tool::Tool;
 use crate::view::{lat_lon, MapView, Spot};
 use crate::{measure, timeline};
 use egui::{pos2, vec2, PointerButton, Response, Sense, Stroke, Ui};
 use i18n::tr;
+use session::{Asked, Extent, FindNear, NearShape, ObjectDetails, ReadObject, VersionMade};
 use store::{Kind, Revision};
 use ui::dialog::{self, ButtonKind};
 use ui::icons::{self, icon};
@@ -32,7 +32,7 @@ pub const TOOL: Tool = Tool {
     note: |app, _| app.tools.object_panel.selected.map(|(kind, id)| title(kind, id)).unwrap_or_default(),
     footers: &[Panel::Object],
     footer: |app, ui, _| footer(app, ui),
-    frame,
+    frame: |app, _| frame(app),
     on_map,
     on_world: |app, _| app.tools.object_panel = State::default(),
     is_busy: |app| app.tools.object_panel.details_reading.is_running() || app.tools.object_panel.picking.is_running(),
@@ -46,15 +46,15 @@ pub struct State {
     pub details: Option<Details>,
     /// The map is to show the object being read.
     goes_there: bool,
-    details_reading: Reading<store::Result<Details>>,
-    /// What was read last, even if it failed.
+    details_reading: Asked<ObjectDetails>,
+    /// What was asked for last, even if it failed.
     read_for: Option<Wanted>,
-    picking: Reading<store::Result<Vec<Found>>>,
+    picking: Asked<Vec<NearShape>>,
     /// The click asked for the object below the selected one.
     goes_below: bool,
     /// The name under the pointer, and where it was looked for.
     pub pointed_name: String,
-    name_reading: Reading<store::Result<Vec<Found>>>,
+    name_reading: Asked<Vec<NearShape>>,
     name_read_at: Option<(Spot, Option<Revision>)>,
 }
 
@@ -78,21 +78,23 @@ impl App {
         }
     }
 
-    /// Looks for the objects under a spot, on another thread.
-    fn read_objects_at(&self, ctx: &egui::Context, view: MapView, spot: Spot) -> Reading<store::Result<Vec<Found>>> {
-        let (Some(world), Some(style)) = (&self.world, self.style().cloned()) else { return Reading::default() };
-        let (file, past) = (world.world.clone(), world.past);
-        Reading::start(ctx, move || pick::objects_at(&*file.read()?, &style, &view, spot, past))
+    fn ask_shapes_near(&self, view: &MapView, spot: Spot) -> Asked<Vec<NearShape>> {
+        self.world.as_ref().map(|world| world.session.ask(FindNear { spot, zoom: view.zoom, at: world.past })).unwrap_or_default()
+    }
+
+    /// `near`: found for the view of a frame or two ago, which makes no difference.
+    fn objects_among(&self, near: &[NearShape]) -> Vec<pick::Found> {
+        let (Some(style), Some(view)) = (self.style(), self.world.as_ref().and_then(|world| world.view)) else { return Vec::new() };
+        pick::hits(near, style, &view)
     }
 }
 
 fn on_map(app: &mut App, ui: &mut Ui, response: &Response, view: &MapView) {
-    let ctx = ui.ctx().clone();
     // in the Lore tab, the panels are for the notes
     let is_wanted = app.layout != Layout::Lore || app.layouts[app.layout as usize].state(Panel::Object as usize).open;
     if is_wanted && app.mode == Action::ModeInspect && response.clicked_by(PointerButton::Primary) && let Some(spot) = app.pointed {
         app.tools.object_panel.goes_below = ui.input(|input| input.modifiers.alt);
-        app.tools.object_panel.picking = app.read_objects_at(&ctx, *view, spot);
+        app.tools.object_panel.picking = app.ask_shapes_near(view, spot);
     }
     let past = app.world.as_ref().and_then(|world| world.past);
     let pointed = app.pointed.map(|spot| (spot, past));
@@ -100,7 +102,7 @@ fn on_map(app: &mut App, ui: &mut Ui, response: &Response, view: &MapView) {
         app.tools.object_panel.pointed_name.clear();
         app.tools.object_panel.name_read_at = None;
     } else if app.tools.object_panel.name_read_at != pointed && !app.tools.object_panel.name_reading.is_running() && !response.dragged() {
-        app.tools.object_panel.name_reading = app.read_objects_at(&ctx, *view, pointed.unwrap_or_default().0);
+        app.tools.object_panel.name_reading = app.ask_shapes_near(view, pointed.unwrap_or_default().0);
         app.tools.object_panel.name_read_at = pointed;
     }
     if let Some(details) = &app.tools.object_panel.details {
@@ -108,14 +110,16 @@ fn on_map(app: &mut App, ui: &mut Ui, response: &Response, view: &MapView) {
     }
 }
 
-fn frame(app: &mut App, ctx: &egui::Context) {
-    let state = &mut app.tools.object_panel;
-    if let Some(found) = state.name_reading.finished() {
-        let name = found.ok().and_then(|found| found.into_iter().find_map(|found| found.name)).unwrap_or_default();
+fn frame(app: &mut App) {
+    if let Some(near) = app.tools.object_panel.name_reading.finished() {
+        let name = near.ok().and_then(|near| app.objects_among(&near).into_iter().find_map(|found| found.name)).unwrap_or_default();
+        let state = &mut app.tools.object_panel;
         state.pointed_name = if state.name_read_at.is_some() { name } else { String::new() };
     }
-    match state.picking.finished() {
-        Some(Ok(found)) => {
+    match app.tools.object_panel.picking.finished() {
+        Some(Ok(near)) => {
+            let found = app.objects_among(&near);
+            let state = &mut app.tools.object_panel;
             let selected = state.selected.and_then(|selected| found.iter().position(|found| (found.kind, found.id) == selected));
             let next = selected.filter(|_| state.goes_below).map_or(0, |selected| (selected + 1) % found.len());
             match found.get(next) {
@@ -128,7 +132,7 @@ fn frame(app: &mut App, ctx: &egui::Context) {
     }
     let state = &mut app.tools.object_panel;
     match state.details_reading.finished() {
-        Some(Ok(details)) => state.details = Some(details),
+        Some(Ok(read)) => state.details = state.read_for.map(|wanted| Details::new(wanted, read)),
         Some(Err(e)) => app.status = Some((e.to_string(), true)),
         None => {}
     }
@@ -141,16 +145,14 @@ fn frame(app: &mut App, ctx: &egui::Context) {
     }
     let Some(world) = &app.world else { return };
     let state = &mut app.tools.object_panel;
-    let known = world.content.uploads.last().map_or(0, |upload| upload.0);
-    let wanted = state.selected.map(|(kind, id)| Wanted { kind, id, at: world.past, known });
+    let wanted = state.selected.map(|(kind, id)| Wanted { kind, id, at: world.past, known: world.content.revision() });
     if wanted.is_none() {
         state.details = None;
         state.read_for = None;
     } else if wanted != state.read_for && !state.details_reading.is_running() {
         state.read_for = wanted;
-        if let Some(wanted) = wanted {
-            let file = world.world.clone();
-            state.details_reading = Reading::start(ctx, move || object::read(&*file.read()?, wanted));
+        if let Some(Wanted { kind, id, at, .. }) = wanted {
+            state.details_reading = world.session.ask(ReadObject { kind, id, at, most_places: world.most_places() });
         }
     }
 }
@@ -162,18 +164,19 @@ fn panel(app: &mut App, ui: &mut Ui) {
         return message(ui, tr!("Click an object on the map"));
     };
     let (mut selected, mut wanted_date, mut rule) = (None, None, None);
-    match (&details.object, &details.changed) {
+    let read = &details.read;
+    match (&read.object, &read.changed) {
         (Some(object), Some(changed)) => {
             tag_table(ui, &object.tags);
             ui.add_space(4.0);
-            if details.is_deleted {
+            if read.is_deleted {
                 field(ui, tr!("Deleted"), &tr!("{date}, by {user}", date = timeline::date_text(changed.at), user = changed.user_name), theme::ERROR);
             } else {
                 field(ui, tr!("Last change"), &tr!("{date}, by {user}", date = timeline::date_text(changed.at), user = changed.user_name), theme::TEXT);
             }
             field(ui, tr!("Changeset"), &changed.changeset.to_string(), theme::TEXT);
-            field(ui, tr!("Version"), &object.version.to_string(), theme::TEXT);
-            match details.extent {
+            field(ui, tr!("Version"), &object.number.to_string(), theme::TEXT);
+            match read.extent {
                 Some(Extent::At(spot)) => {
                     let (lat, lon) = lat_lon(spot);
                     field(ui, tr!("Position"), &format!("{lat:.6}, {lon:.6}"), theme::TEXT);
@@ -187,24 +190,24 @@ fn panel(app: &mut App, ui: &mut Ui) {
         }
         _ => message(ui, tr!("Not there yet at this date")),
     }
-    if !details.parents.is_empty() {
-        section(ui, tr!("Belongs to"), &details.parents.len().to_string(), |ui| {
-            for parent in &details.parents {
+    if !read.parents.is_empty() {
+        section(ui, tr!("Belongs to"), &read.parents.len().to_string(), |ui| {
+            for parent in &read.parents {
                 let icon = kind_icon(parent.kind);
                 let number = title(parent.kind, parent.id);
                 let note = if parent.role.is_empty() { &number } else { &parent.role };
-                if list_row(ui, false, Some(icon), &parent.name, note).on_hover_text(&number).clicked() {
+                if list_row(ui, false, Some(icon), parent.name.as_deref().unwrap_or(&number), note).on_hover_text(&number).clicked() {
                     selected = Some((parent.kind, parent.id));
                 }
             }
         });
     }
-    if !details.versions.is_empty() {
-        section(ui, tr!("Versions"), &details.versions.len().to_string(), |ui| {
+    if !read.versions.is_empty() {
+        section(ui, tr!("Versions"), &read.versions.len().to_string(), |ui| {
             let past = details.wanted.at.unwrap_or(Revision::MAX);
-            let shown = details.versions.iter().find(|version| version.revision <= past).map(|version| version.number);
-            for version in &details.versions {
-                if version_row(ui, version, shown == Some(version.number)).clicked() {
+            let shown = read.versions.iter().find(|version| version.revision <= past).map(|version| version.number);
+            for (version, changes) in read.versions.iter().zip(&details.changes) {
+                if version_row(ui, version, changes, shown == Some(version.number)).clicked() {
                     // the last upload is the present
                     wanted_date = Some(Some(version.revision).filter(|&revision| revision < details.wanted.known));
                 }
@@ -222,7 +225,7 @@ fn panel(app: &mut App, ui: &mut Ui) {
     }
 }
 
-fn version_row(ui: &mut Ui, version: &Version, is_shown: bool) -> Response {
+fn version_row(ui: &mut Ui, version: &VersionMade, changes: &[String], is_shown: bool) -> Response {
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::click());
     let fill = if is_shown { theme::SEL_BG } else if response.hovered() { theme::HOVER } else { egui::Color32::TRANSPARENT };
     ui.painter().rect_filled(rect, 0.0, fill);
@@ -232,19 +235,19 @@ fn version_row(ui: &mut Ui, version: &Version, is_shown: bool) -> Response {
     ui.painter().galley(pos2(note_left, rect.center().y - note.size().y / 2.0), note, weak);
     let number = fit_text(ui, pos2(rect.left() + 8.0, rect.center().y), &version.number.to_string(), body_font(), text, 60.0);
     let left = number.right() + 8.0;
-    fit_text(ui, pos2(left, rect.center().y), &version.changes.join(", "), body_font(), text, note_left - left - 8.0);
-    response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, is_shown, version.changes.join(", ")));
+    fit_text(ui, pos2(left, rect.center().y), &changes.join(", "), body_font(), text, note_left - left - 8.0);
+    response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, is_shown, changes.join(", ")));
     let made = tr!("{date}, by {user}", date = timeline::date_text(version.made.at), user = version.made.user_name);
-    response.on_hover_text(format!("{made}\n{}", version.changes.join("\n")))
+    response.on_hover_text(format!("{made}\n{}", changes.join("\n")))
 }
 
 /// The rules that draw it at the zoom of the map; a click opens one.
 fn drawn_by(app: &App, ui: &mut Ui, details: &Details, clicked: &mut Option<String>) {
     let (Some(world), Some(style)) = (&app.world, app.style()) else { return };
     let level = world.view.map_or(store::LAST_ZOOM, |view| view.level());
-    let rules = details.shape.as_ref().map(|shape| style.rules_for(shape, level)).unwrap_or_default();
+    let rules = details.read.shape.as_ref().map(|shape| style.rules_for(shape, level)).unwrap_or_default();
     if rules.is_empty() {
-        let text = if details.shape.is_some() { tr!("nothing at this zoom") } else { tr!("nothing") };
+        let text = if details.read.shape.is_some() { tr!("nothing at this zoom") } else { tr!("nothing") };
         return field(ui, tr!("Drawn by"), text, theme::TEXT);
     }
     for (i, rule) in rules.into_iter().enumerate() {

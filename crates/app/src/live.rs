@@ -19,6 +19,9 @@ impl App {
                 }
                 _ => {}
             }
+            if let Some(world) = &mut self.world {
+                world.on_news(&news);
+            }
             tool::ALL.iter().for_each(|tool| (tool.on_news)(self, &news));
         }
     }

@@ -5,7 +5,7 @@ use crate::types::*;
 use crate::Error;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Action {
     Create,
     Modify,
@@ -14,7 +14,7 @@ pub enum Action {
 }
 
 /// One change of an osmChange document.
-#[derive(Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub struct Change {
     pub action: Action,
     /// Negative: a placeholder, for an object created earlier in the same upload (or by this change).

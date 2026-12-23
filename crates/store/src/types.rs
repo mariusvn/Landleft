@@ -39,14 +39,14 @@ impl Kind {
     }
 }
 
-#[derive(Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub struct Member {
     pub kind: Kind,
     pub id: i64,
     pub role: String,
 }
 
-#[derive(Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub enum Data {
     Node { lat: i32, lon: i32 },
     /// Its nodes, in order.

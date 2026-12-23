@@ -5,9 +5,11 @@ mod common;
 use common::*;
 use server::{Extras, Options, Server};
 use session::line::Reason;
-use session::{Address, Asked, Connection, Guests, Host, KeepSavedViews, Over, ReadSavedViews, Refused, Remote};
+use session::{AboutWorld, Address, Asked, Connection, Guests, Host, KeepSavedViews, Login, LoginFailure, Over, ReadSavedViews, Refused, Remote};
 use std::io::{Read, Write};
 use std::net::TcpStream;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use store::SavedView;
 
@@ -100,4 +102,54 @@ fn a_guest_works_through_the_server_and_is_told_when_it_stops() {
     test.close();
     assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
     until("told", || remote.connection() == Connection::Over(Over::Told(Reason::Stopping)));
+}
+
+/// What a browser does with the page of a login, when its person presses this button. Gives what it shows in the end.
+fn browse(test: &Test, page: &str, (button, value): (&str, &str)) -> String {
+    let page = test.send("GET", page.strip_prefix(&test.server.address()).unwrap(), &[], "");
+    let reply = test.post("/oauth2/authorize", &[], &[("page", page_of(&page).as_str()), (button, value)]);
+    assert_eq!(reply.status, 303, "{}", reply.text());
+    let (place, path) = reply.header("Location").unwrap().strip_prefix("http://").unwrap().split_once('/').unwrap();
+    let mut stream = TcpStream::connect(place).unwrap();
+    write!(stream, "GET /{path} HTTP/1.1\r\nHost: {place}\r\nConnection: close\r\n\r\n").unwrap();
+    let mut shown = String::new();
+    stream.read_to_string(&mut shown).unwrap();
+    shown
+}
+
+#[test]
+fn a_guest_logs_in_with_the_browser_and_comes_back_to_a_server_that_starts_again() {
+    let mut test = start();
+    let guests = Guests::new(Host::open(test.world.clone()).unwrap());
+    let serve = |port: u16, guests: &Arc<Guests>| {
+        let extras = Extras { guests: Some(guests.clone()), is_kept_local: true, ..Default::default() };
+        Server::start_with(test.world.clone(), Options { port, ..Default::default() }, extras).unwrap()
+    };
+    let first = serve(0, &guests);
+    let port = first.port();
+    test.server = first;
+    let address = Address::parse(&test.server.address()).unwrap();
+    let log_in = |button: (&str, &str)| {
+        let login = Login::new(address.clone()).unwrap();
+        let page = login.page();
+        let waiting = std::thread::spawn(move || login.token(&AtomicBool::new(false)));
+        (browse(&test, &page, button), waiting.join().unwrap())
+    };
+    assert_eq!(log_in(("refuse", "1")).1, Err(LoginFailure::Refused));
+    // whoever made the world has no password, and is on this computer
+    let (shown, token) = log_in(("owner", "1"));
+    assert!(shown.starts_with("HTTP/1.1 200"), "{shown}");
+
+    let remote = Remote::join(address, None, token.unwrap(), || ());
+    let about = answer(remote.ask(AboutWorld)).unwrap();
+    assert_eq!((about.id.as_str(), about.host.as_str()), (test.world.id(), OWNER));
+    let window = guests.lines()[0].0;
+    let elsewhere = serve(0, &guests);
+    std::mem::replace(&mut test.server, elsewhere).stop_for_now();
+    until("away", || guests.lines()[0].1.is_none());
+    let again = serve(port, &guests);
+    std::mem::replace(&mut test.server, again).stop_for_now();
+    until("back", || guests.lines()[0].1.is_some() && matches!(remote.connection(), Connection::Connected(_)));
+    assert_eq!((guests.lines().len(), guests.lines()[0].0), (1, window), "in the same seat");
+    test.close();
 }

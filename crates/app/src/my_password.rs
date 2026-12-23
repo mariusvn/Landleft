@@ -55,7 +55,11 @@ fn show(app: &mut App, ctx: &Context) {
         None => {}
     }
     match form.change.finished() {
-        Some(Ok(_)) => {
+        Some(Ok(token)) => {
+            // to join again with
+            if let Some((afar, token)) = app.world.as_ref().and_then(|world| world.afar.as_ref()).zip(token) {
+                app.tools.join.logins.replace_token(&afar.address.to_string(), token);
+            }
             app.status = Some((tr!("Your password is changed").into(), false));
             return;
         }

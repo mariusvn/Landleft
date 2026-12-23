@@ -7,6 +7,7 @@ mod command;
 mod dictionary;
 mod exports;
 mod guide;
+mod joining;
 mod lore;
 mod map;
 mod objects;
@@ -32,6 +33,7 @@ pub const CATALOGS: &[Entries] = &[
     dictionary::ENTRIES,
     exports::ENTRIES,
     guide::ENTRIES,
+    joining::ENTRIES,
     lore::ENTRIES,
 ];
 

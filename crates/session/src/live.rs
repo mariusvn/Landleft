@@ -9,6 +9,7 @@
 //!   cut.
 
 use crate::right::Refusal;
+use map::WorldChange;
 use std::sync::Arc;
 use store::{LoreNote, Right, Rights, Role};
 
@@ -100,6 +101,9 @@ pub enum News {
     Cursor { document: DocumentKey, number: u64, cursor: Cursor },
     /// The name, the type or the spot of a note, while somebody else changes it: for the list and the map, whether it is open or not.
     Note(LoreNote),
+    /// An upload, whoever made it: where the map is another one. Everywhere, when a style was published. A window reads again what it
+    /// shows of the world, see `ReadContent`; the pictures of what it does not show are no longer good.
+    WorldChanged(WorldChange),
     /// Something that is not live changed in the world file.
     ReadAgain(Shared),
     /// The account this window speaks for: when it joins, then each time it changes, its password included. Whoever logged in with a
@@ -122,6 +126,7 @@ pub enum Shared {
     LoreDocuments(Option<i64>),
     SavedViews,
     Accounts,
+    RestorePoints,
 }
 
 /// What a window may do.
@@ -144,6 +149,8 @@ pub struct Present {
     pub name: String,
     /// On the computer that has the world.
     pub is_host: bool,
+    /// Their line was cut, and may come back.
+    pub is_away: bool,
 }
 
 /// What news are about when only the last ones count.
@@ -162,7 +169,7 @@ impl News {
     /// None: all of them must arrive, in their order. Otherwise these replace those that still wait for the same place.
     pub fn place(&self) -> Option<Place> {
         match self {
-            News::Opened { .. } | News::Changed { .. } | News::Refused { .. } | News::StartAgain => None,
+            News::Opened { .. } | News::Changed { .. } | News::Refused { .. } | News::WorldChanged(_) | News::StartAgain => None,
             News::Safe { document, .. } => Some(Place::Safe(document.clone())),
             News::NotSaved(_) => Some(Place::NotSaved),
             News::Cursor { document, cursor, .. } => Some(Place::Cursor(document.clone(), cursor.window)),

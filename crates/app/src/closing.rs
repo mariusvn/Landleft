@@ -93,9 +93,10 @@ impl App {
         if !ctx.input(|input| input.viewport().close_requested()) || self.is_automated() {
             return;
         }
+        let is_someone_connected = self.is_someone_connected();
         let serving = &mut self.tools.serving;
         let is_exit = std::mem::take(&mut serving.closing.is_exit);
-        let choice = closing(serving.closing.when_closed, serving.closing.may_hide(), is_exit, serving.is_on(), !serving.editors().is_empty());
+        let choice = closing(serving.closing.when_closed, serving.closing.may_hide(), is_exit, serving.is_on(), is_someone_connected);
         if choice == Closing::Close {
             if self.wait_for_words(Leaving::CloseWindow).is_err() {
                 self.tools.serving.closing.is_exit = is_exit;

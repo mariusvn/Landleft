@@ -67,6 +67,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
         "A restore point gives a name to a moment of the world, to look at it again or to go back to it.",
         "Un point de restauration donne un nom à un moment du monde, pour le revoir ou pour y revenir.",
     ),
+    ("You may look at the restore points, but not add any", "Vous pouvez regarder les points de restauration, mais pas en ajouter"),
     ("Show It", "Le montrer"),
     ("Shows the map as it was", "Montre la carte telle qu'elle était"),
     ("Go Back to It…", "Y revenir…"),

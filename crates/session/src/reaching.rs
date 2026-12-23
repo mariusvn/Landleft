@@ -49,10 +49,16 @@ impl Address {
     }
 }
 
+impl Address {
+    /// As a request names it.
+    pub(crate) fn place(&self) -> String {
+        if self.host.contains(':') { format!("[{}]:{}", self.host, self.port) } else { format!("{}:{}", self.host, self.port) }
+    }
+}
+
 impl std::fmt::Display for Address {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let scheme = if self.is_secure { "https" } else { "http" };
-        if self.host.contains(':') { write!(f, "{scheme}://[{}]:{}", self.host, self.port) } else { write!(f, "{scheme}://{}:{}", self.host, self.port) }
+        write!(f, "{}://{}", if self.is_secure { "https" } else { "http" }, self.place())
     }
 }
 
@@ -115,7 +121,7 @@ impl Door {
         Door { address, tls, world: Mutex::new(world) }
     }
 
-    async fn connect(&self) -> io::Result<Box<dyn Stream>> {
+    pub async fn connect(&self) -> io::Result<Box<dyn Stream>> {
         let stream = TcpStream::connect((self.address.host.as_str(), self.address.port)).await?;
         stream.set_nodelay(true)?;
         let Some(tls) = &self.tls else { return Ok(Box::new(stream)) };
@@ -129,8 +135,7 @@ impl Dial for Door {
 
     async fn dial(&self, kind: LineKind, again: Option<(String, u64)>, token: String) -> Result<Opened<Box<dyn Stream>>, NotLetIn> {
         let mut stream = self.connect().await.map_err(NotLetIn::Unreachable)?;
-        let place = self.address.to_string();
-        let place = place.split_once("://").map_or(place.as_str(), |(_, place)| place);
+        let place = self.address.place();
         let mut request = format!("GET /session HTTP/1.1\r\nHost: {place}\r\nUser-Agent: {0}\r\nConnection: Upgrade\r\nUpgrade: {0}\r\nAuthorization: Bearer {token}\r\n{LINE}: {1}\r\n", protocol(), kind.word());
         if let Some((sitting, received)) = again {
             request += &format!("{SITTING}: {sitting}\r\n{RECEIVED}: {received}\r\n");

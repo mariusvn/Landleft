@@ -106,8 +106,9 @@ const ROLE_COLUMN: f32 = 116.0;
 const TICK_COLUMN: f32 = 46.0;
 
 /// The ticks go over the empty ones.
-fn cells(user: &User, now: store::Millis) -> [Cell; 7] {
+fn cells(user: &User, now: store::Millis, is_there: bool) -> [Cell; 7] {
     let visit = match user.last_visit {
+        _ if is_there => tr!("Now").to_string(),
         None => tr!("Never").to_string(),
         Some(at) if now - at < NOW => tr!("Now").to_string(),
         Some(at) => crate::timeline::short_date_text(at),
@@ -152,6 +153,7 @@ impl App {
     }
 
     fn users_window(&mut self, ctx: &Context) {
+        let there = self.users_there();
         let Some(session) = self.world.as_ref().and_then(|world| world.session.here()) else { return };
         let state = &mut self.tools.users;
         match state.hashing.finished() {
@@ -179,7 +181,7 @@ impl App {
         if state.open && !(state.users.is_empty() && state.error.is_none()) {
             let header = DialogHeader::new(tr!("Users")).icon(icon!("user"), dialog::ICON_BLUE);
             let users = state.users.clone();
-            let (_, x_clicked) = dialog::modal(ctx, "users", 540.0, header, |ui| state.list(ui, session, &users));
+            let (_, x_clicked) = dialog::modal(ctx, "users", 540.0, header, |ui| state.list(ui, session, &users, &there));
             if x_clicked || state.form.is_none() && ctx.input(|input| input.key_pressed(Key::Escape)) {
                 (state.open, state.error, state.read_at) = (false, None, None);
             }
@@ -191,14 +193,14 @@ impl App {
 }
 
 impl State {
-    fn list(&mut self, ui: &mut Ui, session: &Local, users: &[User]) {
+    fn list(&mut self, ui: &mut Ui, session: &Local, users: &[User], there: &[i64]) {
         self.selected = self.selected.min(users.len().saturating_sub(1));
         let is_free = !self.is_changing();
         let mut ticked = None;
         dialog::body(ui, |ui| {
             egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
                 let now = store::now();
-                let rows: Vec<[Cell; 7]> = users.iter().map(|user| cells(user, now)).collect();
+                let rows: Vec<[Cell; 7]> = users.iter().map(|user| cells(user, now, there.contains(&user.id))).collect();
                 let (top, width) = (ui.cursor().min, ui.available_width());
                 let under = ui.painter().add(Shape::Noop);
                 let font = FontId::proportional(12.0);
@@ -368,7 +370,7 @@ mod tests {
         let users = [user(1, Role::Owner, false), user(2, Role::Owner, true), user(3, Role::Editor, false)];
         assert_eq!(users.iter().map(|user| is_last_owner(&users, user)).collect::<Vec<_>>(), [true, false, false]);
         assert!(!is_last_owner(&[users[0].clone(), user(4, Role::Owner, false)], &users[0]));
-        assert_eq!((cells(&users[1], 5)[1].text.as_str(), cells(&users[0], 5)[6].text.as_str()), ("Owner, disabled", "Now"));
+        assert_eq!((cells(&users[1], 5, false)[1].text.as_str(), cells(&users[0], 5, false)[6].text.as_str(), cells(&users[0], i64::MAX, true)[6].text.as_str()), ("Owner, disabled", "Now", "Now"));
         assert_eq!(account_text(&users[2]), "Member: Map, Lore");
     }
 }

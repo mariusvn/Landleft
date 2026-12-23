@@ -7,8 +7,9 @@ use crate::lock;
 use crate::password::NewPassword;
 use crate::scram::hash_secret;
 use crate::wire::{decode, encode, wire, Rubbish, Wire};
+use crate::{ApplyUndo, ChangeRestorePoints, FindNear, PlanUndo, ReadChangesetObjects, ReadChangesets, ReadContent, ReadObject, ReadRestorePoints, ReadUpload};
 use crate::{
-    AddLoreDocuments, AddLoreNote, DrawSavedView, FindLore, FindSights, KeepSavedViews, LoreId, LoreToExport, MoveLoreDocument, ReadLore, ReadLoreNote, ReadLoreTexts, ReadLoreVersion, ReadLoreVersions,
+    AboutWorld, AddLoreDocuments, AddLoreNote, DrawSavedView, FindLore, FindSights, KeepSavedViews, LoreId, LoreToExport, MoveLoreDocument, ReadLore, ReadLoreNote, ReadLoreTexts, ReadLoreVersion, ReadLoreVersions,
     ReadSavedViews, RemoveLore,
 };
 use std::sync::{Arc, Mutex};
@@ -52,14 +53,17 @@ macro_rules! list {
 }
 
 list!(read_question, ask:
-    0 ReadSavedViews, 1 FindSights, 2 DrawSavedView,
+    0 ReadSavedViews, 1 FindSights, 2 DrawSavedView, 3 AboutWorld,
     10 ReadLore, 11 ReadLoreNote, 12 ReadLoreVersions, 13 ReadLoreVersion, 14 FindLore, 15 ReadLoreTexts,
+    30 ReadObject, 31 FindNear, 32 ReadContent, 33 ReadChangesets, 34 ReadUpload, 35 ReadChangesetObjects, 36 PlanUndo, 37 ReadRestorePoints,
 );
 list!(read_change, change:
     0 KeepSavedViews,
     10 AddLoreNote, 11 RemoveLore, 12 AddLoreDocuments, 13 MoveLoreDocument,
+    30 ApplyUndo, 31 ChangeRestorePoints,
 );
 
+wire!(struct AboutWorld {});
 wire!(struct ReadSavedViews {});
 wire!(struct FindSights {});
 wire!(struct DrawSavedView { view, style, scale });

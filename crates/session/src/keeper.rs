@@ -518,7 +518,11 @@ fn write(world: &World, writings: &mut [Writing]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::copy::LiveCopy;
+    use crate::copy::{LiveCopy, ReadCopy};
+
+    fn copy_of(key: &DocumentKey, opened: &Opened) -> LiveCopy {
+        ReadCopy::new(opened).and_then(|read| LiveCopy::new(key.clone(), opened, read)).unwrap()
+    }
 
     /// In the format of `check.rs`.
     const VALUES_AFTER: u8 = 0b1000_1000;
@@ -539,7 +543,7 @@ mod tests {
         let (mut taken, mut refused) = (0, 0);
         for author in 2..3000 {
             let opened = Opened { number: document.number, author, changes: 0, state: document.shape.state().into() };
-            let mut copy = LiveCopy::new(key.clone(), &opened).unwrap();
+            let mut copy = copy_of(&key, &opened);
             match roll(3) {
                 0 => copy.edit_about(|about| about.date.text = format!("around {author}")),
                 1 => copy.take_back(&format!("Another {author}"), "🏰 rien"),
@@ -584,7 +588,7 @@ mod tests {
 
         // too much for one document
         let opened = Opened { number: document.number, author: 5000, changes: 0, state: document.shape.state().into() };
-        let mut copy = LiveCopy::new(key, &opened).unwrap();
+        let mut copy = copy_of(&key, &opened);
         *copy.field() = "a".repeat(LARGEST);
         copy.typed(LARGEST);
         let before = document.shape.content();

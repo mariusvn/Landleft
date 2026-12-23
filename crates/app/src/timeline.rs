@@ -2,8 +2,9 @@
 
 use crate::app::App;
 use crate::panels::Panel;
+use crate::reading::Reading;
 use crate::tool::Tool;
-use egui::{pos2, Align2, FontId, Rect, Sense, Stroke, Ui};
+use egui::{pos2, Align2, Context, FontId, Rect, Sense, Stroke, Ui};
 use i18n::tr;
 use store::{Millis, Revision};
 use ui::dialog::{self, ButtonKind};
@@ -130,20 +131,44 @@ pub fn follow_mouse(ui: &Ui, response: &egui::Response, axis: Rect, span: Span, 
     span
 }
 
-pub const TOOL: Tool = Tool { panels: &[Panel::Timeline], panel: |app, ui, _| app.timeline(ui), on_world: |app, _| app.tools.timeline = State::default(), ..Tool::NONE };
+pub const TOOL: Tool = Tool {
+    panels: &[Panel::Timeline],
+    panel: |app, ui, _| app.timeline(ui),
+    frame: |app, ctx| app.show_wanted_past(ctx),
+    on_world: |app, _| app.tools.timeline = State::default(),
+    is_busy: |app| app.tools.timeline.showing.is_running(),
+    ..Tool::NONE
+};
 
 #[derive(Default)]
 pub struct State {
     /// None: the whole history.
     span: Option<Span>,
+    /// The date the pictures were last asked for: they follow `OpenWorld::past`.
+    shown: Option<Revision>,
+    showing: Reading<store::Result<Option<Revision>>>,
 }
 
 impl App {
     /// Shows the map as it was after an upload; None: as it is.
     pub fn show_past(&mut self, revision: Option<Revision>) {
+        if let Some(world) = &mut self.world {
+            world.past = revision;
+        }
+    }
+
+    /// What changed since a date takes a moment to read: one date at a time, and the last one wanted next.
+    fn show_wanted_past(&mut self, ctx: &Context) {
         let Some(world) = &mut self.world else { return };
-        if let Err(e) = world.show_past(revision) {
-            self.status = Some((e.to_string(), true));
+        let state = &mut self.tools.timeline;
+        match state.showing.finished() {
+            Some(Ok(shown)) => state.shown = shown,
+            Some(Err(e)) => (world.past, self.status) = (state.shown, Some((e.to_string(), true))),
+            None => {}
+        }
+        if world.past != state.shown && !state.showing.is_running() {
+            let (tiles, past) = (world.tiles.clone(), world.past);
+            state.showing = Reading::start(ctx, move || tiles.show_at(past).map(|()| past));
         }
     }
 

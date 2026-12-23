@@ -6,7 +6,7 @@
 
 use crate::asking::{change, question, Answer, Asker, Start};
 use crate::host::{Host, Identity};
-use crate::line::{Attached, Ears, Ended, Kind, Line, Packet, Reason};
+use crate::line::{Attached, Ears, Ended, Health, Kind, Line, Packet, Reason};
 use crate::live::{News, Place};
 use crate::lock;
 use crate::scram::new_secret;
@@ -110,6 +110,12 @@ impl Guests {
         }
     }
 
+    /// The line of each guest, by `Person::window`. None: it was cut, and may come back.
+    pub fn lines(&self) -> Vec<(u64, Option<Health>)> {
+        let is_there = |sitting: &Arc<Sitting>| lock(&sitting.presence).absent_since.is_none();
+        lock(&self.sittings).iter().map(|sitting| (sitting.asker.local.person().window, is_there(sitting).then(|| sitting.live.health()))).collect()
+    }
+
     /// Gives up the seats of those who were cut for too long, and closes those who are logged out; to be called every few seconds. Not
     /// from async code: it may wait.
     pub fn sweep(&self) {
@@ -144,6 +150,8 @@ impl Seat {
             LineKind::Bulk => sitting.bulk.keep(stream, connection, &Deaf).await,
             LineKind::Live => {
                 sitting.set_absent(connection, None);
+                // also when a server that stops without a word drops this
+                let _leaving = Leaving { sitting: &sitting, connection };
                 tokio::select! {
                     ended = sitting.live.keep(stream, connection, &*sitting) => ended,
                     never = sitting.carry() => match never {},
@@ -155,11 +163,21 @@ impl Seat {
                 sitting.close(reason);
                 guests.forget(&sitting);
             }
-            Ended::Cut(_) | Ended::Silent if kind == LineKind::Live => sitting.set_absent(connection, Some(Instant::now())),
             Ended::Cut(_) | Ended::Silent | Ended::Replaced => {}
         }
         // the last one to leave waits for what was asked
         tokio::task::spawn_blocking(move || drop(sitting));
+    }
+}
+
+struct Leaving<'a> {
+    sitting: &'a Sitting,
+    connection: u64,
+}
+
+impl Drop for Leaving<'_> {
+    fn drop(&mut self) {
+        self.sitting.set_absent(self.connection, Some(Instant::now()));
     }
 }
 
@@ -210,6 +228,8 @@ impl Sitting {
         let mut presence = lock(&self.presence);
         if presence.connection == connection {
             presence.absent_since = since;
+            // still locked: the last one to say so is right
+            self.host.set_away(&self.asker.local.person(), since.is_some());
         }
     }
 

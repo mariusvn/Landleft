@@ -23,7 +23,7 @@ pub struct RestorePoint {
 }
 
 /// Why an object is left as it is.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum LeftBecause {
     /// A later upload changed the same thing.
     EditedSince,
@@ -33,7 +33,7 @@ pub enum LeftBecause {
     PartsMissing,
 }
 
-#[derive(Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub struct Left {
     pub kind: Kind,
     pub id: i64,
@@ -46,7 +46,7 @@ pub struct Left {
 }
 
 /// What going back takes. Made in a snapshot to be shown, then again in the edit that applies it.
-#[derive(Clone, PartialEq, Eq, Debug, Default)]
+#[derive(Clone, PartialEq, Eq, Hash, Debug, Default)]
 pub struct Undo {
     /// An upload that no reference can make fail.
     pub changes: Vec<Change>,

@@ -220,6 +220,11 @@ impl Db {
         self.rows("SELECT id, at FROM revision ORDER BY id", [], |row| Ok((row.get(0)?, row.get(1)?)))
     }
 
+    /// Those after this one, which costs little when it is the last one known.
+    pub fn revisions_after(&self, revision: Revision) -> Result<Vec<(Revision, Millis)>> {
+        self.rows("SELECT id, at FROM revision WHERE id>? ORDER BY id", [revision], |row| Ok((row.get(0)?, row.get(1)?)))
+    }
+
     pub fn revision_info(&self, revision: Revision) -> Result<RevisionInfo> {
         self.first(
             "SELECT r.at, r.changeset, c.user, u.name FROM revision r JOIN changeset c ON c.id = r.changeset JOIN user u ON u.id = c.user WHERE r.id=?",
@@ -344,6 +349,37 @@ impl Db {
         conditions.extend(filter.area.map(|area| format!("c.max_lat>={} AND c.min_lat<={} AND c.max_lon>={} AND c.min_lon<={}", area.min_lat, area.max_lat, area.min_lon, area.max_lon)));
         // only numbers were put in the text
         self.rows(&format!("{CHANGESETS} WHERE {} ORDER BY c.id DESC LIMIT {limit}", conditions.join(" AND ")), [], changeset)
+    }
+
+    /// The oldest first, after this many of them: new ones do not change the rank of the others.
+    pub fn changesets_from(&self, first: u32, count: u32) -> Result<Vec<Changeset>> {
+        self.rows(&format!("{CHANGESETS} ORDER BY c.id LIMIT ? OFFSET ?"), (count, first), changeset)
+    }
+
+    /// Those that uploads after this one belong to, each with its rank: how many are older.
+    pub fn changesets_changed_after(&self, revision: Revision) -> Result<Vec<(u32, Changeset)>> {
+        let ids = self.rows("SELECT DISTINCT changeset FROM revision WHERE id>? ORDER BY changeset", [revision], |row| Ok(row.get::<_, i64>(0)?))?;
+        let mut changed = Vec::with_capacity(ids.len());
+        for id in ids {
+            let rank = self.first("SELECT count(*) FROM changeset WHERE id<?", [id], |row| Ok(row.get(0)?))?.unwrap_or(0);
+            changed.extend(self.changeset(id)?.map(|changeset| (rank, changeset)));
+        }
+        Ok(changed)
+    }
+
+    pub fn all_changesets_count(&self) -> Result<u32> {
+        Ok(self.first("SELECT count(*) FROM changeset", [], |row| Ok(row.get(0)?))?.unwrap_or(0))
+    }
+
+    /// Around everything that was ever changed.
+    pub fn changed_area(&self) -> Result<Option<Area>> {
+        let area = self.first("SELECT min(min_lat), min(min_lon), max(max_lat), max(max_lon) FROM changeset", [], |row| {
+            Ok(match (row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?) {
+                (Some(min_lat), Some(min_lon), Some(max_lat), Some(max_lon)) => Some(Area { min_lat, min_lon, max_lat, max_lon }),
+                _ => None,
+            })
+        })?;
+        Ok(area.flatten())
     }
 
     pub fn changeset_count(&self, user: i64) -> Result<u64> {

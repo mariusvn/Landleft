@@ -2,6 +2,7 @@
 
 use crate::action::Action;
 use crate::app::App;
+use crate::open_world::Changesets;
 use crate::panels::Panel;
 use crate::timeline::{ago_text, short_date_text};
 use crate::tool::Tool;
@@ -9,7 +10,8 @@ use crate::view::{self, MapView};
 use crate::world_properties::{self, PropertiesDialog};
 use egui::{pos2, vec2, Align2, Color32, FontId, Rect, Sense, Stroke, StrokeKind, Ui};
 use i18n::{group_digits, tr};
-use store::{Base, Changeset, Kind};
+use session::{Asked, ReadChangesets};
+use store::{Base, Changeset, Kind, Right};
 use ui::dialog;
 use ui::icons::{self, icon};
 use ui::panels;
@@ -27,13 +29,17 @@ pub const TOOL: Tool = Tool {
     footers: &[Panel::World, Panel::Changesets],
     footer: |app, ui, panel| app.world_panels_footer(ui, panel),
     note: |app, panel| if panel == Panel::Changesets { app.changesets_note() } else { String::new() },
-    frame: |app, ctx| world_properties::show(app, ctx),
+    frame: |app, ctx| {
+        app.follow_changesets();
+        world_properties::show(app, ctx);
+    },
     on_map: |app, ui, _, view| {
         if let Some(changeset) = app.tools.world_panels.hovered.take() {
             app.outline_changeset(ui, view, changeset);
         }
     },
     on_world: |app, _| app.tools.world_panels = State::default(),
+    is_busy: |app| app.tools.world_panels.reading.is_running(),
     ..Tool::NONE
 };
 
@@ -43,6 +49,10 @@ pub struct State {
     hovered: Option<i64>,
     /// The last one clicked.
     pub chosen: Option<i64>,
+    /// Changesets that are about to show.
+    reading: Asked<Vec<Changeset>>,
+    /// What was asked for last: not again at each frame if it could not be read.
+    asked: Option<ReadChangesets>,
     pub properties: Option<PropertiesDialog>,
 }
 
@@ -88,13 +98,12 @@ impl App {
     fn world_panel(&self, ui: &mut Ui) {
         let Some(world) = &self.world else { return };
         let content = &world.content;
-        let last_change = content.changesets.iter().max_by_key(|changeset| changeset.last_change).filter(|_| !content.uploads.is_empty());
         let rows = [
             (tr!("Name"), world.name.clone()),
             (tr!("Starts as"), if world.base == Base::Land { tr!("Land") } else { tr!("Ocean") }.into()),
             (tr!("Objects"), objects_text(&content.counts)),
             (tr!("File"), tr!("{size} on this computer", size = size_text(content.file_size))),
-            (tr!("Last change"), last_change.map_or(tr!("None").into(), |last| tr!("{when}, by {name}", when = ago_text(last.last_change), name = last.user_name))),
+            (tr!("Last change"), content.last_upload.as_ref().map_or(tr!("None").into(), |last| tr!("{when}, by {name}", when = ago_text(last.at), name = last.user_name))),
         ];
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 8.0 + 20.0 * rows.len() as f32), Sense::hover());
         for (i, (label, value)) in rows.iter().enumerate() {
@@ -111,10 +120,13 @@ impl App {
             self.footer_button(ui, Action::TagDictionary);
             return;
         }
-        let chosen = self.tools.world_panels.chosen.and_then(|id| self.world.as_ref()?.content.changesets.iter().find(|changeset| changeset.id == id).cloned());
-        let undo = dialog::button(ui, tr!("Undo This Changeset…"), dialog::ButtonKind::Danger, chosen.is_some()).on_disabled_hover_text(tr!("Click a changeset first"));
+        let Some(world) = &self.world else { return };
+        let chosen = self.tools.world_panels.chosen.and_then(|id| world.content.changesets.find(id).cloned());
+        let refusal = world.session.check(Right::History).err().map(|refusal| refusal.to_string());
+        let undo = dialog::button(ui, tr!("Undo This Changeset…"), dialog::ButtonKind::Danger, chosen.is_some() && refusal.is_none());
+        let undo = undo.on_disabled_hover_text(refusal.unwrap_or_else(|| tr!("Click a changeset first").into()));
         if let Some(changeset) = chosen.filter(|_| undo.clicked()) {
-            self.ask_undo(&ui.ctx().clone(), changeset);
+            self.ask_undo(changeset);
         }
         if dialog::button(ui, tr!("Open History"), dialog::ButtonKind::Plain, self.layout != crate::panels::Layout::History).clicked() {
             self.pending.push(Action::LayoutHistory);
@@ -123,15 +135,24 @@ impl App {
 
     /// Beside the title of the Changesets panel.
     fn changesets_note(&self) -> String {
-        let midnight = jiff::ZonedDateTime::now().start_of_day().map_or(i64::MAX, |midnight| midnight.timestamp().as_millisecond());
-        let today = self.world.as_ref().map_or(0, |world| world.content.changesets.iter().take_while(|changeset| changeset.last_change >= midnight).count());
+        let today = self.world.as_ref().map_or(0, |world| count_of_today(&world.content.changesets));
         if today > 0 { tr!("{count} today", count = today) } else { String::new() }
+    }
+
+    fn follow_changesets(&mut self) {
+        let (Some(world), state) = (&mut self.world, &mut self.tools.world_panels) else { return };
+        match (state.reading.finished(), &state.asked) {
+            (Some(Ok(changesets)), Some(asked)) => world.content.changesets.keep((asked.first..).zip(changesets)),
+            (Some(Err(e)), _) => self.status = Some((e.to_string(), true)),
+            _ => {}
+        }
     }
 
     fn changesets_panel(&mut self, ui: &mut Ui) {
         let Some(world) = &self.world else { return };
         let changesets = &world.content.changesets;
-        if changesets.is_empty() {
+        let count = changesets.count;
+        if count == 0 {
             return panels::message(ui, tr!("No upload yet"));
         }
         let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover());
@@ -143,12 +164,17 @@ impl App {
             ui.interact(Rect::from_center_size(at, vec2(NUMBER_WIDTH, 22.0)), ui.id().with(("changes", i)), Sense::hover()).on_hover_text(tooltip);
         }
         // a world may have thousands: only those that show are laid out
-        let (list, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_HEIGHT * changesets.len() as f32), Sense::hover());
-        let row_at = |y: f32| ((y - list.top()) / ROW_HEIGHT).max(0.0) as usize;
+        let (list, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_HEIGHT * count as f32), Sense::hover());
+        let row_at = |y: f32| ((y - list.top()) / ROW_HEIGHT).max(0.0) as u32;
         let mut clicked = None;
-        for index in row_at(ui.clip_rect().top())..(row_at(ui.clip_rect().bottom()) + 1).min(changesets.len()) {
-            let changeset = &changesets[index];
+        let shown = row_at(ui.clip_rect().top())..(row_at(ui.clip_rect().bottom()) + 1).min(count);
+        for index in shown.clone() {
             let rect = Rect::from_min_size(pos2(list.left(), list.top() + ROW_HEIGHT * index as f32), vec2(list.width(), ROW_HEIGHT));
+            // not read yet: its place stays empty for a frame or two
+            let Some(changeset) = changesets.latest(index) else {
+                ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0_f32, theme::BORDER));
+                continue;
+            };
             let response = ui.interact(rect, ui.id().with(("changeset", changeset.id)), Sense::click());
             let is_chosen = self.tools.world_panels.chosen == Some(changeset.id);
             let background = if is_chosen { theme::SEL_BG } else if response.hovered() { theme::HOVER } else { Color32::TRANSPARENT };
@@ -175,6 +201,16 @@ impl App {
                 clicked = Some((changeset.id, changeset.area));
             }
         }
+        let state = &mut self.tools.world_panels;
+        if !state.reading.is_running() {
+            // all those of today are counted beside the title
+            let today = count_of_today(changesets);
+            let wanted = changesets.to_read(shown).or_else(|| changesets.to_read(today..(today + 1).min(count)));
+            if wanted.is_some() && wanted != state.asked {
+                state.reading = wanted.clone().map(|wanted| world.session.ask(wanted)).unwrap_or_default();
+                state.asked = wanted;
+            }
+        }
         if let Some((id, area)) = clicked {
             // a second click hides what it did
             let is_shown = self.tools.world_panels.chosen == Some(id);
@@ -187,7 +223,7 @@ impl App {
 
     /// Where a changeset is, and in short what it did.
     fn outline_changeset(&self, ui: &Ui, view: &MapView, id: i64) {
-        let Some(changeset) = self.world.as_ref().and_then(|world| world.content.changesets.iter().find(|changeset| changeset.id == id)) else { return };
+        let Some(changeset) = self.world.as_ref().and_then(|world| world.content.changesets.find(id)) else { return };
         let Some(area) = changeset.area else { return };
         let painter = ui.painter_at(view.rect);
         let rect = view.place(view::corners(area), ui.ctx().pixels_per_point()).expand(4.0);
@@ -207,6 +243,12 @@ impl App {
             painter.galley(corner + vec2(10.0, 5.0 + 16.0 * i as f32), text, theme::TEXT);
         }
     }
+}
+
+/// Among those that were read.
+fn count_of_today(changesets: &Changesets) -> u32 {
+    let midnight = jiff::ZonedDateTime::now().start_of_day().map_or(i64::MAX, |midnight| midnight.timestamp().as_millisecond());
+    (0..changesets.count).take_while(|&place| changesets.latest(place).is_some_and(|changeset| changeset.last_change >= midnight)).count() as u32
 }
 
 /// Fits in its column: "9999", "31k", "4M".
