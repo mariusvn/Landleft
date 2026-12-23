@@ -34,6 +34,8 @@ mod new_world;
 mod object;
 mod object_panel;
 mod open_world;
+#[cfg(target_os = "macos")]
+mod opened_files;
 mod outline;
 mod palette_panel;
 mod panels;
@@ -153,6 +155,8 @@ fn main() -> std::process::ExitCode {
         splash: !automated,
         automated,
     };
+    #[cfg(target_os = "macos")]
+    opened_files::listen();
     match eframe::run_native("landleft", startup::options(window, &settings), Box::new(move |cc| Ok(Box::new(app::App::new(cc, args))))) {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(e) => {

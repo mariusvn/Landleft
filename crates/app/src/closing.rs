@@ -133,6 +133,20 @@ impl App {
         true
     }
 
+    /// Hidden in the notification area, minimised in the Dock or behind other windows.
+    #[cfg(target_os = "macos")]
+    pub fn bring_window_back(&mut self, ctx: &Context) {
+        let state = &mut self.tools.serving.closing;
+        if std::mem::take(&mut state.is_hidden) {
+            if let Some(tray) = &state.tray {
+                tray.show(None);
+            }
+            ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+        }
+        ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd(ViewportCommand::Focus);
+    }
+
     /// Also called while the window is hidden, when the icon wakes it up.
     pub fn follow_tray(&mut self, ctx: &Context) {
         let state = &mut self.tools.serving.closing;

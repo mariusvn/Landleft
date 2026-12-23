@@ -71,6 +71,9 @@ its changes. `F11` hides every panel, leaving the map and the status bar.
 Undo and Redo act on the **style, the dictionary and the lore**, the only things edited here. Map data are undone by changeset, in
 History; the menu says "Undo: road width", never just "Undo".
 
+A world also opens when its file is double-clicked, dropped on the window or, on macOS, dropped on the icon of the Dock. The window comes
+back if it was hidden or minimised, and asks the same questions before leaving the world it shows.
+
 **Help → Guide** says how to do the usual things, a page each, with the buttons that do them. It stays open beside the work.
 
 ### 2.3 Toolbar

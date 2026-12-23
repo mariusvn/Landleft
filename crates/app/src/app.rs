@@ -678,6 +678,15 @@ impl eframe::App for App {
     /// Before each frame, and also while the window is hidden.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.follow_tray(ctx);
+        #[cfg(target_os = "macos")]
+        if let Some(path) = crate::opened_files::take(ctx, !self.is_opening()) {
+            self.bring_window_back(ctx);
+            self.welcome = None;
+            // opening it again would cut its guests off for nothing
+            if !self.world.as_ref().and_then(|world| world.here.as_ref()).is_some_and(|here| here.world.path() == path) {
+                self.open_file(ctx, &path);
+            }
+        }
         self.follow_connection(ctx);
     }
 
