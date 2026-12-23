@@ -1,6 +1,7 @@
 name: ci
 # GitHub's macOS runners are often missing for hours: macOS is only built for tags, or alone when started by hand
-# (Run workflow, or `gh workflow run ci.yml --ref <branch> [-f os=ubuntu-latest]`). Both also make the installers.
+# (Run workflow, or `gh workflow run ci.yml --ref <branch> [-f os=ubuntu-24.04]`). Both also make the installers.
+# Not the latest Ubuntu: a program only runs where glibc is at least as recent as where it was built
 on:
   push:
   pull_request:
@@ -8,7 +9,7 @@ on:
     inputs:
       os:
         type: choice
-        options: [macos-latest, ubuntu-latest, windows-latest]
+        options: [macos-latest, ubuntu-24.04, windows-latest]
         default: macos-latest
 jobs:
   build:
@@ -19,9 +20,13 @@ jobs:
         os: >-
           ${{ fromJSON(
             github.event_name == 'workflow_dispatch' && format('["{0}"]', inputs.os)
-            || startsWith(github.ref, 'refs/tags/') && '["windows-latest", "ubuntu-latest", "macos-latest"]'
-            || '["windows-latest", "ubuntu-latest"]') }}
+            || startsWith(github.ref, 'refs/tags/') && '["windows-latest", "ubuntu-24.04", "macos-latest"]'
+            || '["windows-latest", "ubuntu-24.04"]') }}
     runs-on: ${{ matrix.os }}
+    env:
+      IS_RELEASE: ${{ startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch' }}
+      # on Linux they are inside the program, and five times its size
+      CARGO_PROFILE_RELEASE_STRIP: debuginfo
     steps:
       - uses: actions/checkout@v5
       # the tests use rosm's client code, which reaches the system keychain through libdbus
@@ -32,11 +37,12 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
-      - run: cargo test --workspace
+      # as the release, so that everything is compiled once
+      - run: cargo test --workspace ${{ env.IS_RELEASE == 'true' && '--release' || '' }}
       - run: cargo build --release -p landleft
       # .msi on Windows, .dmg on macOS, .deb and .AppImage on Linux
       - name: Installers
-        if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
+        if: env.IS_RELEASE == 'true'
         shell: bash
         working-directory: crates/app
         run: |

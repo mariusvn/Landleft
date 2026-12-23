@@ -54,6 +54,8 @@ identifier = "io.github.landleft"
 category = "Productivity"
 description = "Your own OpenStreetMap server"
 homepage = "https://github.com/mariusvn/Landleft"
+# the maintainer of the .deb
+authors = ["mariusvn"]
 before-packaging-command = "cargo build --release -p landleft"
 out-dir = "../../target/packages"
 binaries = [{ path = "landleft", main = true }]
