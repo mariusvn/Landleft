@@ -49,5 +49,6 @@ When `Cargo.lock` changes: `cargo about generate -m crates/app/Cargo.toml about.
 user has tried it and `cargo test --workspace` and `cargo build --release -p landleft` pass here, then deleted.
 
 Merges do not wait for CI: it runs on every push to keep track, and a failure seen there is fixed next. Only a tag needs it green
-before its release. It runs on Windows and Linux; macOS, whose runners are often missing, is built for tags only, or on request:
-`gh workflow run ci.yml --ref <branch>`. Ask for it when a change touches what differs on macOS, not by habit.
+before its release. A push runs the tests on Windows and Linux. A tag, or a request, also makes the installers; macOS, whose runners
+are often missing, only runs then: `gh workflow run ci.yml --ref <branch> [-f os=ubuntu-24.04]`. Ask for it when a change touches what
+differs there, not by habit.
