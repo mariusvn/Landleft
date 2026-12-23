@@ -11,7 +11,7 @@ the map by itself.
 ![The Style layout: rules on the left, the map, the selected rule on the right](docs/window.png)
 
 > [!WARNING]
-> **Early days.** It has only been used on Windows, by its author, and the real JOSM has not been tried.
+> **Early days.** It has mostly been used on Windows, by its author, and the real JOSM has not been tried.
 > The format of the worlds may still change without a way to convert them: keep your data elsewhere too.
 
 ## Not a stack, a program
@@ -48,11 +48,13 @@ The window is in English and French.
 *Map data in the pictures © OpenStreetMap contributors.*
 
 ## Installing it
-From the [releases](https://github.com/mariusvn/Landleft/releases):
+The first release is on its way. Until it is out, [build it](#building). It will be in the
+[releases](https://github.com/mariusvn/Landleft/releases):
 - **Windows**: the `.msi`.
 - **macOS (Apple Silicon)**: the `.dmg`. It is not notarised: the first time, open it from System Settings → Privacy & Security →
   Open Anyway.
-- **Linux (x86-64)**: the `.deb` (Debian, Ubuntu…), or the `.AppImage` elsewhere (make it executable, then run it).
+- **Linux (x86-64)**: the `.deb` (Debian 13, Ubuntu 24.04 or later), or the `.AppImage` elsewhere (make it
+  executable, then run it).
 
 ## Trying it
 1. File → New World, or File → Import.
@@ -86,11 +88,25 @@ It needs a recent stable Rust toolchain (edition 2024) and a C compiler.
 cargo run --release -p landleft
 ```
 
-`cargo test --workspace` runs the tests. `trials/` holds the experiments quoted in PLAN.md; it is not part of the program.
+`cargo test --workspace` runs the tests.
+
+| Crate | Role |
+|---|---|
+| `store` | the world file: objects, history, shapes, import and export |
+| `map` | styles, drawing, tiles |
+| `server` | the OpenStreetMap API, logins, tiles and the page for browsers |
+| `app` | the `landleft` program: window and command line |
+
+The look, the dialogs, the translations and the reading of OSM files come from [Casing](https://github.com/mariusvn/Casing), shared with
+rosm. `trials/` holds the experiments quoted in PLAN.md; it is not part of the program.
 
 ## AI-assisted development
 Most of the code, tests and documentation in this repository are written by an AI (Claude, by Anthropic, through Claude
 Code), following the author's instructions; the author tests and approves the results.
 
+## Contributing
+Bug reports, suggestions and pull requests are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md).
+
 ## Licence
-[MIT](LICENSE), except the pictures listed in [NOTICE](NOTICE).
+[MIT](LICENSE), except the pictures, map symbols and fonts listed in [NOTICE](NOTICE). The licences of the Rust dependencies are in
+[THIRD-PARTY-LICENSES.txt](THIRD-PARTY-LICENSES.txt).

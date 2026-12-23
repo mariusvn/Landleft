@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: rosm
+    url: https://github.com/mariusvn/ROSM/issues
+    about: Problems with the editor rather than with the server or the map.

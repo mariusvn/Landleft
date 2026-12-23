@@ -1,0 +1,71 @@
+name: Bug report
+description: Something in landleft does not work as it should.
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug. If a world was damaged, close landleft and keep a copy of the file as it is.
+        Do not attach a world: it holds its users and their hashed passwords. Export its data as `.osm` instead.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you saw, including any message in the status bar or a dialog.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: The shortest list of steps that shows the bug.
+      placeholder: |
+        1. Import town.osm
+        2. Server → Start the Server
+        3. Upload a building from rosm
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: dropdown
+    id: damage
+    attributes:
+      label: Was a world damaged, or an edit lost?
+      options:
+        - "No"
+        - "Yes"
+        - "I am not sure"
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: landleft version
+      description: In Help → About, or the commit you built.
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options:
+        - Windows
+        - macOS
+        - Linux
+    validations:
+      required: true
+  - type: input
+    id: editor
+    attributes:
+      label: Editor
+      description: rosm, JOSM or another, and its version, if it plays a part.
+  - type: textarea
+    id: more
+    attributes:
+      label: Anything else
+      description: Screenshots, the size of the world, a graphics card used to draw the map…
