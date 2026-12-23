@@ -77,8 +77,7 @@ website, an import tool, a tile renderer, a web server, and the scripts between 
 > [!NOTE]
 > landleft is young: keep a copy of your data elsewhere, as the format of the worlds may still change.
 
-The first release is on its way. Until it is out, [build it](#building). It will be in the
-[releases](https://github.com/mariusvn/Landleft/releases):
+Take it from the [latest release](https://github.com/mariusvn/Landleft/releases/latest), or [build it](#building):
 - **Windows**: the `.msi`.
 - **macOS (Apple Silicon)**: the `.dmg`. It is not notarised: the first time, open it from System Settings → Privacy & Security →
   Open Anyway.
