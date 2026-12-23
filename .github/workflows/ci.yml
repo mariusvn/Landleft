@@ -41,6 +41,11 @@ jobs:
       - name: Rust
         shell: bash
         run: |
+          if [ "$RUNNER_ENVIRONMENT" = self-hosted ]; then
+            # a runner keeps the PATH of the day it was set up
+            export PATH="$HOME/.cargo/bin:$PATH"
+            echo "$HOME/.cargo/bin" >> $GITHUB_PATH
+          fi
           rustup toolchain install stable --profile minimal
           echo RUSTUP_TOOLCHAIN=stable >> $GITHUB_ENV
       # not on our own Mac: it needs none, and there its last step waits for a password for ever
