@@ -205,7 +205,6 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("OAuth needs rosm closed: both listen at the same port.", "OAuth demande que rosm soit fermé : les deux écoutent sur le même port."),
     ("JOSM does not log in for these two: they need a personal address.", "JOSM ne se connecte pas pour ces deux-là : il leur faut une adresse personnelle."),
     ("The internet", "Internet"),
-    ("Anyone can knock now. Passwords are never sent as they are, but nothing else is hidden: whoever listens on the way can read the world, and act in the name of who is working.", "N'importe qui peut frapper à la porte. Les mots de passe ne sont jamais envoyés tels quels, mais rien d'autre n'est caché : qui écoute en chemin peut lire le monde, et agir au nom de la personne qui travaille."),
     ("JOSM does not log in for these two: over the internet, they only work if the map can be seen without logging in, which the Server dialog allows.", "JOSM ne se connecte pas pour ces deux-là : par internet, ils ne marchent que si la carte peut être vue sans se connecter, ce que permet la fenêtre Serveur."),
     ("Over the internet, editors log in with OAuth 2.0:", "Par internet, les éditeurs se connectent avec OAuth 2.0 :"),
     ("The map in a browser and the tiles only work there if they can be seen without logging in, which the Server dialog allows.", "La carte dans un navigateur et les tuiles n'y marchent que si elles peuvent être vues sans se connecter, ce que permet la fenêtre Serveur."),

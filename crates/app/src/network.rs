@@ -157,12 +157,11 @@ impl App {
                 return warn(ui, tr!("This computer has no network: nobody else can reach it"));
             }
             match server.door() {
-                None => {}
+                None | Some(Door::Open(_)) => {}
                 Some(Door::Opening) => {
                     ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
                     dialog::hint(ui, tr!("Asking the router to let the internet in…"));
                 }
-                Some(Door::Open(_)) => warn(ui, tr!("Anyone can knock now. Passwords are never sent as they are, but nothing else is hidden: whoever listens on the way can read the world, and act in the name of who is working.")),
                 Some(Door::Shut(because)) => {
                     warn(ui, &shut_text(&because));
                     dialog::hint(ui, tr!("Only your network can reach the world for now."));
