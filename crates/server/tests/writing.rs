@@ -9,13 +9,12 @@ use server::MAX_CHANGES;
 use std::io::Write;
 use store::{Counts, Kind, Role};
 
-/// The owner, who needs no password here.
-fn owner() -> String {
-    basic("Zoé <z>", "")
+fn owner(test: &Test) -> String {
+    test.login("Zoé <z>")
 }
 
 fn write(test: &Test, method: &str, path: &str, body: &str) -> Reply {
-    test.send(method, &format!("/api/0.6/{path}"), &[("Authorization", &owner())], body)
+    test.send(method, &format!("/api/0.6/{path}"), &[("Authorization", &owner(test))], body)
 }
 
 fn open(test: &Test) -> i64 {
@@ -48,7 +47,7 @@ fn a_changeset_from_opening_to_closing() {
         assert_eq!(reply.header("error"), Some(reply.text()), "JOSM reads the header");
     };
     // someone else's
-    let alice = basic("alice", PASSWORD);
+    let alice = test.login("alice");
     for (method, path, body) in [("PUT", format!("changeset/{id}"), "<osm><changeset/></osm>"), ("PUT", format!("changeset/{id}/close"), ""), ("POST", format!("changeset/{id}/upload"), "<osmChange/>")] {
         refused(test.send(method, &format!("/api/0.6/{path}"), &[("Authorization", &alice)], body), 409, "The user doesn't own that changeset");
     }
@@ -200,18 +199,18 @@ fn a_broken_connection_applies_all_or_nothing() {
     let text = format!("<osmChange>{NEW_NODE}{}</osmChange>", " ".repeat(200_000)).replace("CS", &id.to_string());
     let path = format!("/api/0.6/changeset/{id}/upload");
     // lost while sending
-    let mut stream = test.start_sending("POST", &path, &[("Authorization", &owner())], text.len());
+    let mut stream = test.start_sending("POST", &path, &[("Authorization", &owner(&test))], text.len());
     stream.write_all(&text.as_bytes()[..100_000]).unwrap();
     drop(stream);
     // lost before the answer
     std::thread::sleep(std::time::Duration::from_millis(200));
     assert_eq!(state(&test), before);
-    let mut stream = test.start_sending("POST", &path, &[("Authorization", &owner())], text.len());
+    let mut stream = test.start_sending("POST", &path, &[("Authorization", &owner(&test))], text.len());
     stream.write_all(text.as_bytes()).unwrap();
     stream.shutdown(std::net::Shutdown::Both).unwrap();
     drop(stream);
     // whether the server got it all or not, sending it again gives the answer, and one node
-    let reply = test.send("POST", &path, &[("Authorization", &owner())], &text);
+    let reply = test.send("POST", &path, &[("Authorization", &owner(&test))], &text);
     assert!(reply.status == 200 && reply.text().contains("new_id=\"5\""), "{}", reply.text());
     assert_eq!(test.world.read().unwrap().counts().unwrap().nodes, before.1.nodes + 1);
 }
@@ -220,7 +219,7 @@ fn a_broken_connection_applies_all_or_nothing() {
 fn compressed_uploads() {
     let test = start();
     let id = open(&test);
-    let send = |encoding: &str, body: &[u8]| test.send("POST", &format!("/api/0.6/changeset/{id}/upload"), &[("Authorization", &owner()), ("Content-Encoding", encoding)], body);
+    let send = |encoding: &str, body: &[u8]| test.send("POST", &format!("/api/0.6/changeset/{id}/upload"), &[("Authorization", &owner(&test)), ("Content-Encoding", encoding)], body);
     let gzip = |text: &[u8]| {
         let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
         encoder.write_all(text).unwrap();
@@ -247,7 +246,7 @@ fn long_bodies_are_for_editors() {
     let long = vec![b' '; 3_000_000];
     let reply = test.send("POST", "/api/0.6/changeset/1/upload", &[], &long);
     assert_eq!((reply.status, reply.header("error"), reply.header("access-control-allow-origin")), (401, Some("Couldn't authenticate you"), Some("*")), "the answer arrives although the body was refused");
-    assert_eq!(test.send("POST", "/api/0.6/changeset/1/upload", &[("Authorization", &owner())], &long).status, 409, "read, then refused for its changeset");
+    assert_eq!(test.send("POST", "/api/0.6/changeset/1/upload", &[("Authorization", &owner(&test))], &long).status, 409, "read, then refused for its changeset");
 }
 
 #[test]
@@ -278,7 +277,7 @@ fn objects_one_by_one() {
 fn rights_are_those_of_the_moment() {
     let test = start();
     let alice = test.add("alice", Role::Editor, Some(PASSWORD));
-    let auth = basic("alice", PASSWORD);
+    let auth = test.login("alice");
     let create = || test.send("PUT", "/api/0.6/changeset/create", &[("Authorization", &auth)], "<osm><changeset/></osm>").status;
     let change = |change: &dyn Fn(&mut store::Edit)| {
         let mut edit = test.world.write().unwrap();

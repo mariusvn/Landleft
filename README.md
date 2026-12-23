@@ -14,6 +14,7 @@ One lays out the railway while another builds the old town, and everybody's map 
 
 - **Over the internet too**: landleft asks your router to let your friends in, and shows the address to send them.
 - **An account each**: some draw, some only look. Every change carries the name of its author.
+- **Passwords are never sent**: you log in on a page of your browser, which proves that you know yours without giving it away.
 - **Nobody erases anybody**: when two people change the same building, the second one is told, and chooses.
 - **The editor they like**: rosm connects with one button, JOSM gets an address to paste. So does any other desktop editor that lets you
   choose its server and logs in with OAuth 2.0 (with PKCE).

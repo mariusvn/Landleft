@@ -159,15 +159,13 @@ Traps found in the JOSM, iD and openstreetmap.org sources; each becomes a test:
 - iD may send gzipped uploads.
 
 **Login**, the real friction point:
-- **JOSM**: accepts a plain user name and password on a private server, so nothing to register. (JOSM's latest build
-  shows this choice only in expert mode: the "Connect an editor" page has to say so.) OAuth 2.0 is offered too, with a
-  fixed client id to paste.
+- **JOSM**: OAuth 2.0, nothing to register. It shows the choice of the server only in expert mode: the "Connect an editor" page
+  says so. Plain passwords were accepted at first, then removed: they travel in clear.
 - **rosm**: OAuth 2.0 as today; landleft accepts rosm as a known application. One click, no typing.
 - **iD** can be embedded (ISC licence) and signed in directly by landleft. Optional, after the first release.
 
 Downloads work without login on this computer. Once the server is opened to others, a world is private by default.
-JOSM downloads anonymously when it uses a password, so a private world needs OAuth from JOSM, or a
-personal address holding a key (ROADMAP 2): to try in block A3.
+JOSM never logs in for presets and background maps: in a private world, those need a personal address holding a key.
 
 ### 3.3 Tiles: always up to date, nothing to schedule
 - **Shapes are prepared when data arrive, not when a tile is asked for.** Each object is assembled, then stored
@@ -340,7 +338,7 @@ Every version is kept, so nothing here needs a backup system.
 ### 3.8 Sharing with the group
 - By default the server only answers this computer. **"Open to my network"** is an explicit switch.
 - Roles: owner, editor, viewer. Passwords kept as SCRAM-SHA-256 does (600,000 rounds), tokens revocable, attempts limited.
-- **Over the internet, passwords must not travel in clear.** For a home PC: OAuth 2.0 only, and a login page that proves the password
+- **Over the internet, passwords must not travel in clear.** OAuth 2.0 only, and a login page that proves the password
   instead of sending it. No automatic certificate: it would publish the address of the house. For a rented server with a domain name:
   built-in HTTPS certificate.
 - A rented server needs no graphics card (3.4).

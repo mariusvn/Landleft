@@ -146,6 +146,19 @@ impl Test {
         user
     }
 
+    /// The header of a program where this user has logged in.
+    pub fn login(&self, name: &str) -> String {
+        let token = BASE64_URL_SAFE_NO_PAD.encode(name);
+        let hash = <sha2::Sha256 as sha2::Digest>::digest(&token);
+        if self.world.read().unwrap().token(&hash).unwrap().is_none() {
+            let mut edit = self.world.write().unwrap();
+            let user = edit.user_named(name).unwrap().unwrap().id;
+            edit.add_token(&hash, user, "oauth:test").unwrap();
+            edit.commit().unwrap();
+        }
+        format!("Bearer {token}")
+    }
+
     pub fn post(&self, path: &str, headers: &[(&str, &str)], fields: &[(&str, &str)]) -> Reply {
         let body = form_urlencoded::Serializer::new(String::new()).extend_pairs(fields).finish();
         self.send("POST", path, &[headers, &[("Content-Type", "application/x-www-form-urlencoded")]].concat(), &body)
@@ -161,9 +174,8 @@ impl Test {
 
 pub const PASSWORD: &str = "correct horse";
 
-pub fn basic(name: &str, password: &str) -> String {
-    format!("Basic {}", BASE64_STANDARD.encode(format!("{name}:{password}")))
-}
+/// What an old editor sends for the name "x" and the password "y".
+pub const BASIC: (&str, &str) = ("Authorization", "Basic eDp5");
 
 pub fn read_reply(mut stream: TcpStream) -> Reply {
     let mut bytes = Vec::new();

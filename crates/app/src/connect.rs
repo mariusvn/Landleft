@@ -351,17 +351,17 @@ fn josm_page(app: &mut App, ui: &mut Ui, connecting: &mut ConnectDialog, address
 
 fn other_page(app: &mut App, ui: &mut Ui, connecting: &mut ConnectDialog, address: &str) {
     let (reach, open_reading) = app.chosen_reach();
-    let only_oauth = reach == Reach::Internet;
-    ui.label(if only_oauth { tr!("Over the internet, editors log in with OAuth 2.0:") } else { tr!("Editors log in with a landleft name and password:") });
+    let of_map = |address: &str| [(tr!("Tiles"), format!("{address}/{{z}}/{{x}}/{{y}}.png")), (tr!("Presets"), format!("{address}/presets.xml")), (tr!("Browser"), format!("{address}/"))];
+    ui.label(tr!("Editors log in with OAuth 2.0:"));
     let mut addresses = vec![(tr!("Editors"), format!("{address}/api"))];
-    if !only_oauth || open_reading {
-        addresses.extend([(tr!("Tiles"), format!("{address}/{{z}}/{{x}}/{{y}}.png")), (tr!("Presets"), format!("{address}/presets.xml")), (tr!("Browser"), format!("{address}/"))]);
+    if !reach.is_open() || open_reading {
+        addresses.extend(of_map(address));
     }
     values(ui, "other_address", &addresses);
     if let Some(nearer) = app.nearer_addresses() {
         dialog::hint(ui, nearer);
     }
-    if only_oauth {
+    if reach == Reach::Internet {
         if !open_reading {
             dialog::hint(ui, tr!("The map in a browser and the tiles only work there if they can be seen without logging in, which the Server dialog allows."));
         }
@@ -369,7 +369,9 @@ fn other_page(app: &mut App, ui: &mut Ui, connecting: &mut ConnectDialog, addres
     }
     ui.label(tr!("For programs that cannot log in, a personal address:"));
     if let Some(personal) = personal_address(app, ui, connecting, address) {
-        values(ui, "personal_address", &[(tr!("Editors"), format!("{personal}/api")), (tr!("Tiles"), format!("{personal}/{{z}}/{{x}}/{{y}}.png"))]);
+        let mut addresses = vec![(tr!("Editors"), format!("{personal}/api"))];
+        addresses.extend(of_map(&personal));
+        values(ui, "personal_address", &addresses);
     }
 }
 

@@ -3,7 +3,7 @@
 use crate::access::{self, Action};
 use crate::activity::Deed;
 use crate::request::{answer, Answer, Call, Refusal};
-use crate::Shared;
+use crate::{oauth, Shared};
 use axum::http::{header, HeaderValue, StatusCode};
 use base64::prelude::*;
 use i18n::tr;
@@ -23,7 +23,9 @@ pub fn page(shared: &Shared, call: &Call) -> Result<Answer, Refusal> {
     }
     let db = shared.world.read()?;
     let user = access::identify(shared, call, &db)?;
-    access::check(shared, call, user.as_ref(), Action::Read)?;
+    if access::check(shared, call, user.as_ref(), Action::Read).is_err() {
+        return Ok(oauth::message_page(StatusCode::UNAUTHORIZED, tr!("Map"), tr!("This map is private. Ask whoever runs this server to let it be seen without logging in.")));
+    }
     shared.activity.record(call, user.as_ref(), Deed::LookedAtMap);
     let (settings, credit) = (db.settings()?, db.credit()?);
     let styles = tiles.styles();

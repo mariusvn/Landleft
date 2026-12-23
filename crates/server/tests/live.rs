@@ -89,7 +89,7 @@ fn play(uploads: usize, compare_every: usize, seed: u64) {
     let tiles = Arc::new(Tiles::with(world.clone(), style.clone(), fonts, Icons::default(), limits).unwrap());
     let server = Server::start_with(world.clone(), Options { port: 0, ..Default::default() }, Extras { tiles: Some(tiles.clone()), ..Default::default() }).unwrap();
     let test = Test::around(server, world.clone(), directory);
-    let login = basic("o", "");
+    let login = test.login("o");
     let mut dice = Dice(seed);
     let (place, [lat, lon]) = corner();
     let (mut nodes, mut things): (Vec<Node>, Vec<Thing>) = (Vec::new(), Vec::new());

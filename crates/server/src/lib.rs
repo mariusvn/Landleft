@@ -361,10 +361,6 @@ async fn serve(State(shared): State<Arc<Shared>>, ConnectInfo(peer): ConnectInfo
     if let Ok(id) = HeaderValue::from_str(shared.world.id()) {
         headers.insert(WORLD, id);
     }
-    if shared.options.reach == Reach::Internet && headers.contains_key(header::WWW_AUTHENTICATE) {
-        // else browsers ask for a password, and send it as it is
-        headers.insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer realm=\"landleft\""));
-    }
     answer
 }
 

@@ -25,8 +25,6 @@ pub const ROUNDS: u32 = 600_000;
 /// Then the salt and the stored key, in base 64.
 const FORMAT: &str = "scram-sha-256$600000$";
 
-/// How long a right password is accepted again without hashing it again.
-const REMEMBERED: Duration = Duration::from_secs(10 * 60);
 /// Wrong passwords accepted before making the next ones wait. More for a name: anyone can type someone else's.
 const FREE_FAILURES_OF_ADDRESS: u32 = 5;
 const FREE_FAILURES_OF_NAME: u32 = 20;
@@ -87,26 +85,13 @@ fn parts(hash: &str) -> Option<(Vec<u8>, Vec<u8>)> {
     Some((BASE64_STANDARD.decode(salt).ok()?, BASE64_STANDARD.decode(stored_key).ok()?))
 }
 
-/// What someone gives to log in.
-#[derive(Clone, Copy)]
-pub enum Given<'a> {
-    Password(&'a str),
-    /// By the login page: SCRAM's proof, and the message it is about. The message must never be accepted twice.
-    Proof { proof: &'a str, message: &'a str },
-}
-
-impl Given<'_> {
-    fn is_right(self, hash: &str) -> bool {
-        let Some((salt, stored_key)) = parts(hash) else { return false };
-        let key = match self {
-            Given::Password(password) => client_key(password, &salt, ROUNDS).as_ref().to_vec(),
-            Given::Proof { proof, message } => {
-                let Some(proof) = BASE64_STANDARD.decode(proof).ok().filter(|proof| proof.len() == 32) else { return false };
-                proof.iter().zip(sign(&stored_key, message.as_bytes()).as_ref()).map(|(a, b)| a ^ b).collect()
-            }
-        };
-        Sha256::digest(key).as_slice() == stored_key
-    }
+/// Whether the login page knew the password of this hash: SCRAM's proof, and the message it is about. A message must never
+/// be accepted twice.
+fn is_proof(proof: &str, message: &str, hash: &str) -> bool {
+    let Some((_, stored_key)) = parts(hash) else { return false };
+    let Some(proof) = BASE64_STANDARD.decode(proof).ok().filter(|proof| proof.len() == 32) else { return false };
+    let key: Vec<u8> = proof.iter().zip(sign(&stored_key, message.as_bytes()).as_ref()).map(|(a, b)| a ^ b).collect();
+    Sha256::digest(key).as_slice() == stored_key
 }
 
 /// Also logs out every program of this user, and takes back their personal addresses.
@@ -243,22 +228,17 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Checks passwords, remembers the right ones for a while and slows the wrong ones down.
+/// Checks passwords, and slows the wrong ones down.
 pub struct Passwords {
-    /// Mixed in what `verified` holds, which then means nothing outside this process.
-    salt: String,
-    /// Fingerprints of right passwords together with the hash they were checked against: once the password changes, the
-    /// old one is not found here any more. A disabled account is refused before looking.
-    verified: Mutex<HashMap<Vec<u8>, Instant>>,
+    /// Makes the salts of names that do not exist.
+    secret: String,
     /// Held during a check: one at a time, so that sending many at once does not go around the count.
     failures: Mutex<Failures>,
-    /// Checked for names that do not exist, so that they take as long as the others.
-    decoy: String,
 }
 
 impl Passwords {
     pub fn new() -> Passwords {
-        Passwords { salt: new_secret(), verified: Mutex::default(), failures: Mutex::default(), decoy: hash_password(&new_secret()) }
+        Passwords { secret: new_secret(), failures: Mutex::default() }
     }
 
     /// The salt the login page needs for this name, in base 64. A name that does not exist gets one too, always the same.
@@ -266,49 +246,26 @@ impl Passwords {
     pub fn salt_for(&self, db: &Db, name: &str) -> store::Result<String> {
         let user = db.user_named(name)?.filter(|user| !user.disabled);
         let salt = user.and_then(|user| parts(user.password.as_deref()?)).map(|(salt, _)| salt);
-        Ok(BASE64_STANDARD.encode(salt.unwrap_or_else(|| hash_secret(&format!("{}\n{}", self.salt, name.to_ascii_lowercase()))[..16].to_vec())))
+        Ok(BASE64_STANDARD.encode(salt.unwrap_or_else(|| hash_secret(&format!("{}\n{}", self.secret, name.to_ascii_lowercase()))[..16].to_vec())))
     }
 
-    pub fn check(&self, db: &Db, name: &str, given: Given, call: &Call) -> Result<User, LoginError> {
-        self.check_at(db, name, given, call.peer, call.is_local(), Instant::now())
+    pub fn check(&self, db: &Db, name: &str, proof: &str, message: &str, call: &Call) -> Result<User, LoginError> {
+        self.check_at(db, name, proof, message, call.peer, Instant::now())
     }
 
-    fn check_at(&self, db: &Db, name: &str, given: Given, peer: IpAddr, is_local: bool, now: Instant) -> Result<User, LoginError> {
+    fn check_at(&self, db: &Db, name: &str, proof: &str, message: &str, peer: IpAddr, now: Instant) -> Result<User, LoginError> {
         let user = db.user_named(name)?.filter(|user| !user.disabled);
-        if let Some(user) = user.as_ref().filter(|user| is_local && matches!(given, Given::Password("")) && needs_no_password(user)) {
-            return Ok(user.clone());
-        }
-        let hash = user.as_ref().and_then(|user| user.password.as_deref());
-        // a proof only works once: its message, new each time, makes its fingerprint useless later
-        let secret = match given {
-            Given::Password(password) => password.to_string(),
-            Given::Proof { proof, message } => format!("{message}\n{proof}"),
-        };
-        let fingerprint = hash_secret(&format!("{}\n{}\n{secret}", self.salt, hash.unwrap_or_default()));
-        let is_remembered = || hash.is_some() && lock(&self.verified).get(&fingerprint).is_some_and(|&since| now.duration_since(since) < REMEMBERED);
-        // someone already at work is not disturbed by an attack on their name
-        if let Some(user) = user.as_ref().filter(|_| is_remembered()) {
-            return Ok(user.clone());
-        }
         let mut failures = lock(&self.failures);
-        // an editor starts with several requests at once: the first one answered for the others
-        if let Some(user) = user.as_ref().filter(|_| is_remembered()) {
-            return Ok(user.clone());
-        }
         let sources = [Source::Address(network_of(peer)), Source::Name(name.to_lowercase())];
         let wait = sources.iter().map(|source| failures.wait(source, now)).max().unwrap_or_default();
         if !wait.is_zero() {
             return Err(LoginError::Wait(wait.as_secs() + 1));
         }
-        let is_right = given.is_right(hash.unwrap_or(&self.decoy));
-        match user.filter(|user| is_right && user.password.is_some()) {
+        match user.filter(|user| user.password.as_deref().is_some_and(|hash| is_proof(proof, message, hash))) {
             Some(user) => {
                 for source in &sources {
                     failures.0.remove(source);
                 }
-                let mut verified = lock(&self.verified);
-                verified.retain(|_, since| now.duration_since(*since) < REMEMBERED);
-                verified.insert(fingerprint, now);
                 Ok(user)
             }
             None => {
@@ -350,72 +307,66 @@ mod tests {
         let salt = "W22ZaJ0SNY7soEsUEjb6gQ==";
         let stored_key = Sha256::digest(client_key("pencil", &BASE64_STANDARD.decode(salt).unwrap(), 4096));
         let hash = format!("{FORMAT}{salt}${}", BASE64_STANDARD.encode(stored_key));
-        let given = |proof, message| Given::Proof { proof, message }.is_right(&hash);
+        let given = |proof, message| is_proof(proof, message, &hash);
         let proof = "dHzbZapWIk4jUhN+Ute9ytag9zjfMHgsqmmiz7AndVQ=";
         assert!(given(proof, message));
         assert!(!given(proof, "another message") && !given("", message) && !given("dHzb", message));
         assert!(FORMAT.contains(&format!("${ROUNDS}$")));
     }
 
+    /// What the login page makes of this password, for the message "page".
+    fn proof(world: &World, name: &str, password: &str) -> String {
+        let user = world.read().unwrap().user_named(name).unwrap().unwrap();
+        let (salt, stored_key) = parts(user.password.as_deref().unwrap()).unwrap();
+        let (key, signature) = (client_key(password, &salt, ROUNDS), sign(&stored_key, b"page"));
+        BASE64_STANDARD.encode(key.as_ref().iter().zip(signature.as_ref()).map(|(a, b)| a ^ b).collect::<Vec<u8>>())
+    }
+
     #[test]
     fn failures_are_slowed_down_by_address_and_by_name() {
         let (_directory, world, alice) = new_world();
         set_password(&world, alice, "correct horse").unwrap();
+        let (right, wrong) = (proof(&world, "alice", "correct horse"), proof(&world, "alice", "wrong"));
         let passwords = Passwords::new();
         let db = world.read().unwrap();
         let start = Instant::now();
         let at = |seconds: u64| start + Duration::from_secs(seconds);
         let address = |last: u8| IpAddr::from([192, 168, 1, last]);
-        let try_from = |peer: IpAddr, password: &str, now: Instant| passwords.check_at(&db, "Alice", Given::Password(password), peer, false, now);
+        let try_from = |peer: IpAddr, proof: &str, now: Instant| passwords.check_at(&db, "Alice", proof, "page", peer, now);
         for _ in 0..FREE_FAILURES_OF_ADDRESS {
-            assert!(matches!(try_from(address(1), "wrong", start), Err(LoginError::Wrong)));
+            assert!(matches!(try_from(address(1), &wrong, start), Err(LoginError::Wrong)));
         }
-        assert!(matches!(try_from(address(1), "correct horse", start), Err(LoginError::Wait(_))), "not even looked at");
-        assert!(matches!(passwords.check_at(&db, "nobody", Given::Password("x"), address(1), false, start), Err(LoginError::Wait(_))), "whatever the name");
+        assert!(matches!(try_from(address(1), &right, start), Err(LoginError::Wait(_))), "not even looked at");
+        assert!(matches!(passwords.check_at(&db, "nobody", "x", "page", address(1), start), Err(LoginError::Wait(_))), "whatever the name");
         // the wait gets longer each time
-        assert!(matches!(try_from(address(1), "wrong", at(2)), Err(LoginError::Wrong)));
-        assert!(matches!(try_from(address(1), "wrong", at(3)), Err(LoginError::Wait(_))));
+        assert!(matches!(try_from(address(1), &wrong, at(2)), Err(LoginError::Wrong)));
+        assert!(matches!(try_from(address(1), &wrong, at(3)), Err(LoginError::Wait(_))));
         // a new address for each try: the name is what counts
         for last in 10..10 + (FREE_FAILURES_OF_NAME - FREE_FAILURES_OF_ADDRESS - 1) as u8 {
-            assert!(matches!(try_from(address(last), "wrong", at(3)), Err(LoginError::Wrong)));
+            assert!(matches!(try_from(address(last), &wrong, at(3)), Err(LoginError::Wrong)));
         }
-        assert!(matches!(try_from(address(99), "correct horse", at(3)), Err(LoginError::Wait(_))));
-        assert_eq!(try_from(address(99), "correct horse", at(10)).unwrap().id, alice);
-        // now at work: wrong passwords of others do not stop them
-        for last in 100..140 {
-            let _ = try_from(address(last), "wrong", at(10));
-        }
-        assert!(try_from(address(99), "correct horse", at(11)).is_ok());
-        assert!(try_from(address(99), "correct horse", at(12) + REMEMBERED).is_ok(), "failures are forgotten one day too");
+        assert!(matches!(try_from(address(99), &right, at(3)), Err(LoginError::Wait(_))));
+        assert_eq!(try_from(address(99), &right, at(10)).unwrap().id, alice);
+        assert!(matches!(try_from(address(99), &wrong, at(10)), Err(LoginError::Wrong)), "forgiven");
     }
 
     #[test]
-    fn a_remembered_password_dies_with_it() {
+    fn a_password_opens_until_it_changes() {
         let (_directory, world, alice) = new_world();
-        set_password(&world, alice, "correct horse").unwrap();
+        assert!(matches!(set_password(&world, alice, ""), Err(PasswordError::TooShort)));
         let passwords = Passwords::new();
-        let check = |password: &str| passwords.check_at(&world.read().unwrap(), "alice", Given::Password(password), IpAddr::from([10, 0, 0, 1]), false, Instant::now());
-        assert!(check("correct horse").is_ok() && check("correct horse").is_ok());
+        let check = |name: &str, proof: &str| passwords.check_at(&world.read().unwrap(), name, proof, "page", IpAddr::from([10, 0, 0, 1]), Instant::now());
+        assert!(check("mvan", "").is_err() && check("alice", "").is_err(), "no password was set");
+        set_password(&world, alice, "correct horse").unwrap();
+        let old = proof(&world, "alice", "correct horse");
+        assert!(check("alice", &old).is_ok());
         set_password(&world, alice, "battery staple").unwrap();
-        assert!(matches!(check("correct horse"), Err(LoginError::Wrong)));
-        assert!(check("battery staple").is_ok());
+        let new = proof(&world, "alice", "battery staple");
+        assert!(check("alice", &old).is_err() && check("alice", &new).is_ok());
         let mut edit = world.write().unwrap();
         edit.set_disabled(alice, true).unwrap();
         edit.commit().unwrap();
-        assert!(matches!(check("battery staple"), Err(LoginError::Wrong)));
-    }
-
-    #[test]
-    fn only_the_owner_does_without_a_password_and_only_here() {
-        let (_directory, world, alice) = new_world();
-        let passwords = Passwords::new();
-        let check = |name: &str, password: &str, is_local: bool| passwords.check_at(&world.read().unwrap(), name, Given::Password(password), IpAddr::from([127, 0, 0, 1]), is_local, Instant::now()).is_ok();
-        assert!(check("mvan", "", true));
-        assert!(!check("mvan", "", false) && !check("mvan", "guess", true));
-        assert!(!check("alice", "", true), "an editor whose password was not set yet");
-        assert!(matches!(set_password(&world, alice, ""), Err(PasswordError::TooShort)));
-        set_password(&world, 1, "correct horse").unwrap();
-        assert!(!check("mvan", "", true), "a password was set: it is needed everywhere");
+        assert!(matches!(check("alice", &new), Err(LoginError::Wrong)));
     }
 
     #[test]
@@ -426,7 +377,7 @@ mod tests {
             assert!(add_user(&world, name, Role::Editor, password).is_err(), "{name}");
         }
         let passwords = Passwords::new();
-        let tomas = passwords.check_at(&world.read().unwrap(), "tomas", Given::Password("correct horse"), IpAddr::from([10, 0, 0, 1]), false, Instant::now()).unwrap();
+        let tomas = passwords.check_at(&world.read().unwrap(), "tomas", &proof(&world, "tomas", "correct horse"), "page", IpAddr::from([10, 0, 0, 1]), Instant::now()).unwrap();
         assert_eq!(tomas.role, Role::Viewer);
         let change = |change: &dyn Fn(&mut store::Edit) -> store::Result<()>| {
             let mut edit = world.write()?;

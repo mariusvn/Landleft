@@ -68,19 +68,17 @@ fn who_may_look() {
     let key = server::create_key(&test.world, viewer).unwrap();
     for path in paths {
         assert_eq!(status(path, &[]), 401, "{path}");
-        assert_eq!(status(path, &[("Authorization", &basic("vera", PASSWORD))]), 200, "{path}");
-        assert_eq!(status(path, &[("Authorization", &basic("vera", "wrong pass"))]), 401, "{path}");
+        assert_eq!(status(path, &[("Authorization", &test.login("vera"))]), 200, "{path}");
+        assert_eq!(status(path, &[BASIC]), 401, "{path}");
         assert_eq!(status(&format!("/k/{key}{path}"), &[]), 200, "{path}");
         assert_eq!(status(&format!("/k/x{path}"), &[]), 403, "{path}");
     }
-    // JOSM only uploads with a name and a password: with a personal address, any will do
-    let details = test.send("GET", &format!("/k/{key}/api/0.6/user/details"), &[("Authorization", &basic("any", "thing"))], "");
+    let details = test.send("GET", &format!("/k/{key}/api/0.6/user/details"), &[BASIC], "");
     assert!(details.status == 200 && details.text().contains("vera"));
     let db = test.world.read().unwrap();
     assert!(server::is_key_of(&db, &key, viewer).unwrap() && !server::is_key_of(&db, &key, 1).unwrap() && !server::is_key_of(&db, "x", viewer).unwrap());
     drop(db);
-    // the browser then asks for a name
-    assert!(test.send("GET", "/", &[], "").header("www-authenticate").is_some());
+    assert!(test.send("GET", "/", &[], "").text().contains("This map is private"), "for a human");
     let place = test.send("GET", &format!("/k/{key}"), &[], "");
     assert_eq!((place.status, place.header("location")), (308, Some(format!("{key}/").as_str())));
 
@@ -115,8 +113,10 @@ fn the_page_needs_nothing_from_outside() {
 fn an_upload_is_told_and_shows() {
     let (told, uploads) = channel();
     let (test, _tiles) = start_with_map(Options::default(), move |uploaded| told.send(uploaded.clone()).unwrap());
-    let login = basic("zoe", PASSWORD);
-    test.add("zoe", Role::Editor, Some(PASSWORD));
+    let login = {
+        test.add("zoe", Role::Editor, None);
+        test.login("zoe")
+    };
     let mut events = BufReader::new(test.start_sending("GET", "/live", &[], 0));
     let mut next_event = || loop {
         let mut line = String::new();

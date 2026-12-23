@@ -11,6 +11,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("uploaded {count} object", "a envoyé {count} objet"),
     // the page of the map, shown by the browser
     ("Map", "Carte"),
+    ("This map is private. Ask whoever runs this server to let it be seen without logging in.", "Cette carte est privée. Demandez à la personne qui gère ce serveur de la rendre visible sans se connecter."),
     ("Live", "En direct"),
     ("Connecting…", "Connexion…"),
     ("Style", "Style"),

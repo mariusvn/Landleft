@@ -186,7 +186,7 @@ impl Josm<'_> {
 #[test]
 fn josm_finds_the_objects_in_refusals() {
     let test = start();
-    let josm = Josm { test: &test, auth: basic("Zoé <z>", "") };
+    let josm = Josm { test: &test, auth: test.login("Zoé <z>") };
     let changeset = josm.open();
     let refused = |changes: &str, status: u16, pattern: &str| {
         let reply = josm.upload(&changeset, changes);
@@ -213,7 +213,7 @@ fn josm_finds_the_objects_in_refusals() {
 #[test]
 fn josm_only_accepts_200() {
     let test = start();
-    let josm = Josm { test: &test, auth: basic("Zoé <z>", "") };
+    let josm = Josm { test: &test, auth: test.login("Zoé <z>") };
     let changeset = josm.open();
     let object = |inside: &str| format!("<osm version='0.6' generator='JOSM'>{}</osm>", inside.replace("CS", &changeset));
     let mut replies = vec![
@@ -240,7 +240,7 @@ fn josm_only_accepts_200() {
 #[test]
 fn josm_reads_the_numbers() {
     let test = start();
-    let josm = Josm { test: &test, auth: basic("Zoé <z>", "") };
+    let josm = Josm { test: &test, auth: test.login("Zoé <z>") };
     let changeset = josm.open();
     changeset.parse::<i32>().expect("a bare number");
     let reply = josm.upload(&changeset, "<create>\n  <node id='-1' changeset='CS' lat='43.6' lon='3.87' />\n</create>\n<modify>\n  <node id='1' version='2' changeset='CS' lat='43.6' lon='3.87' />\n</modify>\n<delete>\n  <node id='3' version='1' changeset='CS'/>\n</delete>\n");
@@ -255,7 +255,7 @@ fn josm_reads_the_numbers() {
     }
 }
 
-/// With a password, JOSM still downloads without it: a private world needs its personal address, for writing as well.
+/// JOSM set to use a password sends one: with a personal address, any will do.
 #[test]
 fn josm_works_in_a_private_world_by_its_address() {
     let test = start();
@@ -265,10 +265,10 @@ fn josm_works_in_a_private_world_by_its_address() {
     let send = |method: &str, path: &str, headers: &[(&str, &str)], body: &str| test.send(method, &format!("/k/{key}/api/{path}"), &[headers, &[elsewhere]].concat(), body);
     assert_eq!(send("GET", "capabilities", &[], "").status, 200);
     assert_eq!(send("GET", &format!("0.6/{MAP}"), &[], "").status, 200);
-    let auth = basic("alice", PASSWORD);
-    let changeset = send("PUT", "0.6/changeset/create", &[("Authorization", &auth)], "<osm><changeset/></osm>").text().to_string();
+    let auth = BASIC.1;
+    let changeset = send("PUT", "0.6/changeset/create", &[("Authorization", auth)], "<osm><changeset/></osm>").text().to_string();
     let body = format!("<osmChange><create><node id='-1' changeset='{changeset}' lat='43.6' lon='3.87'/></create></osmChange>");
-    assert_eq!(send("POST", &format!("0.6/changeset/{changeset}/upload"), &[("Authorization", &auth)], &body).status, 200);
+    assert_eq!(send("POST", &format!("0.6/changeset/{changeset}/upload"), &[("Authorization", auth)], &body).status, 200);
     assert_eq!(test.world.read().unwrap().changeset(changeset.parse().unwrap()).unwrap().unwrap().user_name, "alice");
 }
 

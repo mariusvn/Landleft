@@ -62,26 +62,21 @@ fn trade<'a>(code: &'a str, changes: &[(&'a str, &'a str)]) -> Vec<(&'a str, &'a
 fn passwords() {
     let test = start();
     test.add("alice", Role::Editor, Some(PASSWORD));
-    let auth = |name: &str, password: &str| test.whoami("/api/0.6", &[("Authorization", &basic(name, password))]);
-    assert_eq!(auth("Alice", PASSWORD), Ok("alice".into()));
-    assert_eq!((auth("alice", "wrong"), auth("nobody", PASSWORD)), (Err(401), Err(401)));
-    // the owner of a new world has no password: from here only
-    assert_eq!(auth("Zoé <z>", ""), Ok("Zoé <z>".into()));
-    let owner = basic("Zoé <z>", "");
-    assert_eq!(test.whoami("/api/0.6", &[("Authorization", &owner), ELSEWHERE]), Err(401));
-    // even where nobody needs to log in, a program is told that its password is wrong
-    let refused = test.send("GET", "/api/0.6/node/1", &[("Authorization", &basic("alice", "wrong"))], "");
-    assert_eq!((refused.status, refused.header("error")), (401, Some("Couldn't authenticate you")));
-    assert_eq!(refused.header("www-authenticate"), Some("Basic realm=\"landleft\", charset=\"UTF-8\""));
-    for header in ["Basic", "Basic !!!", "Basic bm9jb2xvbg==", "Bearer x", "Digest x", ""] {
+    // even where nobody needs to log in, a program is told that it is not logged in; and nobody is asked for a password
+    let refused = test.send("GET", "/api/0.6/node/1", &[BASIC], "");
+    assert_eq!((refused.status, refused.header("www-authenticate")), (401, Some("Bearer realm=\"landleft\"")));
+    assert!(refused.header("error").unwrap().contains("OAuth 2.0"));
+    for header in ["Basic", "Basic !!!", "Bearer x", "Digest x", ""] {
         assert_eq!(test.whoami("/api/0.6", &[("Authorization", header)]), Err(401), "{header:?}");
     }
-    // too many: every password waits, and the program knows how long
-    let replies: Vec<Reply> = (0..6).map(|_| test.send("GET", "/api/0.6/node/1", &[("Authorization", &basic("alice", "wrong"))], "")).collect();
-    let last = &replies[5];
-    assert_eq!(last.status, 429);
-    assert!(last.header("retry-after").unwrap().parse::<u64>().unwrap() >= 1 && last.header("error").unwrap().starts_with("Too many wrong passwords"));
-    assert_eq!(auth("alice", PASSWORD), Ok("alice".into()), "already at work: not disturbed");
+    // too many: every password waits, the right one too
+    let page = || page_of(&test.send("GET", &josm_address(&[]), &[], ""));
+    let enter = |page: &str, proof: &str| test.post("/oauth2/authorize", &[], &[("page", page), ("name", "alice"), ("proof", proof)]);
+    for _ in 0..5 {
+        assert!(enter(&page(), "x").text().contains("Wrong name or password."));
+    }
+    let page = page();
+    assert!(enter(&page, &proof(&test, "alice", PASSWORD, &page)).text().contains("Too many wrong passwords."));
 }
 
 #[test]
@@ -90,7 +85,7 @@ fn only_editors_write() {
     test.add("alice", Role::Editor, Some(PASSWORD));
     test.add("victor", Role::Viewer, Some(PASSWORD));
     let write = |headers: &[(&str, &str)]| test.send("PUT", "/api/0.6/changeset/create", headers, "<osm><changeset/></osm>").status;
-    let (alice, victor) = (basic("alice", PASSWORD), basic("victor", PASSWORD));
+    let (alice, victor) = (test.login("alice"), test.login("victor"));
     assert_eq!((write(&[]), write(&[("Authorization", &victor)]), write(&[("Authorization", &alice)])), (401, 403, 200));
     let permissions = |auth: &str| test.send("GET", "/api/0.6/permissions.json", &[("Authorization", auth)], "").json()["permissions"].to_string();
     assert_eq!((permissions(&alice), permissions(&victor)), (r#"["allow_read_prefs","allow_write_api"]"#.into(), r#"["allow_read_prefs"]"#.into()));
@@ -107,7 +102,7 @@ fn a_private_world_is_read_by_its_personal_address() {
     assert_eq!((get(&format!("{address}/0.6/{MAP}")), get(&format!("{address}/capabilities"))), (200, 200));
     assert_eq!(test.whoami(&format!("{address}/0.6"), &[ELSEWHERE]), Ok("alice".into()));
     // JOSM sends what was typed in its login window as well: the address is enough
-    assert_eq!(test.whoami(&format!("{address}/0.6"), &[ELSEWHERE, ("Authorization", &basic("x", "y"))]), Ok("alice".into()));
+    assert_eq!(test.whoami(&format!("{address}/0.6"), &[ELSEWHERE, BASIC]), Ok("alice".into()));
     assert_eq!(get("/k/wrong/api/0.6/node/1"), 403);
     assert_eq!(test.whoami("/api/0.6", &[("Authorization", &format!("Bearer {key}"))]), Err(401), "a key is not a token");
     // nothing but the API is behind it
@@ -141,8 +136,6 @@ fn other_sites_get_nothing_by_themselves() {
     assert_eq!((read(&[("Origin", &here)]), read(&[("Host", &renamed), ("Origin", &format!("http://{renamed}"))])), (200, 401), "a site whose name leads here");
     assert_eq!((read(&[("Host", "localhost")]), read(&[("Host", "[::1]:80")]), read(&[("Host", "127.0.0.1.site.example")])), (200, 200, 401));
     assert_eq!((read(&[("X-Forwarded-For", "8.8.8.8")]), read(&[("Forwarded", "for=8.8.8.8")])), (401, 401), "a relay on this computer");
-    // the browser adds a remembered password by itself, never a token
-    assert_eq!(read(&[site, ("Authorization", &basic("alice", PASSWORD))]), 401);
     let key = server::create_key(&test.world, alice).unwrap();
     let reply = test.send("GET", &format!("/k/{key}/api/0.6/node/1"), &[site], "");
     assert_eq!((reply.status, reply.header("access-control-allow-origin"), reply.header("access-control-allow-credentials")), (200, Some("*"), None));
@@ -214,11 +207,9 @@ fn josm_logs_in_with_a_password() {
 }
 
 #[test]
-fn over_the_internet_only_the_browser_login_works() {
+fn over_the_internet_personal_addresses_do_not_work() {
     let test = start_with(Options { reach: Reach::Internet, ..Default::default() });
     let alice = test.add("alice", Role::Editor, Some(PASSWORD));
-    let refused = test.send("GET", "/api/0.6/user/details", &[("Authorization", &basic("alice", PASSWORD))], "");
-    assert_eq!((refused.status, refused.header("www-authenticate")), (401, Some("Bearer realm=\"landleft\"")), "no browser asks for a password");
     let key = server::create_key(&test.world, alice).unwrap();
     assert_eq!(test.status(&format!("/k/{key}/api/0.6/node/1"), &[]), 403);
     let page = page_of(&test.send("GET", &josm_address(&[]), &[ELSEWHERE], ""));
@@ -312,7 +303,7 @@ fn visits_are_written_once_in_a_while() {
     let test = start();
     let last_visit = || test.world.read().unwrap().user(OWNER).unwrap().unwrap().last_visit;
     assert_eq!(last_visit(), None);
-    let owner = basic("Zoé <z>", "");
+    let owner = test.login("Zoé <z>");
     assert_eq!(test.whoami("/api/0.6", &[("Authorization", &owner)]), Ok("Zoé <z>".into()));
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     while last_visit().is_none() && std::time::Instant::now() < deadline {
@@ -331,10 +322,10 @@ fn requests_are_logged_without_their_secrets() {
     let alice = test.add("alice", Role::Editor, Some(PASSWORD));
     let key = server::create_key(&test.world, alice).unwrap();
     let agent = |name: &'static str| ("User-Agent", name);
-    test.send("GET", "/api/0.6/user/details?token=secret", &[agent("JOSM/1.5 (x)"), ("Authorization", &basic("alice", PASSWORD))], "");
+    test.send("GET", "/api/0.6/user/details?token=secret", &[agent("JOSM/1.5 (x)"), ("Authorization", &test.login("alice"))], "");
     test.send("GET", &format!("/k/{key}"), &[agent("curl")], "");
     test.send("GET", &format!("/k/{key}/api/capabilities"), &[agent("curl")], "");
-    test.send("GET", "/api/0.6/user/details", &[agent("curl"), ("Authorization", &basic("alice", "wrong password"))], "");
+    test.send("GET", "/api/0.6/user/details", &[agent("curl"), BASIC], "");
     for x in 0..3 {
         test.send("GET", &format!("/tiles/atlas/3/{x}/0.png"), &[agent("QGIS")], "");
     }

@@ -2,7 +2,7 @@
 //! computer. They can keep no secret, so what protects the code is its verifier (RFC 7636) and the exact address it
 //! is sent to.
 
-use crate::login::{self, Given, LoginError, PROGRAM_PURPOSE};
+use crate::login::{self, LoginError, PROGRAM_PURPOSE};
 use crate::request::{answer, value, Answer, Call, Refusal};
 use crate::Shared;
 use axum::http::{header, HeaderValue, Method, StatusCode};
@@ -165,7 +165,7 @@ fn open_page(shared: &Shared, call: &Call) -> Result<Answer, Refusal> {
     let Some(client) = Client::find(call.parameter("client_id"), call.parameter("redirect_uri")) else {
         // never sent back: the address may be anyone's
         let text = tr!("This program is not known here. In JOSM, the client id is “{id}”.", id = JOSM);
-        return Ok(message_page(StatusCode::BAD_REQUEST, &text));
+        return Ok(message_page(StatusCode::BAD_REQUEST, tr!("Log in"), &text));
     };
     let state = call.parameter("state");
     if call.parameter("response_type") != Some("code") {
@@ -182,7 +182,7 @@ fn open_page(shared: &Shared, call: &Call) -> Result<Answer, Refusal> {
 }
 
 fn read_page(shared: &Shared, call: &Call) -> Result<Answer, Refusal> {
-    let expired = || Ok(message_page(StatusCode::BAD_REQUEST, tr!("This page is no longer valid. Log in again from your editor.")));
+    let expired = || Ok(message_page(StatusCode::BAD_REQUEST, tr!("Log in"), tr!("This page is no longer valid. Log in again from your editor.")));
     let form = call.form();
     if !call.is_same_origin() {
         return expired();
@@ -201,7 +201,7 @@ fn read_page(shared: &Shared, call: &Call) -> Result<Answer, Refusal> {
         }
         None => {
             let name = value(&form, "name").unwrap_or_default().trim();
-            match shared.passwords.check(&db, name, Given::Proof { proof: value(&form, "proof").unwrap_or_default(), message: page }, call) {
+            match shared.passwords.check(&db, name, value(&form, "proof").unwrap_or_default(), page, call) {
                 Ok(user) => user,
                 Err(LoginError::Store(e)) => return Err(e.into()),
                 Err(e) => return login_page(shared, call, asked, name, Some(e)),
@@ -261,8 +261,8 @@ fn page(status: StatusCode, title: &str, content: &str, sends_to: &str) -> Answe
     answer
 }
 
-fn message_page(status: StatusCode, text: &str) -> Answer {
-    page(status, tr!("Log in"), &format!("<p>{}</p>", escaped(text)), "")
+pub fn message_page(status: StatusCode, title: &str, text: &str) -> Answer {
+    page(status, title, &format!("<p>{}</p>", escaped(text)), "")
 }
 
 fn login_page(shared: &Shared, call: &Call, asked: Asked, name: &str, error: Option<LoginError>) -> Result<Answer, Refusal> {

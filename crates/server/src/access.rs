@@ -1,10 +1,9 @@
 //! Who sends a request, and what they may do.
 
-use crate::login::{self, Given, LoginError};
+use crate::login;
 use crate::request::{Call, Refusal};
 use crate::Shared;
 use axum::http::{header, StatusCode};
-use base64::prelude::*;
 use store::{Db, Role, User};
 
 /// Who can reach the server.
@@ -29,7 +28,7 @@ pub enum Action {
     Write,
 }
 
-/// The whole rule. `role`: of whoever logged in, by password, token or personal address. `is_local`: see `Call::is_local`.
+/// The whole rule. `role`: of whoever logged in, by token or personal address. `is_local`: see `Call::is_local`.
 pub fn is_allowed(action: Action, role: Option<Role>, reach: Reach, open_reading: bool, is_local: bool) -> bool {
     match (action, role) {
         (Action::Write, role) => role.is_some_and(Role::may_upload),
@@ -53,11 +52,6 @@ fn not_authenticated() -> Refusal {
     Refusal::new(StatusCode::UNAUTHORIZED, "Couldn't authenticate you")
 }
 
-/// Nothing is encrypted on the way: over the internet, no program may send a password or have a key in its addresses.
-fn only_oauth(shared: &Shared) -> bool {
-    shared.options.reach == Reach::Internet
-}
-
 /// The user a request speaks for; None when it names nobody. A wrong name, password, token or key is always refused, even
 /// where nobody is needed: the program must know that it is not logged in.
 pub fn identify(shared: &Shared, call: &Call, db: &Db) -> Result<Option<User>, Refusal> {
@@ -73,7 +67,8 @@ fn find_user(shared: &Shared, call: &Call, db: &Db) -> Result<Option<User>, Refu
         Ok(db.token(&login::hash_secret(secret))?.filter(|token| is_right_kind(&token.purpose) && !token.user.disabled).map(|token| token.user))
     };
     if let Some(key) = &call.key {
-        if only_oauth(shared) {
+        // it would travel in clear in every address
+        if shared.options.reach == Reach::Internet {
             return Err(Refusal::new(StatusCode::FORBIDDEN, "Personal addresses do not work while this world is open to the internet: log in with OAuth 2.0"));
         }
         // the address is enough: JOSM also sends whatever was typed in its login window
@@ -88,20 +83,10 @@ fn find_user(shared: &Shared, call: &Call, db: &Db) -> Result<Option<User>, Refu
     if scheme.eq_ignore_ascii_case("bearer") {
         return of_token(credentials, |purpose| purpose.starts_with(login::PROGRAM_PURPOSE))?.map(Some).ok_or_else(not_authenticated);
     }
-    if only_oauth(shared) {
-        return Err(Refusal::new(StatusCode::UNAUTHORIZED, "This world is open to the internet: log in with OAuth 2.0, not with a password"));
+    if scheme.eq_ignore_ascii_case("basic") {
+        return Err(Refusal::new(StatusCode::UNAUTHORIZED, "Passwords are not accepted here: choose OAuth 2.0 in the settings of your editor"));
     }
-    // a browser adds the password it remembers to what any site asks it to send
-    if !scheme.eq_ignore_ascii_case("basic") || call.is_foreign() {
-        return Err(not_authenticated());
-    }
-    let decoded = BASE64_STANDARD.decode(credentials).ok().and_then(|bytes| String::from_utf8(bytes).ok()).ok_or_else(not_authenticated)?;
-    let (name, password) = decoded.split_once(':').ok_or_else(not_authenticated)?;
-    shared.passwords.check(db, name, Given::Password(password), call).map(Some).map_err(|e| match e {
-        LoginError::Wrong => not_authenticated(),
-        LoginError::Wait(seconds) => Refusal { wait: Some(seconds), ..Refusal::new(StatusCode::TOO_MANY_REQUESTS, format!("Too many wrong passwords: try again in {seconds} seconds")) },
-        LoginError::Store(e) => e.into(),
-    })
+    Err(not_authenticated())
 }
 
 #[cfg(test)]
