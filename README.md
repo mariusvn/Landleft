@@ -1,18 +1,50 @@
 # <img src="assets/landleft-128.png" alt="" width="40" align="top"> landleft
 
-**Your own OpenStreetMap, in one program. You launch it, and everything is there:** the server your editor talks to, the database,
-the map that redraws itself, the styles, the history. Made for geofiction.
+**Invent a world, and give it a real map.** landleft is your own private OpenStreetMap, made for imaginary places. You draw in an
+editor, the map redraws itself, and nothing you ever drew is lost.
 
-No Docker, no PostgreSQL, no web server, no scheduled jobs, nothing to configure. One file to run, one file per world.
+It is one program. You launch it, and you have the server, the map, the styles and the history. No Docker, no database to set up.
 
-You map with [rosm](https://github.com/mariusvn/ROSM) or JOSM; landleft stores the world and shows it. What you upload appears on
-the map by itself.
+![A click on a street opens its rule; it gets wider, then every street of the town turns into a canal](docs/style.webp)
 
-![The Style layout: rules on the left, the map, the selected rule on the right](docs/window.png)
+## Make the map look like yours
+Click a street. landleft shows you every street drawn the same way and opens the rule behind them. Drag its width, pick another
+colour, and the map follows your mouse. In the picture above, a few clicks turn the streets of a town into canals.
 
-> [!WARNING]
-> **Early days.** It has mostly been used on Windows, by its author, and the real JOSM has not been tried.
-> The format of the worlds may still change without a way to convert them: keep your data elsewhere too.
+- **Widths that follow the zoom**, in pixels or in real metres, on a curve you pull with the mouse.
+- **One palette for the whole map.** Change `sea` once: the sea, the lakes and the rivers change together.
+- **Saved views** redraw your favourite places while you work, so you see at once what a change breaks elsewhere.
+- **Nobody sees your draft** until you publish it, and you can always go back to an older version.
+
+Start from Atlas, Old chart or Night. Compare puts any two of them side by side, or this month next to last summer.
+
+![The same town in two styles, on the sides of a line](docs/compare.webp)
+
+## Go back to any day
+Every change stays, for good. Drag the cursor and watch your town grow, from its first gardens to its last bench.
+
+![The cursor moves along the timeline, and the town builds itself from March to December](docs/history.webp)
+
+Undo a mistake from last month and keep what was built since. Give a name to a moment to come back to it. Click any building to see
+who changed it, when, and what it was before.
+
+## Invent your own tags
+A city with canal streets? Write `highway=canal_street`, say that it is similar to a canal, and that is all: the map draws it as
+water. landleft also publishes your tags as presets, with their fields, in the format JOSM loads.
+
+![The Tag Dictionary: a canal street, similar to a canal, with its fields and its look](docs/tags.webp)
+
+The tags nobody has described are listed too, which is how you find the spelling mistakes.
+
+## Draw, and watch it appear
+You draw in [rosm](https://github.com/mariusvn/ROSM), connected with one button, or in JOSM. What you upload shows on the map a moment
+later, without a button to press. See something wrong on the map? Click it, press `E`, and it opens in the
+editor, already selected.
+
+## Share it, and take it with you
+- **With friends**: accounts for those who draw and those who only look, on your network.
+- **In a browser**: the server gives a map to look at, and tiles for any other program.
+- **As files**: tiles and vector tiles (folder, MBTiles, PMTiles), OSM data with its history, or a picture ready to print.
 
 ## Not a stack, a program
 Running your own OpenStreetMap usually means putting together, and keeping alive, PostgreSQL with PostGIS, the OpenStreetMap
@@ -28,26 +60,13 @@ website, an import tool, a tile renderer, a web server, and the scripts between 
 
 *Measured on Windows with a small town, on a recent computer. A server that draws a whole region can go up to about 1.4 GB.*
 
-## What it does
-- **Any world.** Start from an ocean, from land, or from an `.osm` or `.osm.pbf` extract. All of Languedoc-Roussillon
-  (4 million nodes) is imported in about 80 seconds.
-- **A real OpenStreetMap server.** The editing API 0.6, with changesets, conflicts and history. rosm connects in one button; other
-  editors get an address to paste.
-- **The map in your style.** Three styles to start from (Atlas, Old chart, Night). Click anything on the map to change how it is
-  drawn, with widths by zoom and a shared palette. Changes stay a draft until you publish them.
-- **Your own tags.** Invent `highway=skyway`, say that it is similar to `highway=primary`: the map draws it, and editors offer it.
-- **A time machine.** The map and every object at any date, restore points, and undoing a changeset without losing what came after.
-- **Friends.** Owners, editors and viewers; open to your network when you decide, with HTTPS if you have a certificate.
-- **A way out.** Tiles and vector tiles (folder, MBTiles, PMTiles), OSM data (PBF or XML, with its history), or a picture to print.
-- **Checks.** Broken coastlines and areas, unknown tags, errors in a style, each with the way to it.
-
-The window is in English and French.
-
-![Compare: the same town in two styles, on the sides of a line](docs/compare.png)
-
 *Map data in the pictures © OpenStreetMap contributors.*
 
 ## Installing it
+> [!NOTE]
+> landleft is young: keep a copy of your data elsewhere, as the format of the worlds may still change. The real JOSM has not been tried
+> yet.
+
 The first release is on its way. Until it is out, [build it](#building). It will be in the
 [releases](https://github.com/mariusvn/Landleft/releases):
 - **Windows**: the `.msi`.
@@ -100,12 +119,12 @@ cargo run --release -p landleft
 The look, the dialogs, the translations and the reading of OSM files come from [Casing](https://github.com/mariusvn/Casing), shared with
 rosm. `trials/` holds the experiments quoted in PLAN.md; it is not part of the program.
 
-## AI-assisted development
-Most of the code, tests and documentation in this repository are written by an AI (Claude, by Anthropic, through Claude
-Code), following the author's instructions; the author tests and approves the results.
+## How it is made
+landleft is a personal project. I design it, decide what goes in and test it, with the help of AI tools for the code.
 
 ## Contributing
-Bug reports, suggestions and pull requests are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md).
+Bug reports, suggestions and pull requests are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md) and the
+[code of conduct](CODE_OF_CONDUCT.md). Security problems have [their own way in](SECURITY.md).
 
 ## Licence
 [MIT](LICENSE), except the pictures, map symbols and fonts listed in [NOTICE](NOTICE). The licences of the Rust dependencies are in

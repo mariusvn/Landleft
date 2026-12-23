@@ -49,6 +49,6 @@ cargo test --workspace
 - Update `README.md`, `UI.md` or `PLAN.md` when your change affects what they say.
 - By contributing, you agree that your code is released under the [MIT licence](LICENSE).
 
-## AI-assisted contributions
-Most of landleft was written with an AI (see the README). AI-assisted pull requests are accepted on the same terms as any other: you
-have read and tested every line, and you can explain it. `CLAUDE.md` holds the rules above for agents.
+## AI tools
+You may use them, on the same terms as anything else: you have read and tested every line, and you can explain it. `CLAUDE.md` holds
+the rules above for agents.
