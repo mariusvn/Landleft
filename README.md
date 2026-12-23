@@ -14,9 +14,8 @@ One lays out the railway while another builds the old town, and everybody's map 
 
 - **Over the internet too**: landleft asks your router to let your friends in, and shows the address to send them.
 - **The same window for everybody**: a friend who joins with landleft sees the map, the lore and the styles change while you work on them.
-- **An account each, with four rights to tick**: the map, the lore, the styles, the history. Without any, one only looks. Every change
-  carries the name of its author.
-- **A bad line does not lose your work**: when the connection is cut, landleft says so, tries again, and sends what was waiting.
+- **An account each**: you tick what every friend may do, and each change carries the name of its author.
+- **A bad line does not lose your work**: landleft comes back by itself and sends what was waiting.
 - **Passwords are never sent**: you log in on a page of your browser, which proves that you know yours without giving it away.
 - **Nobody erases anybody**: if a friend changed the same building while you were working on it, your upload is held back and your editor
   shows you both versions, so you choose what to keep.
@@ -29,6 +28,7 @@ colour, and the map follows your mouse. In the picture above, a few clicks turn 
 
 - **Widths that follow the zoom**, in pixels or in real metres, on a curve you pull with the mouse.
 - **One palette for the whole map.** Change `sea` once: the sea, the lakes and the rivers change together.
+- **Your own symbols**: open a rule, drop an SVG drawing on it, and it is on the map.
 - **Saved views** redraw your favourite places while you work, so you see at once what a change breaks elsewhere.
 - **Work in a draft**, alone or with friends in landleft: browsers and editors only see it once you publish it, and you can always go back to an
   older version.
@@ -56,12 +56,10 @@ The tags nobody has described are listed too, which is how you find the spelling
 ## Tell its story
 Why is the town there? Who built the bridge, and what burnt in 1640? The Lore tab keeps it beside the map.
 
-- **Notes on the map**: countries, towns, buildings, events, each with its properties and links to the others.
-- **Documents**, as long as you like, in Markdown. Several of you can write in the same one at the same
-  time, and an earlier version can be taken back.
-- **A chronicle** puts the events along the years of your world.
+![An old chart covered with notes, the history of a town on the right, and its events along the years below](docs/lore.webp)
 
-It all goes in the world file, and comes out as `.md` files whenever you want.
+Pin a note on a town, a building or a battle, link them together, and write their history, all of you in the same page if you like. The
+chronicle puts it in order, from the first salt pans to last summer.
 
 ## Draw, and watch it appear
 What you upload shows on the map a moment later, without a button to press. See something wrong on the map? Click it, press `E`, and it
@@ -69,8 +67,8 @@ opens in the editor, already selected.
 
 ## Take it with you
 - **In a browser**: the server gives a map to look at, and tiles for any other program.
-- **In your own page**: `/tiles/atlas/style.json` is a style for [MapLibre](https://maplibre.org) (GL JS 5.11 or later), made from the
-  landleft one. The styles made for [Shortbread](https://shortbread-tiles.org) work too, on `/tiles/shortbread.json`.
+- **On your own site**: your style also works in [MapLibre](https://maplibre.org), and those made for
+  [Shortbread](https://shortbread-tiles.org) work on your world.
 - **As files**: tiles and vector tiles (folder, MBTiles, PMTiles), OSM data with its history, or a picture ready to print.
 
 ## Not a stack, a program
@@ -79,10 +77,10 @@ website, an import tool, a tile renderer, a web server, and the scripts between 
 
 | | |
 |---|---|
-| **To install** | an 18 MB download, fonts and map symbols included |
+| **To install** | a download of about 20 MB, fonts and map symbols included |
 | **To start** | the window is there with its map in about a second; the server alone answers in half a second |
 | **Memory** | about 30 MB for the server alone at rest; about 360 MB with the window, the map and the server together |
-| **To back up** | one file holds the world, its history, styles, tags, lore and users: World → Duplicate World, or copy it once closed |
+| **To back up** | one file holds the world, its history, styles, tags, lore and users: File → Duplicate World, or copy it once closed |
 | **On the disk** | the worlds, and up to 2 GB of map pictures kept to go faster, which can be deleted at any time |
 
 *Measured on Windows with a small town, on a recent computer. A server that draws a whole region can go up to about 1.4 GB.*
