@@ -103,6 +103,7 @@ one stays: no blank, no flicker.
 | **Inspect** | `S` | Default. Click an object: its outline is highlighted and the Object panel describes it. `Alt`+click goes through the objects under the pointer, as in rosm. Dragging pans, since nothing here can be moved by accident. |
 | **Style picker** | `I` | Click anything on the map: the Rule panel opens on the rule that draws it. The way into styling: nobody has to know that a canal is `waterway=canal`. |
 | **Compare** *(new)* | `C` | A vertical line to drag across the map; each side shows something else (3.3). |
+| **Scale Helper** | `R` | The real map beside the world, at the same scale (3.6). |
 | **Zoom** | `Z` | Drag a rectangle to zoom into it. |
 | **Measure** | `M` | Distances and areas in real metres, as in rosm. |
 | **Area** | `A` | Draw a rectangle, then: Export this area, or Save it as an image. |
@@ -132,6 +133,14 @@ age · problems · bounds of the export area. All off except the first.
 ### 3.5 Search (`Ctrl+F`)
 One field: names in the world, coordinates, `way 123`, `key=value`. Results list on the left, the map goes to the selected
 one with the arrow keys, `Esc` comes back to the starting view.
+
+### 3.6 Scale Helper
+To know how large to draw: the world on the left, openstreetmap.org on the right, at the same scale in real metres.
+- Each side is dragged on its own; zooming either one zooms both.
+- The web map enlarges what is far from the equator. The real map makes up for it, so its zoom changes a little when a side goes north
+  or south. The scale is exact at the centre of each side.
+- The real map starts on Paris, and stays where it was left until the program closes. `Esc` leaves.
+- Nothing is asked of openstreetmap.org before the mode is chosen. Its tiles are kept a week on the disk, as it asks.
 
 ---
 
@@ -343,7 +352,7 @@ Same keys as rosm where the action is the same.
 | `F11` | map alone | `E` | Edit in rosm |
 | `+` / `-` / `1` | zoom in / out / to the world | `F` | Follow edits |
 | `F1` | shortcuts | `L` | New Note |
-| `F12` | performance measurements | | |
+| `F12` | performance measurements | `R` | Scale Helper |
 
 ---
 

@@ -3,7 +3,7 @@
 use crate::action::Action;
 use crate::open_world::OpenWorld;
 use crate::textures::{visible_blocks, wanted_blocks, Part, Textures, SENT_PER_FRAME};
-use crate::view::{MapView, Spot, LAST_ZOOM};
+use crate::view::{zoom_after_steps, MapView, Spot, LAST_ZOOM};
 use egui::{pos2, vec2, Color32, ColorImage, Context, Event, FontId, MouseWheelUnit, Painter, PointerButton, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, Ui};
 use i18n::tr;
 use map::{Block, Picture, Tiles};
@@ -53,14 +53,9 @@ fn move_with_mouse(view: &mut MapView, ui: &Ui, response: &Response, mode: Actio
     }
     // also over what tools put on the map
     if let Some(at) = ui.input(|input| input.pointer.hover_pos()).filter(|_| ui.rect_contains_pointer(response.rect)) {
-        for event in ui.input(|input| input.events.clone()) {
-            match event {
-                Event::MouseWheel { unit: MouseWheelUnit::Point, delta, .. } => view.zoom_to(view.zoom + delta.y as f64 / POINTS_PER_LEVEL, at),
-                // 0 when it only scrolls sideways, whose `signum` is 1
-                Event::MouseWheel { delta, .. } if delta.y != 0.0 => view.zoom_by_steps(delta.y.signum() as i32, at),
-                Event::Zoom(factor) if factor > 0.0 => view.zoom_to(view.zoom + (factor as f64).log2(), at),
-                _ => {}
-            }
+        let zoom = zoom_after_wheel(ui, view.zoom);
+        if zoom != view.zoom {
+            view.zoom_to(zoom, at);
         }
     }
     let Some(at) = response.interact_pointer_pos() else {
@@ -86,6 +81,18 @@ fn move_with_mouse(view: &mut MapView, ui: &Ui, response: &Response, mode: Actio
     } else if mode != Action::ModeMeasure && response.double_clicked_by(PointerButton::Primary) {
         view.zoom_by_steps(2, at);
     }
+}
+
+/// What the wheel or the touchpad makes of a zoom during this frame.
+pub fn zoom_after_wheel(ui: &Ui, zoom: f64) -> f64 {
+    let after = |zoom: f64, event: &Event| match event {
+        Event::MouseWheel { unit: MouseWheelUnit::Point, delta, .. } => zoom + delta.y as f64 / POINTS_PER_LEVEL,
+        // 0 when it only scrolls sideways, whose `signum` is 1
+        Event::MouseWheel { delta, .. } if delta.y != 0.0 => zoom_after_steps(zoom, delta.y.signum() as i32),
+        Event::Zoom(factor) if *factor > 0.0 => zoom + (*factor as f64).log2(),
+        _ => zoom,
+    };
+    ui.input(|input| input.events.iter().fold(zoom, |zoom, event| after(zoom, event).clamp(0.0, LAST_ZOOM)))
 }
 
 /// Pixels of the pictures for one of the map.
@@ -225,7 +232,7 @@ pub fn overlay_box(painter: &Painter, rect: Rect) {
     painter.rect(rect, 3.0, theme::BAR, Stroke::new(1.0_f32, theme::GROUP_SEP), StrokeKind::Inside);
 }
 
-fn scale_bar(painter: &Painter, view: &MapView) {
+pub fn scale_bar(painter: &Painter, view: &MapView) {
     let (metres, width) = round_length(view.metres_per_point());
     let label = map::length_text(metres);
     let area = Rect::from_min_size(view.rect.left_bottom() + vec2(10.0, -41.0), vec2(width + 16.0, 31.0));
@@ -235,7 +242,7 @@ fn scale_bar(painter: &Painter, view: &MapView) {
     painter.add(Shape::line(vec![pos2(left, top), pos2(left, bottom), pos2(right, bottom), pos2(right, top)], Stroke::new(1.0_f32, theme::ICON)));
 }
 
-fn credit(painter: &Painter, map: Rect, text: &str) {
+pub fn credit(painter: &Painter, map: Rect, text: &str) {
     let text = painter.layout(text.into(), FontId::proportional(11.0), theme::MENU_TEXT, map.width() / 2.0);
     let size = text.size() + vec2(18.0, 8.0);
     let area = Rect::from_min_size(map.right_bottom() - vec2(10.0, 10.0) - size, size);

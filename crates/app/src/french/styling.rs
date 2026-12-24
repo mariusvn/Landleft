@@ -138,6 +138,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("zoom ", "zoom "),
     // compare
     ("Drag the line to compare. Esc to leave.", "Déplacez la ligne pour comparer. Échap pour quitter."),
+    ("Drag each side on its own. Esc to leave.", "Déplacez chaque côté séparément. Échap pour quitter."),
     ("Left", "Gauche"),
     ("Right", "Droite"),
     ("My changes", "Mes changements"),

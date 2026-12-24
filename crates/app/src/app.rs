@@ -23,7 +23,8 @@ use ui::splash::{self, RecentFile};
 use ui::{bars, icons, theme};
 
 /// The modes of the left palette, in order.
-const MODES: [Action; 7] = [Action::ModeInspect, Action::ModeStylePicker, Action::ModeCompare, Action::ModeZoom, Action::ModeMeasure, Action::ModeArea, Action::ModeNewNote];
+const MODES: [Action; 8] =
+    [Action::ModeInspect, Action::ModeStylePicker, Action::ModeCompare, Action::ModeScale, Action::ModeZoom, Action::ModeMeasure, Action::ModeArea, Action::ModeNewNote];
 
 /// What `World::import` reads.
 const OSM_EXTENSIONS: [&str; 5] = ["osm", "pbf", "xml", "gz", "bz2"];
@@ -552,7 +553,7 @@ impl App {
 
     /// The map, or its place while there is none; over it, what to do first.
     fn centre(&mut self, ui: &mut Ui) {
-        self.map_rect = ui.max_rect();
+        self.map_rect = self.leave_room_for_real_map(ui.max_rect());
         let told = |app: &App| (app.pointed, app.world.as_ref().map(|world| (world.view, world.pictures.drawing)));
         let told_before = told(self);
         self.pointed = None;
@@ -564,6 +565,7 @@ impl App {
         }
         match &mut self.world {
             Some(world) => {
+                let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(self.map_rect));
                 let (response, pointed) = map_ui::show(world, ui, self.mode, &mut self.zoom_box);
                 self.pointed = pointed;
                 for tool in &tool::ALL {

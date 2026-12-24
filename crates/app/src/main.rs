@@ -46,6 +46,7 @@ mod restore;
 mod rule_panel;
 mod samples;
 mod saved_views;
+mod scale_helper;
 mod search;
 mod serving;
 mod style_panel;

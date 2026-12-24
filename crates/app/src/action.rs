@@ -35,6 +35,7 @@ pub enum Action {
     ModeInspect,
     ModeStylePicker,
     ModeCompare,
+    ModeScale,
     ModeZoom,
     ModeMeasure,
     ModeArea,
@@ -89,6 +90,7 @@ impl Action {
                 | ModeInspect
                 | ModeStylePicker
                 | ModeCompare
+                | ModeScale
                 | ModeZoom
                 | ModeMeasure
                 | ModeArea
@@ -123,6 +125,7 @@ impl Action {
             ModeInspect => icon!("select"),
             ModeStylePicker => icon!("paint-style"),
             ModeCompare => icon!("mirror"),
+            ModeScale => icon!("scale"),
             ModeMeasure => icon!("measure"),
             ModeArea => icon!("draw-area"),
             EditInRosm => icon!("edit"),
@@ -146,7 +149,7 @@ impl Action {
 impl ui::keymap::Action for Action {
     const ALL: &'static [Action] = &[
         NewWorld, OpenWorld, JoinWorld, DuplicateWorld, Import, Export, SaveImage, CloseWorld, Exit, Undo, Redo, CopyCoordinates, Search, CommandPalette, Preferences, ZoomIn, ZoomOut,
-        ZoomWorld, GoToCoordinates, FollowEdits, HidePanels, LayoutWatch, LayoutStyle, LayoutHistory, LayoutLore, ModeInspect, ModeStylePicker, ModeCompare, ModeZoom, ModeMeasure, ModeArea,
+        ZoomWorld, GoToCoordinates, FollowEdits, HidePanels, LayoutWatch, LayoutStyle, LayoutHistory, LayoutLore, ModeInspect, ModeStylePicker, ModeCompare, ModeScale, ModeZoom, ModeMeasure, ModeArea,
         ModeNewNote, EditInRosm, WorldProperties, TagDictionary, CheckProblems, ObjectHistory, RestorePoints, NewRestorePoint, NewStyle, ImportStyle, ExportStyle, PublishStyle, DiscardStyle,
         OpenStyleFile, CopyDraftAddress, ServerSettings, ToggleServer, OpenToNetwork, ConnectEditor, Users, ActivityLog, ChangePassword, Guide, Shortcuts, About,
     ];
@@ -181,6 +184,7 @@ impl ui::keymap::Action for Action {
             ModeInspect => "Inspect",
             ModeStylePicker => "Style Picker",
             ModeCompare => "Compare",
+            ModeScale => "Scale Helper",
             ModeZoom => "Zoom",
             ModeMeasure => "Measure",
             ModeArea => "Area",
@@ -236,6 +240,7 @@ impl ui::keymap::Action for Action {
             ("S", ModeInspect),
             ("I", ModeStylePicker),
             ("C", ModeCompare),
+            ("R", ModeScale),
             ("Z", ModeZoom),
             ("M", ModeMeasure),
             ("A", ModeArea),

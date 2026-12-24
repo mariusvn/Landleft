@@ -27,6 +27,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Inspect", "Inspecter"),
     ("Style Picker", "Pipette de style"),
     ("Compare", "Comparer"),
+    ("Scale Helper", "Aide à l'échelle"),
     ("Zoom", "Zoom"),
     ("Measure", "Mesurer"),
     ("Area", "Zone"),

@@ -1,10 +1,10 @@
-//! The map of an address `https://…/{z}/{x}/{y}.png` typed by the user. Nothing is asked for before, and nothing is written on
-//! the disk.
+//! The map of an address `https://…/{z}/{x}/{y}.png`. Its tiles are only written on the disk when it is given a folder.
 
 use crate::view::MapView;
 use egui::{Color32, ColorImage, Context, Painter, Pos2, Rect, TextureHandle, TextureOptions, Vec2};
 use i18n::tr;
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -16,6 +16,8 @@ const TIMEOUT: Duration = Duration::from_secs(20);
 const LARGEST_TILE: u64 = 8 << 20;
 const FAILURE_PAUSE: Duration = Duration::from_secs(30);
 const KEPT: usize = 400;
+/// How long a tile of the disk is used without asking again: the least openstreetmap.org asks for.
+const FRESH: Duration = Duration::from_secs(7 * 24 * 3600);
 /// What shows until a tile comes is looked for this many levels above.
 const LEVELS_ABOVE: u8 = 6;
 
@@ -55,11 +57,11 @@ pub struct Layer {
     fetched: Receiver<Fetched>,
     frame: u64,
     /// The server may have fewer levels than we do.
-    last_zoom: u8,
+    pub last_zoom: u8,
     pub failure: Option<String>,
 }
 
-fn fetch(agent: &ureq::Agent, address: &str) -> Result<Option<ColorImage>, String> {
+fn download(agent: &ureq::Agent, address: &str) -> Result<Option<Vec<u8>>, String> {
     let mut response = agent.get(address).call().map_err(|e| e.to_string())?;
     match response.status().as_u16() {
         200 => {}
@@ -67,19 +69,44 @@ fn fetch(agent: &ureq::Agent, address: &str) -> Result<Option<ColorImage>, Strin
         204 | 400 | 404 => return Ok(None),
         status => return Err(format!("HTTP {status}")),
     }
-    let bytes = response.body_mut().with_config().limit(LARGEST_TILE).read_to_vec().map_err(|e| e.to_string())?;
-    let image = image::load_from_memory(&bytes).map_err(|e| e.to_string())?.to_rgba8();
-    Ok(Some(ColorImage::from_rgba_unmultiplied([image.width() as usize, image.height() as usize], image.as_raw())))
+    response.body_mut().with_config().limit(LARGEST_TILE).read_to_vec().map(Some).map_err(|e| e.to_string())
+}
+
+fn picture(bytes: &[u8]) -> Result<ColorImage, String> {
+    let image = image::load_from_memory(bytes).map_err(|e| e.to_string())?.to_rgba8();
+    Ok(ColorImage::from_rgba_unmultiplied([image.width() as usize, image.height() as usize], image.as_raw()))
+}
+
+/// `file`: where the tile is kept.
+fn fetch(agent: &ureq::Agent, address: &str, file: Option<&Path>) -> Result<Option<ColorImage>, String> {
+    let kept = || picture(&std::fs::read(file?).ok()?).ok();
+    let age = file.and_then(|file| std::fs::metadata(file).ok()?.modified().ok()?.elapsed().ok());
+    if age.is_some_and(|age| age < FRESH) && let Some(picture) = kept() {
+        return Ok(Some(picture));
+    }
+    let bytes = match download(agent, address) {
+        Ok(Some(bytes)) => bytes,
+        Ok(None) => return Ok(None),
+        // an old tile is better than none
+        Err(e) => return kept().map(Some).ok_or(e),
+    };
+    let picture = picture(&bytes)?;
+    if let Some(file) = file {
+        // without it, the tile is only asked for again
+        let _ = file.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(file, &bytes));
+    }
+    Ok(Some(picture))
 }
 
 impl Layer {
-    pub fn new(address: String, ctx: &Context) -> Layer {
+    /// `folder`: where its tiles are kept.
+    pub fn new(address: String, folder: Option<PathBuf>, ctx: &Context) -> Layer {
         let queue: Arc<Mutex<Vec<Tile>>> = Arc::default();
         let (tell, fetched) = channel();
         let (wake, woken) = channel::<()>();
         let woken = Arc::new(Mutex::new(woken));
         for _ in 0..CONNECTIONS {
-            let (queue, tell, woken, address, ctx) = (Arc::downgrade(&queue), tell.clone(), woken.clone(), address.clone(), ctx.clone());
+            let (queue, tell, woken, address, folder, ctx) = (Arc::downgrade(&queue), tell.clone(), woken.clone(), address.clone(), folder.clone(), ctx.clone());
             std::thread::spawn(move || {
                 let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(TIMEOUT)).user_agent(osm::program().user_agent()).http_status_as_error(false).build().into();
                 // one word for each tile that was asked for, some of which were given up since
@@ -88,7 +115,8 @@ impl Layer {
                     let next = queue.lock().unwrap_or_else(PoisonError::into_inner).pop();
                     drop(queue);
                     let Some(tile) = next else { continue };
-                    if tell.send((tile, fetch(&agent, &address_of(&address, tile)))).is_err() {
+                    let file = folder.as_ref().map(|folder| folder.join(format!("{}/{}/{}", tile.0, tile.1, tile.2)));
+                    if tell.send((tile, fetch(&agent, &address_of(&address, tile), file.as_deref()))).is_err() {
                         return;
                     }
                     ctx.request_repaint();
@@ -195,7 +223,7 @@ mod tests {
             }
         });
         let ctx = Context::default();
-        let mut layer = Layer::new(address, &ctx);
+        let mut layer = Layer::new(address, None, &ctx);
         let view = MapView { zoom: 0.0, ..MapView::whole_world(Rect::from_min_size(Pos2::ZERO, Vec2::splat(256.0))) };
         let painter = Painter::new(ctx.clone(), egui::LayerId::background(), view.rect);
         layer.draw(&ctx, &painter, &view);
@@ -209,5 +237,39 @@ mod tests {
         // once is enough
         layer.draw(&ctx, &painter, &view);
         assert!(!layer.is_busy() && asked.try_recv().is_err());
+    }
+
+    #[test]
+    fn tiles_of_the_disk_are_asked_for_again_after_a_week() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("3/7/1");
+        let png = map::Image { width: 2, height: 2, rgba: vec![255; 16] }.png(map::Compression::Fast);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}/3/7/1.png", listener.local_addr().unwrap());
+        let served = std::thread::spawn(move || {
+            // twice, then nobody answers any more
+            for _ in 0..2 {
+                let mut stream = listener.accept().unwrap().0;
+                let mut head = Vec::new();
+                while !head.ends_with(b"\r\n\r\n") {
+                    let mut byte = [0];
+                    stream.read_exact(&mut byte).unwrap();
+                    head.push(byte[0]);
+                }
+                stream.write_all(format!("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n", png.len()).as_bytes()).unwrap();
+                stream.write_all(&png).unwrap();
+            }
+        });
+        let agent = ureq::Agent::new_with_defaults();
+        let is_there = || matches!(fetch(&agent, &address, Some(&file)), Ok(Some(_)));
+        let make_old = || std::fs::File::options().write(true).open(&file).unwrap().set_modified(std::time::SystemTime::now() - FRESH * 2).unwrap();
+        assert!(is_there() && file.is_file());
+        assert!(is_there() && !served.is_finished(), "read from the disk");
+        make_old();
+        assert!(is_there());
+        served.join().unwrap();
+        make_old();
+        assert!(is_there(), "an old tile, without a server");
+        assert!(fetch(&agent, &address, None).is_err());
     }
 }

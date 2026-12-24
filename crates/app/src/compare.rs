@@ -1,6 +1,6 @@
 //! Compare: a vertical line to drag across the map, each side of which shows something else.
 
-mod xyz;
+pub mod xyz;
 
 use crate::action::Action;
 use crate::afar_map::{self, AfarMap};
@@ -377,7 +377,7 @@ impl Side {
             let is_asked = response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
             let button = ui.add_enabled(checked.is_ok(), egui::Button::new(tr!("Show"))).on_disabled_hover_text(checked.err().unwrap_or_default());
             if checked.is_ok() && (is_asked || button.clicked()) {
-                self.xyz = Some(xyz::Layer::new(self.address.trim().into(), ui.ctx()));
+                self.xyz = Some(xyz::Layer::new(self.address.trim().into(), None, ui.ctx()));
             }
         });
     }

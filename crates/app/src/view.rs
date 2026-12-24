@@ -19,6 +19,11 @@ pub fn spot_of(lat: f64, lon: f64) -> Spot {
     store::project((lat * store::DEGREE) as i32, (lon * store::DEGREE) as i32).map(from_place)
 }
 
+/// Notches of the wheel: they end on half levels, even after a pinch.
+pub fn zoom_after_steps(zoom: f64, steps: i32) -> f64 {
+    ((zoom * STEPS_PER_LEVEL).round() + steps as f64) / STEPS_PER_LEVEL
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct MapView {
     pub center: Spot,
@@ -77,9 +82,8 @@ impl MapView {
         self.set_center([self.center[0] + before[0] - after[0], self.center[1] + before[1] - after[1]]);
     }
 
-    /// Notches of the wheel: they end on half levels, even after a pinch.
     pub fn zoom_by_steps(&mut self, steps: i32, anchor: Pos2) {
-        self.zoom_to(((self.zoom * STEPS_PER_LEVEL).round() + steps as f64) / STEPS_PER_LEVEL, anchor);
+        self.zoom_to(zoom_after_steps(self.zoom, steps), anchor);
     }
 
     /// Moves the map with the hand that holds it.
@@ -123,6 +127,11 @@ impl MapView {
     /// Real metres, at the centre of the view.
     pub fn metres_per_point(&self) -> f64 {
         EQUATOR_METRES / self.world_side() / osm::mercator_scale_factor(to_mercator(self.center))
+    }
+
+    /// The zoom at which this view has the scale of the other: the map enlarges what is far from the equator.
+    pub fn zoom_at_scale_of(&self, other: &MapView) -> f64 {
+        self.zoom + (self.metres_per_point() / other.metres_per_point()).log2()
     }
 }
 
