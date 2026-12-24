@@ -354,6 +354,14 @@ Same keys as rosm where the action is the same.
 | `F1` | shortcuts | `L` | New Note |
 | `F12` | performance measurements | `R` | Scale Helper |
 
+On a Mac, `Ctrl` is `Cmd`, and what macOS keeps or hides behind `fn` has other keys: `Cmd+Shift+H` for the history of the object
+(`Cmd+H` hides the program), `Cmd+B` for the map alone, `Cmd+?` for the shortcuts, and `Cmd+,` for the preferences. Quit, in the
+menu or with `Cmd+Q`, asks what Exit asks. `Ctrl+1` to `Ctrl+4` are the same keys on a French keyboard, without Shift.
+
+**Trackpad**, as in rosm: two fingers move the map, a pinch or `Cmd` with two fingers zooms continuously (a mouse wheel keeps its
+steps), and on macOS a double tap with two fingers shows one level closer. On the axis of the Timeline and of the Chronicle, two
+fingers sideways move along and a pinch looks closer.
+
 ---
 
 ## 12. Left out on purpose
@@ -444,8 +452,8 @@ Docked at the bottom, like the Timeline: Event notes and dated documents, those 
 bars. A click opens the thing and goes to its spot. What has no year is not on it.
 
 - An event is a full mark, a document a hollow one. The document of a note says of which one: "Old Bridge: The building".
-- The wheel looks closer and the right button moves along, as in the Timeline. What finds no room for its name keeps its mark, and says it
-  under the pointer.
+- The wheel or a pinch looks closer, the right button or two fingers move along, as in the Timeline. What finds no room for its name
+  keeps its mark, and says it under the pointer.
 
 The **Timeline** is about the real days on which the map was drawn, the **Chronicle** about the years of the world. They never share an axis.
 

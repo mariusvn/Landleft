@@ -11,7 +11,7 @@ pub type Spot = [f64; 2];
 
 pub const LAST_ZOOM: f64 = 22.0;
 /// As in rosm, a notch of the wheel or a press of `+` is half a level.
-const STEPS_PER_LEVEL: f64 = 2.0;
+pub const STEPS_PER_LEVEL: f64 = 2.0;
 /// How close a world of a single house is shown when it is opened.
 const LAST_ZOOM_OF_FIT: f64 = 18.0;
 

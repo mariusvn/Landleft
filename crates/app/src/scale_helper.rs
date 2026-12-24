@@ -5,6 +5,7 @@ use crate::app::App;
 use crate::command::cache_folder;
 use crate::compare::xyz::Layer;
 use crate::map_ui;
+use crate::navigation::Navigation;
 use crate::tool::Tool;
 use crate::view::{spot_of, zoom_after_steps, MapView, LAST_ZOOM};
 use egui::{vec2, CursorIcon, FontId, Id, Key, PointerButton, Pos2, Rect, Sense, Stroke, Ui};
@@ -82,7 +83,9 @@ impl App {
         let mut world = *view;
         let pointer = response.hover_pos();
         if pointer.is_some() {
-            let zoom = map_ui::zoom_after_wheel(ui, world.zoom);
+            let navigation = Navigation::read(ui);
+            real.pan(navigation.scroll);
+            let zoom = navigation.zoom_after(world.zoom);
             let zoom = if response.double_clicked_by(PointerButton::Primary) { zoom_after_steps(zoom, 2) } else { zoom };
             world.zoom_to(zoom, world.rect.center());
         }

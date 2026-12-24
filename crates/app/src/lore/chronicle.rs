@@ -159,9 +159,7 @@ impl App {
         }
         // things on it take clicks, not the wheel
         let under_pointer = if ui.rect_contains_pointer(rect) { ui.interact(rect, Id::new("chronicle wheel"), Sense::hover()) } else { response.clone() };
-        let before = chronicle.span.unwrap_or(whole);
-        let span = follow_mouse(ui, &under_pointer, axis, before, whole, FEWEST_YEARS);
-        let span = if span == before { follow_mouse(ui, &response, axis, before, whole, FEWEST_YEARS) } else { span };
+        let span = follow_mouse(ui, &response, &under_pointer, axis, chronicle.span.unwrap_or(whole), whole, FEWEST_YEARS);
         chronicle.span = (span.1 - span.0 < whole.1 - whole.0).then_some(span);
         let x_of = |year: f64| SIDE + ((year - span.0) / (span.1 - span.0)) as f32 * axis.width();
 

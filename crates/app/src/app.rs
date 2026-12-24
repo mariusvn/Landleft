@@ -686,12 +686,18 @@ impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.follow_tray(ctx);
         #[cfg(target_os = "macos")]
-        if let Some(path) = crate::opened_files::take(ctx, !self.is_opening()) {
-            self.bring_window_back(ctx);
-            self.welcome = None;
-            // opening it again would cut its guests off for nothing
-            if !self.world.as_ref().and_then(|world| world.here.as_ref()).is_some_and(|here| here.world.path() == path) {
-                self.open_file(ctx, &path);
+        {
+            crate::mac::set_up(ctx);
+            if crate::mac::take_quit() {
+                self.quit(ctx);
+            }
+            if let Some(path) = crate::opened_files::take(ctx, !self.is_opening()) {
+                self.bring_window_back(ctx);
+                self.welcome = None;
+                // opening it again would cut its guests off for nothing
+                if !self.world.as_ref().and_then(|world| world.here.as_ref()).is_some_and(|here| here.world.path() == path) {
+                    self.open_file(ctx, &path);
+                }
             }
         }
         self.follow_connection(ctx);
@@ -702,6 +708,10 @@ impl eframe::App for App {
         ui::startup::begin_frame(&ctx);
         self.hear_news();
         log::debug!("frame at {:.4} s, the one before took {:.1} ms", ctx.input(|input| input.time), frame.info().cpu_usage.unwrap_or_default() * 1e3);
+        #[cfg(target_os = "macos")]
+        if let Some(window) = frame.winit_window() {
+            crate::mac::use_option_as_modifier(window, ctx.egui_wants_keyboard_input());
+        }
         let typing = ctx.egui_wants_keyboard_input() || self.command_palette.is_some() || ctx.memory(|memory| memory.top_modal_layer().is_some());
         if !typing && let Some(action) = self.keymap.pressed(&ctx) {
             self.pending.push(action);
@@ -753,9 +763,11 @@ impl eframe::App for App {
             screenshot.end_frame(&ctx, script_done && ctx.cumulative_frame_nr() > 8);
         }
         self.say_changes();
+        crate::navigation::end_frame();
     }
 
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        crate::action::read_digits_by_place(&mut raw.events);
         // it plays on the world of the command line, not while it is being opened
         let is_opening = self.is_opening();
         if let Some(script) = self.script.as_mut().filter(|_| !is_opening) {

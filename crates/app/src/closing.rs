@@ -133,6 +133,18 @@ impl App {
         true
     }
 
+    /// Quit in the menu of macOS, which is also there while the window is not.
+    #[cfg(target_os = "macos")]
+    pub fn quit(&mut self, ctx: &Context) {
+        let is_out_of_sight = self.tools.serving.closing.is_hidden || ctx.input(|input| input.viewport().visible()) == Some(false);
+        // what must be asked is asked in the window
+        if is_out_of_sight && (self.is_someone_connected() || self.live.unsafe_changes() > 0) {
+            self.bring_window_back(ctx);
+        }
+        self.tools.serving.closing.is_exit = true;
+        ctx.send_viewport_cmd(ViewportCommand::Close);
+    }
+
     /// Hidden in the notification area, minimised in the Dock or behind other windows.
     #[cfg(target_os = "macos")]
     pub fn bring_window_back(&mut self, ctx: &Context) {

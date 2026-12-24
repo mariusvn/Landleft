@@ -25,10 +25,13 @@ mod join;
 mod live;
 mod logins;
 mod lore;
+#[cfg(target_os = "macos")]
+mod mac;
 mod map_image;
 mod map_ui;
 mod measure;
 mod my_password;
+mod navigation;
 mod network;
 mod new_world;
 mod object;

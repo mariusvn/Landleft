@@ -1,17 +1,16 @@
 //! The map in the window: what the mouse does to it, its pictures, and what is drawn over them.
 
 use crate::action::Action;
+use crate::navigation::Navigation;
 use crate::open_world::OpenWorld;
 use crate::textures::{visible_blocks, wanted_blocks, Part, Textures, SENT_PER_FRAME};
-use crate::view::{zoom_after_steps, MapView, Spot, LAST_ZOOM};
-use egui::{pos2, vec2, Color32, ColorImage, Context, Event, FontId, MouseWheelUnit, Painter, PointerButton, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, Ui};
+use crate::view::{MapView, Spot, LAST_ZOOM};
+use egui::{pos2, vec2, Color32, ColorImage, Context, FontId, Painter, PointerButton, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, Ui};
 use i18n::tr;
 use map::{Block, Picture, Tiles};
 use std::collections::HashMap;
 use ui::theme;
 
-/// Points a touchpad scrolls for one level of zoom: rosm takes 50 for half a level.
-const POINTS_PER_LEVEL: f64 = 100.0;
 /// From this density, pictures are drawn twice as fine.
 const FINE_SCREEN: f32 = 1.2;
 
@@ -53,10 +52,7 @@ fn move_with_mouse(view: &mut MapView, ui: &Ui, response: &Response, mode: Actio
     }
     // also over what tools put on the map
     if let Some(at) = ui.input(|input| input.pointer.hover_pos()).filter(|_| ui.rect_contains_pointer(response.rect)) {
-        let zoom = zoom_after_wheel(ui, view.zoom);
-        if zoom != view.zoom {
-            view.zoom_to(zoom, at);
-        }
+        Navigation::read(ui).apply_to(view, at);
     }
     let Some(at) = response.interact_pointer_pos() else {
         // the mode changed, or the window lost the mouse
@@ -81,18 +77,6 @@ fn move_with_mouse(view: &mut MapView, ui: &Ui, response: &Response, mode: Actio
     } else if mode != Action::ModeMeasure && response.double_clicked_by(PointerButton::Primary) {
         view.zoom_by_steps(2, at);
     }
-}
-
-/// What the wheel or the touchpad makes of a zoom during this frame.
-pub fn zoom_after_wheel(ui: &Ui, zoom: f64) -> f64 {
-    let after = |zoom: f64, event: &Event| match event {
-        Event::MouseWheel { unit: MouseWheelUnit::Point, delta, .. } => zoom + delta.y as f64 / POINTS_PER_LEVEL,
-        // 0 when it only scrolls sideways, whose `signum` is 1
-        Event::MouseWheel { delta, .. } if delta.y != 0.0 => zoom_after_steps(zoom, delta.y.signum() as i32),
-        Event::Zoom(factor) if *factor > 0.0 => zoom + (*factor as f64).log2(),
-        _ => zoom,
-    };
-    ui.input(|input| input.events.iter().fold(zoom, |zoom, event| after(zoom, event).clamp(0.0, LAST_ZOOM)))
 }
 
 /// Pixels of the pictures for one of the map.

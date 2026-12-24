@@ -1,6 +1,7 @@
 //! The Timeline panel: which moment of the world the map shows.
 
 use crate::app::App;
+use crate::navigation::Navigation;
 use crate::panels::Panel;
 use crate::reading::Reading;
 use crate::tool::Tool;
@@ -114,19 +115,29 @@ pub fn moved(span: Span, whole: Span, by: f64) -> Span {
     (first, first + length)
 }
 
-/// What the wheel and the right button do to the part of an axis that shows. The panel does not scroll with it.
-pub fn follow_mouse(ui: &Ui, response: &egui::Response, axis: Rect, span: Span, whole: Span, shortest: f64) -> Span {
+/// What the wheel, the trackpad and the right button do to the part of an axis that shows. The panel does not scroll with it.
+/// `under_pointer`: what takes the wheel, when things on the axis take the clicks.
+pub fn follow_mouse(ui: &Ui, response: &egui::Response, under_pointer: &egui::Response, axis: Rect, span: Span, whole: Span, shortest: f64) -> Span {
     let mut span = span;
-    if let Some(at) = response.hover_pos() {
-        let turned: f32 = ui.input(|input| input.events.iter().map(|event| if let egui::Event::MouseWheel { unit, delta, .. } = event { if *unit == egui::MouseWheelUnit::Point { delta.y / 50.0 } else { delta.y } } else { 0.0 }).sum());
-        if turned != 0.0 {
+    let along = |points: f32, span: Span| moved(span, whole, -(points / axis.width()) as f64 * (span.1 - span.0));
+    if let Some(at) = under_pointer.hover_pos() {
+        let navigation = Navigation::read(ui);
+        // up and down, two fingers scroll the panel
+        let is_sideways = navigation.scroll.x.abs() > navigation.scroll.y.abs();
+        if is_sideways {
+            span = along(navigation.scroll.x, span);
+        }
+        let enlargement = navigation.enlargement();
+        if enlargement != 1.0 {
             let anchor = ((at.x - axis.left()) / axis.width()).clamp(0.0, 1.0) as f64;
-            span = zoomed(span, whole, (-turned as f64 / 2.0).exp2(), anchor, shortest);
+            span = zoomed(span, whole, 1.0 / enlargement, anchor, shortest);
+        }
+        if is_sideways || enlargement != 1.0 {
             ui.ctx().input_mut(|input| input.smooth_scroll_delta = egui::Vec2::ZERO);
         }
     }
     if response.dragged_by(egui::PointerButton::Secondary) {
-        span = moved(span, whole, -(response.drag_delta().x / axis.width()) as f64 * (span.1 - span.0));
+        span = along(response.drag_delta().x, span);
     }
     span
 }
@@ -206,7 +217,7 @@ impl App {
         let axis = Rect::from_min_max(pos2(rect.left() + 14.0, rect.top() + 16.0), pos2(rect.right() - 14.0, rect.bottom() - 18.0));
         let whole = (first.1 as f64, store::now().max(last.1).max(first.1 + 1) as f64);
         let along = |at: egui::Pos2| ((at.x - axis.left()) / axis.width()).clamp(0.0, 1.0) as f64;
-        let span = follow_mouse(ui, &response, axis, self.tools.timeline.span.unwrap_or(whole), whole, SHORTEST_SPAN);
+        let span = follow_mouse(ui, &response, &response, axis, self.tools.timeline.span.unwrap_or(whole), whole, SHORTEST_SPAN);
         let is_whole = span.1 - span.0 >= whole.1 - whole.0;
         self.tools.timeline.span = (!is_whole).then_some(span);
         let x_of = |at: Millis| axis.left() + ((at as f64 - span.0) / (span.1 - span.0)) as f32 * axis.width();
